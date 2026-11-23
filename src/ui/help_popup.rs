@@ -9,6 +9,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
+use crate::input::{Action as A, KeyContext as K};
 use crate::ui::styles;
 
 pub fn render_message_details(frame: &mut Frame, app: &mut App) {
@@ -88,6 +89,16 @@ fn single_file_edge_help(supports_keyboard_enhancement: bool) -> &'static str {
     }
 }
 
+/// Width of the key column of a help row, after its indent.
+const KEY_WIDTH: usize = 10;
+
+/// The key column of a help row.
+/// Keys wider than the column keep one space before the description.
+fn key_column(keys: &str) -> String {
+    let padding = KEY_WIDTH.saturating_sub(keys.width()).max(1);
+    format!("  {keys}{}", " ".repeat(padding))
+}
+
 const COMMENT_MODE_KEY_WIDTH: usize = "Shift-Enter/Alt-Enter/Ctrl-J".len();
 
 fn comment_mode_row(key: &str, description: &str) -> Line<'static> {
@@ -122,6 +133,8 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let label = |context: K, actions: &[A]| app.keymap.label(context, actions, app.leader_key);
+    let keys = |context: K, actions: &[A]| key_column(&label(context, actions));
     let help_text = vec![
         Line::from(Span::styled(
             "Navigation",
@@ -130,35 +143,38 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         Line::from(""),
         Line::from(vec![
             Span::styled(
-                "  j/k       ",
+                keys(K::Diff, &[A::CursorDown(1), A::CursorUp(1)]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Scroll down/up"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Ctrl-e/y  ",
+                keys(K::Diff, &[A::ScrollViewDown(1), A::ScrollViewUp(1)]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Scroll view down/up"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Ctrl-d/u  ",
+                keys(K::Diff, &[A::HalfPageDown, A::HalfPageUp]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Half page down/up"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Ctrl-f/b  ",
+                keys(K::Diff, &[A::PageDown, A::PageUp]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Full page down/up (also PageDown/PageUp)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  zz/zt/zb  ",
+                keys(
+                    K::Diff,
+                    &[A::CenterCursor, A::CursorToTop, A::CursorToBottom],
+                ),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Center cursor / scroll it to top / bottom of screen"),
@@ -168,11 +184,11 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 "  {N}motion ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
-            Span::raw("Count prefix: repeat j/k/h/l/{/}/[/] N times"),
+            Span::raw("Count prefix: repeat a move, scroll or jump N times"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Ctrl-l    ",
+                keys(K::Global, &[A::Redraw]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Redraw the whole screen (works in every mode)"),
@@ -186,133 +202,133 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
-                "  g/G       ",
+                keys(K::Diff, &[A::GoToTop, A::GoToBottom]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Go to first/last file"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  {N}G      ",
+                key_column(&format!("{{N}}{}", label(K::Diff, &[A::GoToBottom]))),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Go to source line N in current file"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  {/}       ",
+                keys(K::Diff, &[A::PrevFile, A::NextFile]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Jump to prev/next file"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  [/]       ",
+                keys(K::Diff, &[A::PrevHunk, A::NextHunk]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Jump to prev/next hunk"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  m/M       ",
+                keys(K::Diff, &[A::NextComment, A::PrevComment]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Jump to next/previous comment"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  /         ",
+                keys(K::Diff, &[A::EnterSearchMode]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Search within diff (case-insensitive regex)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  n/N       ",
+                keys(K::Diff, &[A::SearchNext, A::SearchPrev]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Next/prev search match (wraps)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Esc       ",
+                keys(K::Diff, &[A::ClearSearchHighlight]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Clear search highlighting"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Enter     ",
+                keys(K::Diff, &[A::Select]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Expand/collapse context (20 lines)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  S-Enter   ",
+                keys(K::Diff, &[A::SelectFull]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Expand/collapse all hidden context"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Tab/S-Tab ",
+                keys(K::Diff, &[A::ToggleFocus, A::ToggleFocusReverse]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Toggle focus next/previous panel"),
         ]),
         Line::from(vec![
             Span::styled(
-                format!("  {leader}h/{leader}l     "),
+                keys(K::Diff, &[A::FocusPaneLeft, A::FocusPaneRight]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Move focus left/right (side-by-side: between the two sides)"),
         ]),
         Line::from(vec![
             Span::styled(
-                format!("  {leader}k/{leader}j     "),
+                keys(K::Diff, &[A::FocusPaneUp, A::FocusPaneDown]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Move focus up/down between panes"),
         ]),
         Line::from(vec![
             Span::styled(
-                format!("  {leader}e        "),
+                keys(K::Diff, &[A::ToggleFileList]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Toggle file list visibility"),
         ]),
         Line::from(vec![
             Span::styled(
-                format!("  {leader}s        "),
+                keys(K::Diff, &[A::ToggleCommits]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Toggle commit selector visibility (also `:set commits!`)"),
         ]),
         Line::from(vec![
             Span::styled(
-                format!("  {leader}f        "),
+                keys(K::Diff, &[A::ToggleSingleFileView]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Toggle single-file view (also `:focus` / `:f`)"),
         ]),
         Line::from(vec![
             Span::styled(
-                format!("  {leader}p        "),
+                keys(K::Diff, &[A::FilePicker]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Pick a file from a popup and jump to it (`/` filters)"),
         ]),
         Line::from(vec![
             Span::styled(
-                format!("  {leader}n        "),
+                keys(K::Diff, &[A::ToggleRelativeNumber]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Toggle relative line numbers (also `:set relativenumber!`)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  h/l       ",
+                keys(K::Diff, &[A::ScrollLeft(4), A::ScrollRight(4)]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Scroll diff left/right (or ←/→)"),
@@ -340,35 +356,35 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         )),
         Line::from(vec![
             Span::styled(
-                "  j/k       ",
+                keys(K::Commits, &[A::CursorDown(1), A::CursorUp(1)]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Navigate commits"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Space     ",
+                keys(K::Commits, &[A::ToggleExpand]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Toggle commit selection (updates diff)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Enter     ",
+                keys(K::Commits, &[A::Select]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Select only this commit (updates diff)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  (/)       ",
+                keys(K::Commits, &[A::CycleCommitPrev, A::CycleCommitNext]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Cycle through individual commits"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Esc       ",
+                keys(K::Commits, &[A::ClearSearchHighlight]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Return focus to diff"),
@@ -381,63 +397,66 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         Line::from(""),
         Line::from(vec![
             Span::styled(
-                "  Tab/S-Tab ",
+                keys(
+                    K::Targets,
+                    &[A::TargetSelectorTabNext, A::TargetSelectorTabPrev],
+                ),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Switch tabs"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  j/k       ",
+                keys(K::Targets, &[A::CursorDown(1), A::CursorUp(1)]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Move row"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Space     ",
+                keys(K::Targets, &[A::ToggleSelect]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Toggle commit selection (Local tab only)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Enter     ",
+                keys(K::Targets, &[A::Select]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Open selected target or load more"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  /         ",
+                keys(K::Targets, &[A::EnterSearchMode]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Filter loaded PR rows (Pull Requests tab)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  r         ",
+                keys(K::Targets, &[A::TogglePrReviewRequestedFilter]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Cycle PR scope: all / requested (search with pr_search) / requested (me)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  a         ",
+                keys(K::Targets, &[A::SessionsTabToggleShowEmpty]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Show/hide empty saved reviews (Sessions tab)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  dd        ",
+                keys(K::Targets, &[A::SessionsTabDelete]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Delete saved review, with confirm (Sessions tab)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Esc       ",
+                keys(K::Targets, &[A::ExitMode]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Return to the diff"),
@@ -450,21 +469,21 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         Line::from(""),
         Line::from(vec![
             Span::styled(
-                "  j/k       ",
+                keys(K::SubmitPicker, &[A::CursorDown(1), A::CursorUp(1)]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Navigate review events"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Enter     ",
+                keys(K::SubmitPicker, &[A::Select]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Submit the selected event"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Esc       ",
+                keys(K::SubmitPicker, &[A::ExitMode]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Cancel"),
@@ -477,42 +496,42 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         Line::from(""),
         Line::from(vec![
             Span::styled(
-                "  j/k       ",
+                keys(K::SubmitResolver, &[A::CursorDown(1), A::CursorUp(1)]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Resolver: move between comments that cannot post inline"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Enter/Spc ",
+                keys(K::SubmitResolver, &[A::Select, A::ToggleSelect]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Resolver: toggle Move to summary / Omit"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  s         ",
+                keys(K::SubmitResolver, &[A::SubmitResolverAdvance]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Resolver: continue to the submit"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  y/Enter   ",
+                keys(K::SubmitConfirm, &[A::ConfirmYes]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Confirm: submit"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  r         ",
+                keys(K::SubmitConfirm, &[A::SubmitReloadPr]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Confirm: reload the PR when its head moved"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  n/Esc     ",
+                keys(K::SubmitConfirm, &[A::ConfirmNo]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Cancel the submit"),
@@ -525,56 +544,59 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         Line::from(""),
         Line::from(vec![
             Span::styled(
-                "  Space     ",
+                keys(K::FileTree, &[A::ToggleExpand]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Toggle expand directory"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Enter     ",
+                keys(K::FileTree, &[A::Select]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Expand dir / Jump to file"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  o         ",
+                keys(K::FileTree, &[A::ExpandAll]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Expand all directories"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  O         ",
+                keys(K::FileTree, &[A::CollapseAll]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Collapse all directories"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  i         ",
+                keys(K::FileTree, &[A::FileTreeFilterInclude]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Filter to files matching a regex (hides others from tree + diff)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  e         ",
+                keys(K::FileTree, &[A::FileTreeFilterExclude]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Filter out files matching a regex"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  I/E       ",
+                keys(
+                    K::FileTree,
+                    &[A::FileTreeClearInclude, A::FileTreeClearExclude],
+                ),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Clear the include/exclude filter"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  /         ",
+                keys(K::FileTree, &[A::EnterSearchMode]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Search file paths; n/N step matches (selection only)"),
@@ -593,21 +615,21 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         Line::from(""),
         Line::from(vec![
             Span::styled(
-                "  j/k       ",
+                keys(K::Comments, &[A::CursorDown(1), A::CursorUp(1)]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Navigate comments"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  h/l       ",
+                keys(K::Comments, &[A::ScrollLeft(4), A::ScrollRight(4)]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Scroll comment rows left/right"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Enter     ",
+                keys(K::Comments, &[A::Select]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Jump to selected comment"),
@@ -620,91 +642,91 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         Line::from(""),
         Line::from(vec![
             Span::styled(
-                "  r         ",
+                keys(K::Diff, &[A::ToggleReviewed]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Toggle file reviewed (PR description: collapse)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  R         ",
+                keys(K::Diff, &[A::ToggleHunkReviewed]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Toggle hunk reviewed"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Space     ",
+                keys(K::Diff, &[A::ToggleExpand]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Expand / collapse the current file"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  c         ",
+                keys(K::Diff, &[A::AddLineComment]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Add line comment"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  C         ",
+                keys(K::Diff, &[A::AddFileComment]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Add file comment"),
         ]),
         Line::from(vec![
             Span::styled(
-                format!("  {leader}c        "),
+                keys(K::Diff, &[A::AddReviewComment]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Add review comment"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  i         ",
+                keys(K::Diff, &[A::EditComment]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Edit comment at cursor"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  A         ",
+                keys(K::Diff, &[A::EditCommentAtEnd]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Edit comment at cursor, text cursor at end (vim mode only)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  dd        ",
+                keys(K::Diff, &[A::DeleteComment]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Delete comment at cursor"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  y         ",
+                keys(K::Diff, &[A::ExportToClipboard]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Yank: mouse selection if any, else review to clipboard"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Y         ",
+                keys(K::Diff, &[A::CopyCommentAtCursor]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Copy comment at cursor to clipboard"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  e         ",
+                keys(K::Diff, &[A::EditFile]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Open focused file in editor config / $EDITOR"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  v/V       ",
+                keys(K::Diff, &[A::EnterVisualMode]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Enter visual mode for range comments"),
@@ -724,49 +746,49 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         Line::from(""),
         Line::from(vec![
             Span::styled(
-                "  j/k       ",
+                keys(K::Visual, &[A::CursorDown(1), A::CursorUp(1)]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Extend selection down/up"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  C-d/C-u   ",
+                keys(K::Visual, &[A::HalfPageDown, A::HalfPageUp]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Extend selection half page down/up"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  C-f/C-b   ",
+                keys(K::Visual, &[A::PageDown, A::PageUp]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Extend selection a page down/up (PgDn/PgUp)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  c/Enter   ",
+                keys(K::Visual, &[A::AddRangeComment]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Create comment for selected range"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  s         ",
+                keys(K::Visual, &[A::AddRangeSuggestion]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Suggest changes to selected code"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  y         ",
+                keys(K::Visual, &[A::CopySelection]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Copy selected source lines to clipboard"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  Esc/v/V   ",
+                keys(K::Visual, &[A::ExitMode]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Cancel visual selection"),
@@ -1172,14 +1194,14 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
-                "  ZZ        ",
+                keys(K::Diff, &[A::ExportQuit]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Save, copy the review if comments exist, and quit"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  ZQ        ",
+                keys(K::Diff, &[A::ForceQuit]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Quit without saving"),
@@ -1201,21 +1223,21 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         Line::from(""),
         Line::from(vec![
             Span::styled(
-                "  /         ",
+                keys(K::Help, &[A::EnterSearchMode]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Search within this help (case-insensitive)"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  n/N       ",
+                keys(K::Help, &[A::SearchNext, A::SearchPrev]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Next/previous help search match"),
         ]),
         Line::from(vec![
             Span::styled(
-                "  ?         ",
+                keys(K::Help, &[A::ToggleHelp]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Toggle this help"),
@@ -1470,5 +1492,130 @@ mod tests {
         // then the offset is at most the new maximum
         let max = app.help_state.total_lines - app.help_state.viewport_height;
         assert_eq!(app.help_state.scroll_offset, max);
+    }
+
+    /// The help text rendered with `bindings` over the default keys.
+    fn help_lines(bindings: &[crate::input::Binding]) -> Vec<String> {
+        use crate::app::{DiffSource, InputMode};
+        use crate::model::{ReviewSession, SessionDiffSource};
+        use crate::vcs::PrNoopVcs;
+        use crate::vcs::traits::{VcsInfo, VcsType};
+        use ratatui::{Terminal, backend::TestBackend};
+        use std::path::PathBuf;
+
+        let info = VcsInfo {
+            root_path: PathBuf::from("/tmp"),
+            head_commit: "abcdef0123".to_string(),
+            branch_name: Some("main".to_string()),
+            vcs_type: VcsType::File,
+        };
+        let session = ReviewSession::new(
+            info.root_path.clone(),
+            info.head_commit.clone(),
+            info.branch_name.clone(),
+            SessionDiffSource::WorkingTree,
+        );
+        let mut app = App::build(
+            Box::new(PrNoopVcs::new(info.clone())),
+            info,
+            crate::theme::Theme::dark(),
+            None,
+            false,
+            Vec::new(),
+            session,
+            DiffSource::WorkingTree,
+            InputMode::Help,
+            Vec::new(),
+            None,
+            None,
+        )
+        .expect("build app");
+        app.keymap = crate::input::Keymap::build(app.leader_key, bindings).0;
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        terminal.draw(|f| render_help(f, &mut app)).unwrap();
+        app.help_state.searchable_lines
+    }
+
+    #[test]
+    fn should_show_the_default_keys_from_the_keymap() {
+        // given
+        let bindings = [];
+        // when
+        let lines = help_lines(&bindings);
+        // then
+        for row in [
+            "  j/k       Scroll down/up",
+            "  Shift-Enter Expand/collapse all hidden context",
+            "  Ctrl-d/u  Extend selection half page down/up",
+            "  y/Y/Enter Confirm: submit",
+            "  v/V/Esc   Cancel visual selection",
+            "  ;e        Toggle file list visibility",
+            "  {N}G      Go to source line N in current file",
+            "  ?/q/Esc   Toggle this help",
+        ] {
+            assert!(lines.iter().any(|line| line == row), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn should_show_a_rebound_key_on_the_row_of_its_action() {
+        // given
+        let bindings = [
+            crate::input::Binding::new(K::Normal, "<leader>x", A::ToggleFileList),
+            crate::input::Binding::new(K::Normal, "<leader>e", A::None),
+            crate::input::Binding::new(K::Normal, "<leader>n", A::None),
+        ];
+        // when
+        let lines = help_lines(&bindings);
+        // then
+        for row in [
+            "  ;x        Toggle file list visibility",
+            "  ;s        Toggle commit selector visibility (also `:set commits!`)",
+            "  \u{2014}         Toggle relative line numbers (also `:set relativenumber!`)",
+        ] {
+            assert!(lines.iter().any(|line| line == row), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn should_keep_the_count_prefix_on_a_rebound_row() {
+        // given
+        let bindings = [crate::input::Binding::new(K::Normal, "B", A::GoToBottom)];
+        // when
+        let lines = help_lines(&bindings);
+        // then
+        let row = "  {N}G/B    Go to source line N in current file";
+        assert!(lines.iter().any(|line| line == row), "{row:?}");
+    }
+
+    #[test]
+    fn should_keep_a_space_after_keys_wider_than_the_column() {
+        assert_eq!(key_column("j/k"), "  j/k       ");
+        assert_eq!(key_column("Shift-Enter"), "  Shift-Enter ");
+    }
+
+    #[test]
+    fn should_list_a_command_for_every_action_that_has_one() {
+        // Named only inside another row: `:set worddiff[!]`, `nominimal turns it off, minimal! toggles`.
+        const UNLISTED: &[&str] = &["toggle-worddiff", "set-nominimal", "toggle-minimal"];
+        // given
+        let help = help_lines(&[]).join("\n");
+        let names = |command: &str| {
+            let command = format!(":{command}");
+            help.match_indices(&command).any(|(at, _)| {
+                // A longer command that starts with this one does not count.
+                !help[at + command.len()..]
+                    .starts_with(|c: char| c.is_alphanumeric() || c == '!' || c == '-')
+            })
+        };
+        // when
+        let unlisted: Vec<&str> = crate::input::ACTIONS
+            .iter()
+            .filter(|spec| !spec.commands.is_empty())
+            .filter(|spec| !spec.commands.iter().any(|command| names(command)))
+            .map(|spec| spec.name)
+            .collect();
+        // then
+        assert_eq!(unlisted, UNLISTED);
     }
 }

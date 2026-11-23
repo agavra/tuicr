@@ -42,8 +42,8 @@ Numbered once; forge/PR-mode gotchas (F*, G*) live in `docs/FORGES.md`.
 | `docs/CONFIG.md` | Any `config.toml` key: a row in Options and a line in Full example (only critical keys also go in `README.md`) |
 | `docs/CLI.md` | Any clap flag, subcommand, env var, stderr marker, or exit code |
 | `docs/KEYBINDINGS.md` | Any keybinding or `:` command: a row in the pane's key table and the `:` command table, prose for new behaviour |
-| `src/ui/help_popup.rs` | Keybindings or commands (`help_text`) |
-| `src/ui/status_bar.rs` | Keybindings worth advertising in the per-pane hint line |
+| `src/ui/help_popup.rs` | Keybindings or `:` commands. Pass the context and actions to `keys` in `render_help`, which reads the keys from the keymap. Add `:` command rows by hand |
+| `src/ui/status_bar.rs` | Keybindings worth showing in `key_hints`. Give each hint its actions; the keys come from the keymap |
 | `docs/GITHUB.md` | GitHub PR behaviour: setup, targets, submit events, limitations |
 | `docs/FORGES.md` | Forge backend contracts, detection, session/submit rules, F*/G* gotchas |
 | `docs/INTERNALS.md` | Subsystem invariants and gotchas (non-forge) |
