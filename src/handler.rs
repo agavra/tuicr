@@ -438,6 +438,8 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
         Action::SubmitApprove => app.start_submit(SubmitEvent::Approve),
         Action::SubmitRequestChanges => app.start_submit(SubmitEvent::RequestChanges),
         Action::SubmitDraft => app.start_submit(SubmitEvent::Draft),
+        Action::MarkPrReady => app.begin_set_draft_state(false),
+        Action::MarkPrDraft => app.begin_set_draft_state(true),
         Action::CommentsUnresolved => {
             set_remote_comments_visibility(app, PrCommentsVisibility::Unresolved);
         }
@@ -1606,7 +1608,12 @@ pub fn handle_confirm_action(app: &mut App, action: Action) {
     // in place and returns to the selector.
     let quits = !matches!(
         app.pending_confirm,
-        Some(app::ConfirmAction::DeleteSession | app::ConfirmAction::DeleteRemoteDraft)
+        Some(
+            app::ConfirmAction::DeleteSession
+                | app::ConfirmAction::DeleteRemoteDraft
+                | app::ConfirmAction::MarkReady
+                | app::ConfirmAction::MarkDraft
+        )
     );
     match action {
         Action::ConfirmYes => {
@@ -1615,6 +1622,11 @@ pub fn handle_confirm_action(app: &mut App, action: Action) {
             }
             if let Some(app::ConfirmAction::DeleteRemoteDraft) = app.pending_confirm {
                 app.spawn_remote_draft_delete();
+            }
+            if let Some(app::ConfirmAction::MarkReady | app::ConfirmAction::MarkDraft) =
+                app.pending_confirm
+            {
+                app.spawn_set_draft_state();
             }
             if let Some(app::ConfirmAction::CopyAndQuit) = app.pending_confirm {
                 let slug = app.session_slug();
@@ -2460,6 +2472,12 @@ mod command_tests {
     #[test]
     fn parses_copy_url_command() {
         assert_eq!(runs("copy-url"), Some(Action::CopyUrl.into()));
+    }
+
+    #[test]
+    fn parses_ready_and_draft_commands() {
+        assert_eq!(runs("ready"), Some(Action::MarkPrReady.into()));
+        assert_eq!(runs("draft"), Some(Action::MarkPrDraft.into()));
     }
 
     #[test]
