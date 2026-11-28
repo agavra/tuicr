@@ -487,6 +487,8 @@ fn picker_filter() -> Vec<Row> {
         bind([code(Enter)], A::SubmitInput),
         bind([code(Backspace)], A::DeleteChar),
         bind([ctrl('u')], A::ClearLine),
+        bind([ctrl('w')], A::DeleteWord),
+        bind([with(ALT, Backspace)], A::DeleteWord),
     ]
 }
 

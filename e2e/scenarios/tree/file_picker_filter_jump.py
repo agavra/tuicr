@@ -32,3 +32,19 @@ def fuzzy_match(s: Scenario) -> None:
     # tabs.txt ranks first; data.bin also matches the t..b subsequence
     tui.keys("Enter").wait_gone("Go to File").wait_for(r"┌ tabs\.txt ─")
     tui.quit()
+
+
+@scenario
+def ctrl_w_delete_word(s: Scenario) -> None:
+    """Ctrl-w deletes the previous word in the file-picker filter draft."""
+    tui = s.diff()
+    tui.keys(";p").wait_for(r"Go to File \(8/8\)")
+    tui.keys("/").type("src main.rs")
+    tui.wait_for(r"Go to File \(0/8\)")
+    # Ctrl-w deletes "main.rs", leaving "src " which matches src/main.rs and src/lib.rs
+    tui.keys("C-w").wait_for(r"Go to File \(2/8\)")
+    # Ctrl-w again deletes "src ", restoring all files
+    tui.keys("C-w").wait_for(r"Go to File \(8/8\)")
+    tui.keys("Escape")
+    tui.wait_gone("Go to File")
+    tui.quit()
