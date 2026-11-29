@@ -2109,3 +2109,134 @@ fn expand_gap_count_beyond_u32_expands_whole_gap_without_panicking() {
     .unwrap();
     assert_eq!(app.expanded_top[&gap].len(), 44);
 }
+
+// ---- advance_on_reviewed (#575) -------------------------------------------
+
+fn advance_app(paths: &[&str], hunks_per_file: usize) -> App {
+    let files = paths
+        .iter()
+        .map(|path| {
+            let hunks = (0..hunks_per_file)
+                .map(|i| make_hunk(1 + 10 * i as u32, 3))
+                .collect();
+            make_file_with_hunks(path, hunks)
+        })
+        .collect();
+    let mut app = build_app_with_files(files, 40);
+    app.advance_on_reviewed = true;
+    app
+}
+
+/// Whether the cursor sits inside `file_idx`'s rows.
+fn cursor_in_file(app: &App, file_idx: usize) -> bool {
+    let start = app.calculate_file_scroll_offset(file_idx);
+    let end = app.calculate_file_scroll_offset(file_idx + 1);
+    (start..end).contains(&app.diff_state.cursor_line)
+}
+
+#[test]
+fn should_advance_to_next_file_after_marking_reviewed() {
+    let mut app = advance_app(&["a.rs", "b.rs", "c.rs"], 1);
+    app.jump_to_file(0);
+
+    app.toggle_reviewed();
+
+    assert_eq!(app.diff_state.current_file_idx, 1);
+    assert!(cursor_in_file(&app, 1));
+}
+
+#[test]
+fn should_skip_reviewed_files_when_advancing() {
+    let mut app = advance_app(&["a.rs", "b.rs", "c.rs"], 1);
+    app.toggle_reviewed_for_file_idx(1, false);
+    app.jump_to_file(0);
+
+    app.toggle_reviewed();
+
+    assert_eq!(app.diff_state.current_file_idx, 2);
+    assert!(cursor_in_file(&app, 2));
+}
+
+#[test]
+fn should_wrap_to_first_unreviewed_file_when_advancing() {
+    let mut app = advance_app(&["a.rs", "b.rs", "c.rs"], 1);
+    app.jump_to_file(2);
+
+    app.toggle_reviewed();
+
+    assert_eq!(app.diff_state.current_file_idx, 0);
+    assert!(cursor_in_file(&app, 0));
+}
+
+#[test]
+fn should_stay_on_file_when_unmarking_with_advance_on() {
+    let mut app = advance_app(&["a.rs", "b.rs"], 1);
+    app.toggle_reviewed_for_file_idx(0, false);
+    app.jump_to_file(0);
+
+    app.toggle_reviewed();
+
+    assert_eq!(app.diff_state.current_file_idx, 0);
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.calculate_file_scroll_offset(0)
+    );
+}
+
+#[test]
+fn should_stay_on_file_after_marking_reviewed_by_default() {
+    let mut app = advance_app(&["a.rs", "b.rs"], 1);
+    app.advance_on_reviewed = false;
+    app.jump_to_file(0);
+
+    app.toggle_reviewed();
+
+    assert_eq!(app.diff_state.current_file_idx, 0);
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.calculate_file_scroll_offset(0)
+    );
+}
+
+#[test]
+fn should_advance_to_next_hunk_after_marking_hunk_reviewed() {
+    let mut app = advance_app(&["a.rs"], 2);
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
+
+    app.toggle_hunk_reviewed();
+
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.hunk_header_line(0, 1).unwrap()
+    );
+}
+
+#[test]
+fn should_advance_into_next_file_after_last_hunk_reviewed() {
+    let mut app = advance_app(&["a.rs", "b.rs"], 2);
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
+    app.toggle_hunk_reviewed();
+    app.diff_state.cursor_line = app.hunk_header_line(0, 1).expect("missing hunk header");
+
+    app.toggle_hunk_reviewed();
+
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.hunk_header_line(1, 0).unwrap()
+    );
+    assert_eq!(app.diff_state.current_file_idx, 1);
+}
+
+#[test]
+fn should_stay_on_hunk_after_marking_reviewed_by_default() {
+    let mut app = advance_app(&["a.rs"], 2);
+    app.advance_on_reviewed = false;
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
+
+    app.toggle_hunk_reviewed();
+
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.hunk_header_line(0, 0).unwrap()
+    );
+}

@@ -304,6 +304,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 app.comment_vim_enabled = cfg.comment_vim.unwrap_or(false);
                 app.q_quits = cfg.q_quits.unwrap_or(false);
+                app.advance_on_reviewed = cfg.advance_on_reviewed.unwrap_or(false);
                 app.copy_on_quit = cfg
                     .copy_on_quit
                     .as_deref()
