@@ -952,6 +952,13 @@ impl App {
     }
 
     pub fn jump_to_top(&mut self) {
+        if self.is_single_file_view {
+            let idx = self.diff_state.current_file_idx;
+            if idx < self.diff_files.len() && self.file_idx_passes_filter(idx) {
+                self.jump_to_file(idx);
+                return;
+            }
+        }
         if let Some(first_idx) = self.first_visible_file_idx() {
             self.jump_to_file(first_idx);
         } else {
