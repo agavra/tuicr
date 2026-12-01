@@ -278,6 +278,8 @@ impl App {
         diff_files: &[DiffFile],
     ) -> Result<PathBuf> {
         let previous_path = self.session_path.clone();
+        let new_was_missing =
+            crate::persistence::storage::session_path(refreshed).is_ok_and(|path| !path.exists());
         // Fold in an external write that landed since the last poll: the
         // transition stops polling the old file, so it must not drop one.
         let mut refreshed = refreshed.clone();
@@ -308,6 +310,15 @@ impl App {
             })?;
         self.mark_session_saved(path.clone(), saved)?;
         self.mark_current_session_active_at(&path);
+        // Move the "created by this process" marker with the file, so an
+        // empty refreshed session is still cleaned up on quit. A file that
+        // already existed belongs to someone else and is not ours to drop.
+        if let Some(previous) = previous_path.as_deref()
+            && self.ephemeral_session_paths.remove(previous)
+            && new_was_missing
+        {
+            self.ephemeral_session_paths.insert(path.clone());
+        }
         self.retire_previous_session_file(previous_path.as_deref(), &path);
         Ok(path)
     }
@@ -315,6 +326,9 @@ impl App {
     /// Drop the file the session lived in before its slug changed. The
     /// refreshed state was just written under the new slug; a file another
     /// live tuicr still has open is left in place.
+    ///
+    /// Known race: an external write to the old file between the fold load
+    /// above and this delete is lost.
     fn retire_previous_session_file(&mut self, previous: Option<&Path>, current: &Path) {
         let Some(previous) = previous.filter(|path| *path != current) else {
             return;
@@ -437,6 +451,16 @@ impl App {
                 && current_review.reviewed != latest_review.reviewed
             {
                 current_review.reviewed = latest_review.reviewed;
+                changed += 1;
+            }
+            // The base does not know this file: an additive merge adopts the
+            // other session's mark instead of comparing against a missing one.
+            if base_reviewed.is_none()
+                && let Some(current_review) = current.files.get_mut(path)
+                && !current_review.reviewed
+                && latest_review.reviewed
+            {
+                current_review.reviewed = true;
                 changed += 1;
             }
 
