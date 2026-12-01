@@ -130,7 +130,7 @@ fn render_top_bar(frame: &mut Frame, app: &App, area: Rect) {
             let vcs_type = &app.vcs_info.vcs_type;
             let branch = app.vcs_info.branch_name.as_deref().unwrap_or("detached");
             let content = format!(" {vcs_type}:{branch} ");
-            let width = content.chars().count();
+            let width = content.width();
             (Span::styled(content, strip_style), width)
         }
     };
@@ -930,6 +930,26 @@ mod selector_render_snapshot_tests {
             !any_bg_in_range(&buffer, TAB_STRIP_ROW, lo, hi, highlight_bg),
             "inactive Pull Requests chip should NOT carry bg_highlight"
         );
+    }
+
+    #[test]
+    fn should_right_align_the_local_branch_indicator_by_display_width() {
+        let mut app = make_app(vec![commit(0)]);
+
+        for branch in ["abcdefghij", "界界界界界"] {
+            app.vcs_info.branch_name = Some(branch.to_string());
+            let buffer = draw_at(&mut app, 60, 24);
+            let prefix = "git:";
+            let start = 60 - 1 - (prefix.width() + branch.width()) as u16;
+
+            assert_eq!(buffer[(start, TAB_STRIP_ROW)].symbol(), "g");
+            let last = branch.chars().last().unwrap();
+            let last_width = unicode_width::UnicodeWidthChar::width(last).unwrap() as u16;
+            assert_eq!(
+                buffer[(60 - 1 - last_width, TAB_STRIP_ROW)].symbol(),
+                last.to_string()
+            );
+        }
     }
 
     #[test]
