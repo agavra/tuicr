@@ -30,34 +30,90 @@ impl App {
             self.set_error("Staging only available when viewing unstaged diffs");
             return;
         }
-        let reviewed_paths: Vec<_> = self
-            .session
-            .files
-            .iter()
-            .filter(|(_, review)| review.reviewed)
-            .map(|(path, _)| path.clone())
-            .collect();
-        if reviewed_paths.is_empty() {
+        let reviewed = self.reviewed_index_paths();
+        if reviewed.is_empty() {
             self.set_warning("No reviewed files to stage");
             return;
         }
-        let mut staged = 0;
-        for path in &reviewed_paths {
-            let old_path = self
-                .diff_files
-                .iter()
-                .find(|file| file.display_path() == path && file.status == FileStatus::Renamed)
-                .and_then(|file| file.old_path.clone())
-                .filter(|old_path| old_path != path);
-            for stage_path in std::iter::once(path).chain(old_path.as_ref()) {
-                if let Err(e) = self.vcs.stage_file(stage_path) {
-                    self.set_error(format!("Failed to stage {}: {e}", stage_path.display()));
-                    return;
-                }
+        for path in reviewed.iter().flatten() {
+            if let Err(e) = self.vcs.stage_file(path) {
+                self.set_error(format!("Failed to stage {}: {e}", path.display()));
+                return;
             }
-            staged += 1;
         }
-        self.set_message(format!("Staged {} reviewed file(s)", staged));
+        self.set_message(format!("Staged {} reviewed file(s)", reviewed.len()));
+        self.reload_after_index_change("staging");
+    }
+
+    /// Whether the index can be changed from the current review target: any
+    /// local review that looks at the working tree or the index.
+    pub fn can_unstage(&self) -> bool {
+        matches!(
+            self.diff_source,
+            DiffSource::WorkingTree
+                | DiffSource::Staged
+                | DiffSource::Unstaged
+                | DiffSource::StagedAndUnstaged
+                | DiffSource::StagedUnstagedAndCommits(_)
+        )
+    }
+
+    /// Inverse of [`Self::stage_reviewed_files`]: reset every reviewed file's
+    /// index entry to HEAD. Working-tree content and reviewed marks are kept.
+    pub fn unstage_reviewed_files(&mut self) {
+        if !self.can_unstage() {
+            self.set_error("Unstaging only available when reviewing local changes");
+            return;
+        }
+        let reviewed = self.reviewed_index_paths();
+        if reviewed.is_empty() {
+            self.set_warning("No reviewed files to unstage (use :unstage all for everything)");
+            return;
+        }
+        for path in reviewed.iter().flatten() {
+            if let Err(e) = self.vcs.unstage_file(path) {
+                self.set_error(format!("Failed to unstage {}: {e}", path.display()));
+                return;
+            }
+        }
+        self.set_message(format!("Unstaged {} reviewed file(s)", reviewed.len()));
+        self.reload_after_index_change("unstaging");
+    }
+
+    /// The index paths of each reviewed file: its own path, plus the source
+    /// path of a rename, which has its own index entry.
+    fn reviewed_index_paths(&self) -> Vec<Vec<PathBuf>> {
+        self.session
+            .files
+            .iter()
+            .filter(|(_, review)| review.reviewed)
+            .map(|(path, _)| {
+                let old_path = self
+                    .diff_files
+                    .iter()
+                    .find(|file| file.display_path() == path && file.status == FileStatus::Renamed)
+                    .and_then(|file| file.old_path.clone())
+                    .filter(|old_path| old_path != path);
+                std::iter::once(path.clone()).chain(old_path).collect()
+            })
+            .collect()
+    }
+
+    /// Reset the whole index to HEAD, leaving the working tree untouched.
+    pub fn unstage_all_files(&mut self) {
+        if !self.can_unstage() {
+            self.set_error("Unstaging only available when reviewing local changes");
+            return;
+        }
+        if let Err(e) = self.vcs.unstage_all() {
+            self.set_error(format!("Failed to unstage: {e}"));
+            return;
+        }
+        self.set_message("Unstaged all changes");
+        self.reload_after_index_change("unstaging");
+    }
+
+    fn reload_after_index_change(&mut self, action: &str) {
         match self.reload_diff_files() {
             Err(TuicrError::NoChanges) => {
                 self.diff_files.clear();
@@ -66,7 +122,7 @@ impl App {
                 self.clear_expanded_gaps();
                 self.rebuild_annotations();
             }
-            Err(error) => self.set_error(format!("Reload after staging failed: {error}")),
+            Err(error) => self.set_error(format!("Reload after {action} failed: {error}")),
             Ok(_) => {}
         }
     }

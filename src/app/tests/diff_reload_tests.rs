@@ -336,6 +336,62 @@ fn should_stage_both_paths_of_reviewed_rename() {
 }
 
 #[test]
+fn should_unstage_both_sides_of_reviewed_rename() {
+    let _reviews = TestReviewsDir::new();
+    let (_dir, repo, mut app) = renamed_file_app(FileStatus::Renamed);
+    app.session
+        .get_file_mut(&PathBuf::from("new.txt"))
+        .unwrap()
+        .reviewed = true;
+    app.stage_reviewed_files();
+    // Staging empties the unstaged diff; reload the rename record so the
+    // old path is known, as it would be in a staged or worktree view.
+    let mut file = make_diff_file("new.txt", FileStatus::Renamed, 1);
+    file.old_path = Some("old.txt".into());
+    app.diff_files = vec![file];
+
+    app.unstage_reviewed_files();
+
+    let mut index = repo.index().unwrap();
+    index.read(true).unwrap();
+    assert!(index.get_path(Path::new("new.txt"), 0).is_none());
+    assert!(index.get_path(Path::new("old.txt"), 0).is_some());
+}
+
+#[test]
+fn should_unstage_all_after_staging() {
+    let _reviews = TestReviewsDir::new();
+    let (_dir, repo, mut app) = renamed_file_app(FileStatus::Renamed);
+    app.session
+        .get_file_mut(&PathBuf::from("new.txt"))
+        .unwrap()
+        .reviewed = true;
+    app.stage_reviewed_files();
+
+    app.unstage_all_files();
+
+    let mut index = repo.index().unwrap();
+    index.read(true).unwrap();
+    assert!(index.get_path(Path::new("new.txt"), 0).is_none());
+    assert!(index.get_path(Path::new("old.txt"), 0).is_some());
+    assert!(
+        !app.diff_files.is_empty(),
+        "unstaging should bring the changes back into the unstaged diff"
+    );
+}
+
+#[test]
+fn should_warn_when_no_reviewed_files_to_unstage() {
+    let _reviews = TestReviewsDir::new();
+    let (_dir, _repo, mut app) = renamed_file_app(FileStatus::Renamed);
+
+    app.unstage_reviewed_files();
+
+    let message = app.message.as_ref().expect("expected a warning");
+    assert!(message.content.contains("No reviewed files to unstage"));
+}
+
+#[test]
 fn should_keep_wrap_preference_when_staging_empties_the_diff() {
     let _reviews = TestReviewsDir::new();
     let (_dir, _repo, mut app) = renamed_file_app(FileStatus::Renamed);

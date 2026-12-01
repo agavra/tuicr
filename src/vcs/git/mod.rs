@@ -498,6 +498,20 @@ impl VcsBackend for GitBackend {
             Self::Cli(backend) => backend.stage_file(path),
         }
     }
+
+    fn unstage_file(&self, path: &Path) -> Result<()> {
+        match self {
+            Self::Libgit2(backend) => backend.unstage_file(path),
+            Self::Cli(backend) => backend.unstage_file(path),
+        }
+    }
+
+    fn unstage_all(&self) -> Result<()> {
+        match self {
+            Self::Libgit2(backend) => backend.unstage_all(),
+            Self::Cli(backend) => backend.unstage_all(),
+        }
+    }
 }
 
 #[cfg(test)]

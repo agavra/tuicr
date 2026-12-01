@@ -299,6 +299,8 @@ In command mode,
 | `:theme <name>` | Apply `<name>` for this session directly, without opening the picker |
 | `:focus` (`:f`) | Toggle single-file view |
 | `:stage` | Stage reviewed files (unstaged diffs only) |
+| `:unstage` | Unstage reviewed files, keeping working-tree edits (local reviews only) |
+| `:unstage all` | Unstage everything in the index, keeping working-tree edits |
 | `:vim` (`:set vim!`) / `:novim` (`:set novim`) / `:set vim` | Toggle / disable / enable vim modal editing in the comment box (overrides `comment_vim`) |
 | `:commits` (`:targets`) | Select commits to review |
 | `:prs` | Open the review target selector on Pull Requests |

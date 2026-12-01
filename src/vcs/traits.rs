@@ -387,6 +387,21 @@ pub trait VcsBackend: Send {
             "Staging not supported for this VCS".into(),
         ))
     }
+
+    /// Unstage a file: reset its index entry to HEAD, leaving the working tree
+    /// untouched (like `git restore --staged`).
+    fn unstage_file(&self, _path: &Path) -> Result<()> {
+        Err(crate::error::TuicrError::UnsupportedOperation(
+            "Unstaging not supported for this VCS".into(),
+        ))
+    }
+
+    /// Unstage everything: reset the whole index to HEAD (like `git reset`).
+    fn unstage_all(&self) -> Result<()> {
+        Err(crate::error::TuicrError::UnsupportedOperation(
+            "Unstaging not supported for this VCS".into(),
+        ))
+    }
 }
 
 #[cfg(test)]
