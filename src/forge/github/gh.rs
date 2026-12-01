@@ -322,6 +322,15 @@ where
         // returns the single cumulative diff. Hard-won lesson; see the
         // duplicate-files-in-list bug.
         //
+        // A local checkout goes first: GitHub refuses the diff of a PR above
+        // 300 files or 20,000 lines, and caps the file list at 3,000 files.
+        // `base_sha` is already the merge base, so `..` gives the PR diff.
+        if let Some(root) = self.local_checkout.as_deref()
+            && let Some(diff) = local_range_diff(root, &pr.base_sha, &pr.head_sha)
+        {
+            return Ok(diff);
+        }
+
         // The file list and the patch text are independent requests, so they
         // run concurrently. A file-list error still wins over a patch error,
         // as it did when the file list was fetched first.
@@ -2594,6 +2603,36 @@ Match host github-work
         git(root, &["add", "."]);
         git(root, &["commit", "-m", name, "--no-gpg-sign"]);
         git(root, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn should_read_pr_diff_from_local_checkout_without_calling_github() {
+        // given — a checkout that holds the PR's base and head.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet"]);
+        git(root, &["config", "user.email", "test@example.com"]);
+        git(root, &["config", "user.name", "Test"]);
+        let base = commit(root, "a");
+        let head = commit(root, "b");
+
+        let mut backend = GitHubGhBackend::with_runner(Some(repo()), FakeGhRunner::default());
+        backend.set_local_checkout(Some(root.to_path_buf()));
+        let mut details = backend
+            .get_pull_request(parse_pull_request_target("125").unwrap())
+            .unwrap();
+        details.base_sha = base;
+        details.head_sha = head;
+        let calls_before = backend.runner.calls.lock().unwrap().len();
+
+        // when
+        let patches = backend.get_pull_request_diff(&details).unwrap();
+
+        // then — the local diff, with no `gh pr diff` or file-list call,
+        // so GitHub's diff size limits do not apply.
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].new_path.as_deref(), Some(Path::new("b")));
+        assert_eq!(backend.runner.calls.lock().unwrap().len(), calls_before);
     }
 
     #[test]
