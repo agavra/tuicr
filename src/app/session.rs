@@ -266,6 +266,70 @@ impl App {
         Ok(())
     }
 
+    /// Persist a session whose identity just changed (a refreshed revision
+    /// range: new slug, new path) before the refreshed state becomes live.
+    ///
+    /// A file already at the new identity belongs to an earlier review of the
+    /// same range. Its comments and marks are merged in as additions; its
+    /// silence about a comment the live session holds is not a deletion.
+    pub(in crate::app) fn persist_refreshed_session(
+        &mut self,
+        refreshed: &ReviewSession,
+        diff_files: &[DiffFile],
+    ) -> Result<PathBuf> {
+        let previous_path = self.session_path.clone();
+        // Fold in an external write that landed since the last poll: the
+        // transition stops polling the old file, so it must not drop one.
+        let mut refreshed = refreshed.clone();
+        if let Some(previous) = previous_path.as_deref()
+            && let Ok(latest) = crate::persistence::storage::load_session(previous)
+        {
+            Self::merge_external_session_changes(
+                &mut refreshed,
+                &self.persisted_session_snapshot,
+                &latest,
+            );
+        }
+        let (path, saved, ()) =
+            crate::persistence::storage::save_session_by_identity(&refreshed, None, |existing| {
+                let mut merged = refreshed.clone();
+                if let Some(existing) = existing.as_ref() {
+                    let empty = ReviewSession::new(
+                        refreshed.repo_path.clone(),
+                        refreshed.base_commit.clone(),
+                        refreshed.branch_name.clone(),
+                        refreshed.diff_source,
+                    );
+                    Self::merge_external_session_changes(&mut merged, &empty, existing);
+                }
+                merged.reconcile_diff_files(diff_files);
+                merged.updated_at = Utc::now();
+                Ok((merged, ()))
+            })?;
+        self.mark_session_saved(path.clone(), saved)?;
+        self.mark_current_session_active_at(&path);
+        self.retire_previous_session_file(previous_path.as_deref(), &path);
+        Ok(path)
+    }
+
+    /// Drop the file the session lived in before its slug changed. The
+    /// refreshed state was just written under the new slug; a file another
+    /// live tuicr still has open is left in place.
+    fn retire_previous_session_file(&mut self, previous: Option<&Path>, current: &Path) {
+        let Some(previous) = previous.filter(|path| *path != current) else {
+            return;
+        };
+        let Ok(reviews_dir) = crate::persistence::storage::get_reviews_dir() else {
+            return;
+        };
+        if let Err(e) = crate::persistence::storage::delete_inactive_session_except_own_pid_in_dir(
+            previous,
+            &reviews_dir,
+        ) {
+            self.set_warning(format!("Failed to remove the previous review session: {e}"));
+        }
+    }
+
     fn mark_current_session_active_at(&mut self, path: &Path) {
         if let Err(e) = crate::persistence::storage::mark_session_active(&self.session, path) {
             self.set_warning(format!("Failed to mark active review session: {e}"));

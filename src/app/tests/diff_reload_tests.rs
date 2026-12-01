@@ -1374,3 +1374,208 @@ fn should_not_refresh_a_review_without_a_revision_expression() {
 
     assert!(matches!(refresh, RevisionRefresh::NotApplicable));
 }
+
+/// App opened on the commit range `old_ids`, with a persisted session that
+/// holds one comment and one reviewed mark so a refresh's identity transition
+/// can be checked against real storage.
+fn build_refreshable_app(old_files: Vec<DiffFile>, vcs: ScriptedVcs, old_ids: &[&str]) -> App {
+    let mut app = build_app_with_scripted_vcs(old_files.clone(), vcs);
+    let old_ids: Vec<String> = old_ids.iter().map(|id| id.to_string()).collect();
+    app.session.diff_source = SessionDiffSource::CommitRange;
+    app.session.commit_range = Some(old_ids.clone());
+    app.session.base_commit = old_ids.last().cloned().unwrap_or_default();
+    if let Some(file) = old_files.first() {
+        app.session
+            .get_file_mut(file.display_path())
+            .expect("initial file should be registered")
+            .reviewed = true;
+    }
+    app.session.review_comments.push(Comment::new(
+        "keep me".to_string(),
+        CommentType::from_id("note"),
+        None,
+    ));
+    app.diff_source = DiffSource::CommitRange(old_ids.clone());
+    app.revision_review = Some(RevisionReview {
+        range: ResolvedRevisionRange::from_owned_commit_ids(
+            old_ids.clone(),
+            RevisionDiffTarget::CommitList,
+        ),
+        draft_paths: Vec::new(),
+        spec: Some("main..HEAD".to_string()),
+    });
+    app.review_commits = old_ids
+        .iter()
+        .rev()
+        .map(|id| make_commit_info(id))
+        .collect();
+    app.commit_selection_range = Some((0, app.review_commits.len().saturating_sub(1)));
+    app.reset_persisted_session_tracking()
+        .expect("old session should persist");
+    app
+}
+
+fn refreshed_range(ids: &[&str]) -> ResolvedRevisionRange<'static> {
+    ResolvedRevisionRange::from_owned_commit_ids(
+        ids.iter().map(|id| id.to_string()).collect(),
+        RevisionDiffTarget::CommitList,
+    )
+}
+
+#[test]
+fn should_refresh_a_narrowed_range_and_reopen_with_comments_and_marks() {
+    let _reviews = TestReviewsDir::new();
+    let old = make_diff_file("a.rs", FileStatus::Modified, 1);
+    let vcs = ScriptedVcs::new();
+    vcs.push_resolved_range(refreshed_range(&["c1", "c2", "c3", "c4"]));
+    vcs.push_commit_range_diff(Ok(vec![
+        make_diff_file("a.rs", FileStatus::Modified, 1),
+        make_diff_file("b.rs", FileStatus::Added, 2),
+    ]));
+    let mut app = build_refreshable_app(vec![old], vcs, &["c1", "c2", "c3"]);
+    // The selector shows only c2..c3, a strict subset of the opened range.
+    app.commit_selection_range = Some((0, 1));
+    assert!(App::is_strict_commit_selection(
+        app.commit_selection_range,
+        app.review_commits.len()
+    ));
+    let old_path = app
+        .session_path
+        .clone()
+        .expect("old session path should resolve");
+    let (_tx, rx) = std::sync::mpsc::channel();
+    app.diff_watch_reload = Some(DiffWatchReload {
+        request: DiffWatchReloadRequest {
+            diff_source: DiffSource::CommitRange(vec![
+                "c1".to_string(),
+                "c2".to_string(),
+                "c3".to_string(),
+            ]),
+            commit_selection_range: app.commit_selection_range,
+        },
+        rx,
+    });
+
+    let refresh = app.refresh_revision_range().expect("refresh should reload");
+    assert!(matches!(refresh, RevisionRefresh::Reloaded { .. }));
+
+    let new_ids = vec![
+        "c1".to_string(),
+        "c2".to_string(),
+        "c3".to_string(),
+        "c4".to_string(),
+    ];
+    assert_eq!(
+        app.commit_selection_range,
+        Some((0, 3)),
+        "the refresh did not reopen on the whole new range"
+    );
+    assert_eq!(
+        app.session.commit_range.as_deref(),
+        Some(new_ids.as_slice())
+    );
+    let new_path =
+        crate::persistence::storage::session_path(&app.session).expect("new path should resolve");
+    assert_ne!(old_path, new_path, "the refreshed range kept the old slug");
+    assert_eq!(
+        app.session_path.as_ref(),
+        Some(&new_path),
+        "the live session is not tracked under its new slug"
+    );
+    assert!(
+        new_path.exists(),
+        "the refreshed session was not saved under the new slug"
+    );
+    assert!(
+        !old_path.exists(),
+        "the previous slug's session file was left behind"
+    );
+    assert!(
+        app.diff_watch_reload.is_none(),
+        "a watch fetched against the old range survived the refresh"
+    );
+
+    let (_path, reopened) = crate::persistence::storage::load_latest_session_for_context(
+        Path::new("/tmp"),
+        Some("main"),
+        "c4",
+        SessionDiffSource::CommitRange,
+        Some(&new_ids),
+    )
+    .expect("lookup should succeed")
+    .expect("the refreshed range must reopen");
+    assert!(
+        reopened.is_file_reviewed(&PathBuf::from("a.rs")),
+        "reopening the refreshed range lost the reviewed mark"
+    );
+    assert_eq!(
+        reopened.review_comments.len(),
+        1,
+        "reopening the refreshed range lost the comment"
+    );
+    assert_eq!(
+        reopened.commit_range.as_deref(),
+        Some(new_ids.as_slice()),
+        "the saved session kept the old range identity"
+    );
+}
+
+#[test]
+fn should_merge_a_session_already_saved_under_the_refreshed_slug() {
+    let _reviews = TestReviewsDir::new();
+    let old = make_diff_file("a.rs", FileStatus::Modified, 1);
+    let vcs = ScriptedVcs::new();
+    vcs.push_resolved_range(refreshed_range(&["c1", "c2", "c3"]));
+    vcs.push_commit_range_diff(Ok(vec![
+        make_diff_file("a.rs", FileStatus::Modified, 1),
+        make_diff_file("b.rs", FileStatus::Added, 2),
+    ]));
+    // A previous process reviewed this exact range before the refresh.
+    let mut existing = ReviewSession::new(
+        PathBuf::from("/tmp"),
+        "c3".to_string(),
+        Some("main".to_string()),
+        SessionDiffSource::CommitRange,
+    );
+    existing.commit_range = Some(vec!["c1".to_string(), "c2".to_string(), "c3".to_string()]);
+    existing.review_comments.push(Comment::new(
+        "already there".to_string(),
+        CommentType::from_id("note"),
+        None,
+    ));
+    crate::persistence::storage::save_session(&existing).expect("existing session should save");
+
+    let mut app = build_refreshable_app(vec![old], vcs, &["c1", "c2"]);
+    // Another writer added to the old file after the app's last poll.
+    let old_path = app
+        .session_path
+        .clone()
+        .expect("old session path should resolve");
+    let mut external =
+        crate::persistence::storage::load_session(&old_path).expect("old session should load");
+    external.review_comments.push(Comment::new(
+        "added externally".to_string(),
+        CommentType::from_id("note"),
+        None,
+    ));
+    crate::persistence::storage::save_session(&external).expect("external write should save");
+
+    app.refresh_revision_range().expect("refresh should reload");
+
+    let mut contents: Vec<_> = app
+        .session
+        .review_comments
+        .iter()
+        .map(|comment| comment.content.as_str())
+        .collect();
+    contents.sort_unstable();
+    assert_eq!(
+        contents,
+        ["added externally", "already there", "keep me"],
+        "the transition dropped a comment (its own, the existing slug's, or an external write)"
+    );
+    assert!(
+        app.session.is_file_reviewed(&PathBuf::from("a.rs")),
+        "the existing file at the new slug reset the reviewed mark"
+    );
+}

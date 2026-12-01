@@ -809,14 +809,26 @@ impl App {
             .rev()
             .collect();
 
-        self.session.base_commit = new_ids.last().cloned().unwrap_or_default();
-        self.session.commit_range = Some(new_ids);
-        self.session.updated_at = Utc::now();
+        // Counted before the identity transition resets the marks it reports.
+        let invalidated = self.session.invalidated_diff_file_count(&diff_files);
+
+        // A fetch in flight was told the old range; its result must not land
+        // on the refreshed review.
+        self.diff_watch_reload = None;
+
+        // Move the persisted identity before the live one: the refreshed
+        // range has a new slug, and reopening it must find this state there.
+        let mut refreshed = self.session.clone();
+        refreshed.base_commit = new_ids.last().cloned().unwrap_or_default();
+        refreshed.commit_range = Some(new_ids.clone());
+        refreshed.diff_source = SessionDiffSource::CommitRange;
+        refreshed.updated_at = Utc::now();
+        self.persist_refreshed_session(&refreshed, &diff_files)?;
+
         self.revision_review = Some(new_review);
         self.diff_source = source;
 
-        self.persist_diff_reconciliation(&diff_files)?;
-        let (file_count, invalidated) = self.apply_diff_files(diff_files);
+        let (file_count, _) = self.apply_diff_files(diff_files);
         // Show the whole refreshed range; keeping a stale per-commit subrange
         // would hide the commits this reload was asked to pick up.
         self.install_review_commits(review_commits, CommitSelectionStart::All)?;
