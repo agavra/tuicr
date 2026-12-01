@@ -5,6 +5,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
@@ -374,19 +375,30 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let mut current_width = 0usize;
     for word in text.split_whitespace() {
         let word_width = word.width();
-        if current_width == 0 {
+        if current_width > 0 {
+            if current_width + 1 + word_width <= width {
+                current.push(' ');
+                current.push_str(word);
+                current_width += 1 + word_width;
+                continue;
+            }
+            lines.push(std::mem::take(&mut current));
+            current_width = 0;
+        }
+        if word_width <= width {
             current.push_str(word);
             current_width = word_width;
             continue;
         }
-        if current_width + 1 + word_width <= width {
-            current.push(' ');
-            current.push_str(word);
-            current_width += 1 + word_width;
-        } else {
-            lines.push(std::mem::take(&mut current));
-            current.push_str(word);
-            current_width = word_width;
+        // A token wider than the panel (long branch name, URL) spans rows.
+        for grapheme in word.graphemes(true) {
+            let grapheme_width = grapheme.width();
+            if current_width > 0 && current_width + grapheme_width > width {
+                lines.push(std::mem::take(&mut current));
+                current_width = 0;
+            }
+            current.push_str(grapheme);
+            current_width += grapheme_width;
         }
     }
     if !current.is_empty() || lines.is_empty() {
@@ -549,6 +561,14 @@ mod tests {
             .find(|text| text.contains("build and test"))
             .expect("check row");
         assert_eq!(check, "✓ build and test linux · COMPLETED · SUCCESS");
+    }
+
+    #[test]
+    fn should_wrap_long_tokens_at_grapheme_boundaries() {
+        assert_eq!(
+            wrap_text("日本語👩‍💻末 → main", 5),
+            vec!["日本", "語👩‍💻", "末 →", "main"]
+        );
     }
 
     #[test]
