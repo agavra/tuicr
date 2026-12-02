@@ -387,6 +387,97 @@ pub trait VcsBackend: Send {
             "Staging not supported for this VCS".into(),
         ))
     }
+
+    /// Unstage a file: reset its index entry to HEAD, leaving the working tree
+    /// untouched (like `git restore --staged`).
+    fn unstage_file(&self, _path: &Path) -> Result<()> {
+        Err(crate::error::TuicrError::UnsupportedOperation(
+            "Unstaging not supported for this VCS".into(),
+        ))
+    }
+
+    /// Unstage everything: reset the whole index to HEAD (like `git reset`).
+    fn unstage_all(&self) -> Result<()> {
+        Err(crate::error::TuicrError::UnsupportedOperation(
+            "Unstaging not supported for this VCS".into(),
+        ))
+    }
+    /// Stage or unstage the changes of one file that overlap `spans`.
+    ///
+    /// For [`HunkDirection::Stage`] the spans are worktree line numbers (the
+    /// new side of a review that includes the worktree); for
+    /// [`HunkDirection::Unstage`] they are HEAD line numbers (the old side
+    /// of a staged or working-tree review). `old_path` is the pre-rename path
+    /// of a renamed file.
+    fn apply_hunks(
+        &self,
+        _path: &Path,
+        _old_path: Option<&Path>,
+        _spans: &[HunkSpan],
+        _direction: HunkDirection,
+    ) -> Result<HunkOutcome> {
+        Err(crate::error::TuicrError::UnsupportedOperation(
+            "Hunk staging not supported for this VCS".into(),
+        ))
+    }
+}
+
+/// Whether [`VcsBackend::apply_hunks`] adds changes to the index or takes
+/// them out of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HunkDirection {
+    Stage,
+    Unstage,
+}
+
+/// A stretch of one side of a file, in 1-based line numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HunkSpan {
+    /// Lines `first..=last`.
+    Lines { first: u32, last: u32 },
+    /// The gap right after line `n` (0 is the start of the file), where a
+    /// hunk with no lines on this side sits.
+    After(u32),
+}
+
+impl HunkSpan {
+    /// Span of one side of an `@@ -start,count` header.
+    pub fn from_header(start: u32, count: u32) -> Self {
+        if count == 0 {
+            Self::After(start)
+        } else {
+            Self::Lines {
+                first: start,
+                last: start + count - 1,
+            }
+        }
+    }
+
+    /// Whether the spans share a line, or a gap touches a line range.
+    pub fn overlaps(&self, other: &HunkSpan) -> bool {
+        match (*self, *other) {
+            (Self::Lines { first: a, last: b }, Self::Lines { first: c, last: d }) => {
+                a <= d && c <= b
+            }
+            (Self::Lines { first, last }, Self::After(gap))
+            | (Self::After(gap), Self::Lines { first, last }) => {
+                first.saturating_sub(1) <= gap && gap <= last
+            }
+            (Self::After(a), Self::After(b)) => a == b,
+        }
+    }
+}
+
+/// What [`VcsBackend::apply_hunks`] changed in the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HunkOutcome {
+    /// This many line hunks were staged or unstaged.
+    Hunks(usize),
+    /// The change has no line hunks (new, deleted, binary or untracked
+    /// file), so the whole file was staged or unstaged.
+    WholeFile,
+    /// No change overlapped the spans.
+    Nothing,
 }
 
 #[cfg(test)]

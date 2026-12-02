@@ -299,6 +299,9 @@ In command mode,
 | `:theme <name>` | Apply `<name>` for this session directly, without opening the picker |
 | `:focus` (`:f`) | Toggle single-file view |
 | `:stage` | Stage reviewed files (unstaged diffs only) |
+| `:unstage` | Unstage reviewed files, keeping working-tree edits (local reviews only) |
+| `:unstage all` | Unstage everything in the index, keeping working-tree edits |
+| `:unstage hunks` | Take the changes of every hunk marked reviewed with `R` out of the index (Git; staged, staged + unstaged, or working-tree reviews) |
 | `:vim` (`:set vim!`) / `:novim` (`:set novim`) / `:set vim` | Toggle / disable / enable vim modal editing in the comment box (overrides `comment_vim`) |
 | `:commits` (`:targets`) | Select commits to review |
 | `:prs` | Open the review target selector on Pull Requests |
@@ -343,6 +346,22 @@ In command mode,
 
 Pressing bare `q` no longer quits by default; it prints a reminder to use `:q` instead. Set
 `q_quits = true` to restore `q` as a quit key in review modes.
+
+### Unstaging hunks
+
+`:unstage hunks` works on the hunks you marked with `R`, so the workflow is: read
+a hunk, press `R`, and once you are done run `:unstage hunks`. Only Git
+repositories support it.
+
+tuicr does not apply its own hunks to the index. It asks Git for a fresh
+zero-context diff of the index (`git diff --cached`), inverts every Git change
+that falls inside a marked hunk — matched on HEAD lines — and applies the result
+with `git apply --cached --unidiff-zero`. Only the index is written; the working
+tree is never touched, so an unstaged hunk simply reappears in the unstaged
+diff. New, deleted, binary and untracked files have no line hunks to split, so
+marking any of their hunks unstages the whole file. The review reloads
+afterwards; in a staged review the unstaged hunks leave the view along with
+their marks.
 
 On a review opened from a symbolic revision expression (`tuicr -r main..HEAD`), `:e` resolves the
 expression again before reloading. Commits made since the review opened join the same session:

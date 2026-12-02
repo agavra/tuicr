@@ -491,6 +491,48 @@ impl VcsBackend for GitCliBackend {
 
         Ok(())
     }
+
+    fn unstage_file(&self, path: &Path) -> Result<()> {
+        // `git reset -- <path>` resets the index entry to HEAD and, unlike
+        // `git restore --staged`, also works on an unborn branch.
+        run_git_reset(&self.root_path, Some(path))
+    }
+
+    fn unstage_all(&self) -> Result<()> {
+        run_git_reset(&self.root_path, None)
+    }
+
+    fn apply_hunks(
+        &self,
+        path: &Path,
+        old_path: Option<&Path>,
+        spans: &[crate::vcs::traits::HunkSpan],
+        direction: crate::vcs::traits::HunkDirection,
+    ) -> Result<crate::vcs::traits::HunkOutcome> {
+        super::hunk_staging::apply_hunk_selection(&self.root_path, path, old_path, spans, direction)
+    }
+}
+
+fn run_git_reset(root: &Path, path: Option<&Path>) -> Result<()> {
+    let mut command = Command::new("git");
+    // Literal pathspecs, so unstaging `a[1].txt` does not also match `a1.txt`.
+    command
+        .current_dir(root)
+        .args(["--literal-pathspecs", "reset", "-q"]);
+    if let Some(path) = path {
+        command.arg("--").arg(path);
+    }
+    let output = command
+        .output()
+        .map_err(|e| TuicrError::VcsCommand(format!("Failed to run git: {e}")))?;
+
+    if !output.status.success() {
+        return Err(TuicrError::VcsCommand(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+
+    Ok(())
 }
 
 fn strings<const N: usize>(args: [&str; N]) -> Vec<String> {
@@ -1879,6 +1921,59 @@ mod tests {
             })
             .expect("binary file should be present");
         assert!(binary.is_binary);
+    }
+
+    fn setup_unstage_repo() -> (tempfile::TempDir, GitCliBackend) {
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let workdir = temp_dir.path();
+        init_repo(workdir);
+        write_file(workdir, "base.txt", "base\n");
+        git(workdir, &["add", "."]);
+        git(workdir, &["commit", "-qm", "initial"]);
+        write_file(workdir, "base.txt", "edited\n");
+        write_file(workdir, "a[1].txt", "bracket\n");
+        write_file(workdir, "a1.txt", "plain\n");
+        git(workdir, &["add", "."]);
+        let backend = cli(workdir);
+        (temp_dir, backend)
+    }
+
+    fn staged_names(workdir: &Path) -> Vec<String> {
+        run_git_command(workdir, &["diff", "--cached", "--name-only"])
+            .expect("failed to list staged files")
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn unstage_file_resets_only_that_literal_path() {
+        let (temp_dir, backend) = setup_unstage_repo();
+        let workdir = temp_dir.path();
+
+        backend
+            .unstage_file(Path::new("a[1].txt"))
+            .expect("failed to unstage file");
+
+        assert_eq!(staged_names(workdir), ["a1.txt", "base.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(workdir.join("a[1].txt")).unwrap(),
+            "bracket\n"
+        );
+    }
+
+    #[test]
+    fn unstage_all_resets_index_and_keeps_worktree() {
+        let (temp_dir, backend) = setup_unstage_repo();
+        let workdir = temp_dir.path();
+
+        backend.unstage_all().expect("failed to unstage all");
+
+        assert!(staged_names(workdir).is_empty());
+        assert_eq!(
+            std::fs::read_to_string(workdir.join("base.txt")).unwrap(),
+            "edited\n"
+        );
     }
 
     #[test]

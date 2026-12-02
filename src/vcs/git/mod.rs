@@ -2,6 +2,7 @@ mod cli;
 pub mod context;
 pub mod diff;
 pub(crate) mod drafts;
+pub mod hunk_staging;
 mod libgit2;
 pub(crate) mod raw;
 #[cfg(test)]
@@ -496,6 +497,33 @@ impl VcsBackend for GitBackend {
         match self {
             Self::Libgit2(backend) => backend.stage_file(path),
             Self::Cli(backend) => backend.stage_file(path),
+        }
+    }
+
+    fn unstage_file(&self, path: &Path) -> Result<()> {
+        match self {
+            Self::Libgit2(backend) => backend.unstage_file(path),
+            Self::Cli(backend) => backend.unstage_file(path),
+        }
+    }
+
+    fn unstage_all(&self) -> Result<()> {
+        match self {
+            Self::Libgit2(backend) => backend.unstage_all(),
+            Self::Cli(backend) => backend.unstage_all(),
+        }
+    }
+
+    fn apply_hunks(
+        &self,
+        path: &Path,
+        old_path: Option<&Path>,
+        spans: &[crate::vcs::traits::HunkSpan],
+        direction: crate::vcs::traits::HunkDirection,
+    ) -> Result<crate::vcs::traits::HunkOutcome> {
+        match self {
+            Self::Libgit2(backend) => backend.apply_hunks(path, old_path, spans, direction),
+            Self::Cli(backend) => backend.apply_hunks(path, old_path, spans, direction),
         }
     }
 }

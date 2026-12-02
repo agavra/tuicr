@@ -919,6 +919,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                "  :unstage  ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Unstage reviewed files (:unstage all, :unstage hunks)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 "  :diff     ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),

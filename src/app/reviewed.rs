@@ -4,6 +4,7 @@ use crate::forge::traits::ForgeFileLinesRequest;
 
 use super::editor_target::{materialize, short_sha, snapshot_path, snapshot_root};
 use super::*;
+use crate::vcs::traits::{HunkDirection, HunkOutcome, HunkSpan};
 
 /// The parts of a `DiffFile` that editor-target resolution needs.
 ///
@@ -30,34 +31,196 @@ impl App {
             self.set_error("Staging only available when viewing unstaged diffs");
             return;
         }
-        let reviewed_paths: Vec<_> = self
-            .session
-            .files
-            .iter()
-            .filter(|(_, review)| review.reviewed)
-            .map(|(path, _)| path.clone())
-            .collect();
-        if reviewed_paths.is_empty() {
+        let reviewed = self.reviewed_index_paths();
+        if reviewed.is_empty() {
             self.set_warning("No reviewed files to stage");
             return;
         }
-        let mut staged = 0;
-        for path in &reviewed_paths {
-            let old_path = self
-                .diff_files
-                .iter()
-                .find(|file| file.display_path() == path && file.status == FileStatus::Renamed)
-                .and_then(|file| file.old_path.clone())
-                .filter(|old_path| old_path != path);
-            for stage_path in std::iter::once(path).chain(old_path.as_ref()) {
-                if let Err(e) = self.vcs.stage_file(stage_path) {
-                    self.set_error(format!("Failed to stage {}: {e}", stage_path.display()));
-                    return;
+        for path in reviewed.iter().flatten() {
+            if let Err(e) = self.vcs.stage_file(path) {
+                self.set_error(format!("Failed to stage {}: {e}", path.display()));
+                return;
+            }
+        }
+        self.set_message(format!("Staged {} reviewed file(s)", reviewed.len()));
+        self.reload_after_index_change("staging");
+    }
+
+    /// Whether the index can be changed from the current review target: any
+    /// local review that looks at the working tree or the index.
+    pub fn can_unstage(&self) -> bool {
+        matches!(
+            self.diff_source,
+            DiffSource::WorkingTree
+                | DiffSource::Staged
+                | DiffSource::Unstaged
+                | DiffSource::StagedAndUnstaged
+                | DiffSource::StagedUnstagedAndCommits(_)
+        )
+    }
+
+    /// Inverse of [`Self::stage_reviewed_files`]: reset every reviewed file's
+    /// index entry to HEAD. Working-tree content and reviewed marks are kept.
+    pub fn unstage_reviewed_files(&mut self) {
+        if !self.can_unstage() {
+            self.set_error("Unstaging only available when reviewing local changes");
+            return;
+        }
+        let reviewed = self.reviewed_index_paths();
+        if reviewed.is_empty() {
+            self.set_warning("No reviewed files to unstage (use :unstage all for everything)");
+            return;
+        }
+        for path in reviewed.iter().flatten() {
+            if let Err(e) = self.vcs.unstage_file(path) {
+                self.set_error(format!("Failed to unstage {}: {e}", path.display()));
+                return;
+            }
+        }
+        self.set_message(format!("Unstaged {} reviewed file(s)", reviewed.len()));
+        self.reload_after_index_change("unstaging");
+    }
+
+    /// The index paths of each reviewed file: its own path, plus the source
+    /// path of a rename, which has its own index entry.
+    fn reviewed_index_paths(&self) -> Vec<Vec<PathBuf>> {
+        self.session
+            .files
+            .iter()
+            .filter(|(_, review)| review.reviewed)
+            .map(|(path, _)| {
+                let old_path = self
+                    .diff_files
+                    .iter()
+                    .find(|file| file.display_path() == path && file.status == FileStatus::Renamed)
+                    .and_then(|file| file.old_path.clone())
+                    .filter(|old_path| old_path != path);
+                std::iter::once(path.clone()).chain(old_path).collect()
+            })
+            .collect()
+    }
+
+    /// Reset the whole index to HEAD, leaving the working tree untouched.
+    pub fn unstage_all_files(&mut self) {
+        if !self.can_unstage() {
+            self.set_error("Unstaging only available when reviewing local changes");
+            return;
+        }
+        if let Err(e) = self.vcs.unstage_all() {
+            self.set_error(format!("Failed to unstage: {e}"));
+            return;
+        }
+        self.set_message("Unstaged all changes");
+        self.reload_after_index_change("unstaging");
+    }
+
+    /// Whether `:unstage hunks` applies: the review's old side is HEAD.
+    pub fn can_unstage_hunks(&self) -> bool {
+        matches!(
+            self.diff_source,
+            DiffSource::Staged | DiffSource::StagedAndUnstaged | DiffSource::WorkingTree
+        )
+    }
+
+    /// `:unstage hunks`: takes the changes of every hunk marked reviewed with
+    /// `R` out of the index.
+    pub fn unstage_reviewed_hunks(&mut self) {
+        if !self.can_unstage_hunks() {
+            self.set_error("Unstaging only available when viewing staged changes");
+            return;
+        }
+        self.apply_reviewed_hunks(HunkDirection::Unstage);
+    }
+
+    fn apply_reviewed_hunks(&mut self, direction: HunkDirection) {
+        let selections = self.reviewed_hunk_selections(direction);
+        let (verb, verb_past) = match direction {
+            HunkDirection::Stage => ("stage", "Staged"),
+            HunkDirection::Unstage => ("unstage", "Unstaged"),
+        };
+        if selections.is_empty() {
+            self.set_warning(format!("No reviewed hunks to {verb} (mark hunks with R)"));
+            return;
+        }
+
+        let mut hunks = 0;
+        let mut whole_files = 0;
+        let mut files = 0;
+        let mut failure = None;
+        for (path, old_path, spans) in &selections {
+            match self
+                .vcs
+                .apply_hunks(path, old_path.as_deref(), spans, direction)
+            {
+                Ok(HunkOutcome::Hunks(count)) => {
+                    hunks += count;
+                    files += 1;
+                }
+                Ok(HunkOutcome::WholeFile) => {
+                    whole_files += 1;
+                    files += 1;
+                }
+                Ok(HunkOutcome::Nothing) => {}
+                Err(error) => {
+                    failure = Some(format!("Failed to {verb} {}: {error}", path.display()));
+                    break;
                 }
             }
-            staged += 1;
         }
-        self.set_message(format!("Staged {} reviewed file(s)", staged));
+
+        let action = match direction {
+            HunkDirection::Stage => "staging",
+            HunkDirection::Unstage => "unstaging",
+        };
+        if files > 0 {
+            self.reload_after_index_change(action);
+        }
+        if let Some(failure) = failure {
+            self.set_error(failure);
+        } else if files == 0 {
+            let side = match direction {
+                HunkDirection::Stage => "unstaged",
+                HunkDirection::Unstage => "staged",
+            };
+            self.set_warning(format!("Reviewed hunks have no {side} changes"));
+        } else {
+            let mut message = format!("{verb_past} {hunks} hunk(s)");
+            if whole_files > 0 {
+                message.push_str(&format!(" and {whole_files} whole file(s)"));
+            }
+            message.push_str(&format!(" in {files} file(s)"));
+            self.set_message(message);
+        }
+    }
+
+    /// The `R`-marked hunks of every file, as spans on the side `direction`
+    /// matches: worktree lines to stage, HEAD lines to unstage.
+    fn reviewed_hunk_selections(
+        &self,
+        direction: HunkDirection,
+    ) -> Vec<(PathBuf, Option<PathBuf>, Vec<HunkSpan>)> {
+        self.diff_files
+            .iter()
+            .filter(|file| !file.is_commit_message)
+            .filter_map(|file| {
+                let path = file.display_path();
+                let spans: Vec<HunkSpan> = file
+                    .hunks
+                    .iter()
+                    .zip(file.hunk_review_keys())
+                    .filter(|(_, key)| self.session.is_hunk_reviewed(path, key))
+                    .map(|(hunk, _)| hunk_span(hunk, direction))
+                    .collect();
+                if spans.is_empty() {
+                    return None;
+                }
+                let old_path = file.old_path.clone().filter(|old| old != path);
+                Some((path.clone(), old_path, spans))
+            })
+            .collect()
+    }
+
+    fn reload_after_index_change(&mut self, action: &str) {
         match self.reload_diff_files() {
             Err(TuicrError::NoChanges) => {
                 self.diff_files.clear();
@@ -66,7 +229,7 @@ impl App {
                 self.clear_expanded_gaps();
                 self.rebuild_annotations();
             }
-            Err(error) => self.set_error(format!("Reload after staging failed: {error}")),
+            Err(error) => self.set_error(format!("Reload after {action} failed: {error}")),
             Ok(_) => {}
         }
     }
@@ -818,5 +981,30 @@ impl App {
 
     pub fn toggle_minimal_ui(&mut self) {
         self.set_minimal_ui(!self.minimal_ui);
+    }
+}
+
+/// The extent of `hunk` on the side `direction` matches against the index,
+/// taken from its lines so it is exact whatever the header says.
+fn hunk_span(hunk: &DiffHunk, direction: HunkDirection) -> HunkSpan {
+    let (lines, start): (Vec<u32>, u32) = match direction {
+        HunkDirection::Stage => (
+            hunk.lines
+                .iter()
+                .filter_map(|line| line.new_lineno)
+                .collect(),
+            hunk.new_start,
+        ),
+        HunkDirection::Unstage => (
+            hunk.lines
+                .iter()
+                .filter_map(|line| line.old_lineno)
+                .collect(),
+            hunk.old_start,
+        ),
+    };
+    match (lines.iter().min(), lines.iter().max()) {
+        (Some(&first), Some(&last)) => HunkSpan::Lines { first, last },
+        _ => HunkSpan::After(start),
     }
 }
