@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use directories::ProjectDirs;
 
 use crate::error::{Result, TuicrError};
-use crate::forge::traits::PrSessionKey;
+use crate::forge::traits::{ForgeRepository, PrSessionKey};
 use crate::hash::Fnv1aHasher;
 use crate::model::ReviewSession;
 use crate::model::review::SessionDiffSource;
@@ -202,9 +202,20 @@ pub(crate) fn session_slug_from_manifest(slug: String, kind: &ManifestKind, path
     if !matches!(kind, ManifestKind::Pr { host: None, .. }) {
         return slug;
     }
-    load_session(path)
-        .ok()
-        .and_then(|session| session_marker_slug(&session).ok())
+    let session = load_session(path).ok();
+    session_slug_from_loaded(slug, kind, session.as_ref())
+}
+
+fn session_slug_from_loaded(
+    slug: String,
+    kind: &ManifestKind,
+    session: Option<&ReviewSession>,
+) -> String {
+    if !matches!(kind, ManifestKind::Pr { host: None, .. }) {
+        return slug;
+    }
+    session
+        .and_then(|session| session_marker_slug(session).ok())
         .filter(|marker| {
             marker
                 .strip_prefix(&slug)
@@ -233,29 +244,39 @@ pub(crate) fn delete_session_if_empty_and_inactive_in_dir(
 ) -> Result<bool> {
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
-        if is_session_active_unlocked(reviews_dir, path) {
+        let target = SessionDeletionTarget::resolve(path)?;
+        if is_session_active_unlocked(reviews_dir, target.identity()) {
             return Ok(false);
         }
-        delete_session_if_empty_unlocked(path, reviews_dir)
+        delete_session_if_empty_unlocked(&target, reviews_dir)
     })
 }
 
 pub(crate) fn delete_session_if_empty_in_dir(path: &Path, reviews_dir: &Path) -> Result<bool> {
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
-        delete_session_if_empty_unlocked(path, reviews_dir)
+        let target = SessionDeletionTarget::resolve(path)?;
+        delete_session_if_empty_unlocked(&target, reviews_dir)
     })
 }
 
-fn delete_session_if_empty_unlocked(path: &Path, reviews_dir: &Path) -> Result<bool> {
-    if !path.exists() {
+fn delete_session_if_empty_unlocked(
+    target: &SessionDeletionTarget,
+    reviews_dir: &Path,
+) -> Result<bool> {
+    let Some(session) = load_session_for_deletion(target)? else {
         return Ok(false);
-    }
-    let session = load_session(path)?;
+    };
     if session.has_comments() || session.has_reviewed_state() {
         return Ok(false);
     }
-    remove_session_at(path, reviews_dir)?;
+    let mut manifest = manifest_for_update(reviews_dir)?;
+    remove_sessions_unlocked(
+        reviews_dir,
+        &mut manifest,
+        std::slice::from_ref(target),
+        ManifestWriteOrder::BeforeUnlink,
+    )?;
     Ok(true)
 }
 
@@ -293,17 +314,29 @@ pub(crate) fn delete_session_unless_commented(path: &Path) -> Result<bool> {
     let reviews_dir = get_reviews_dir()?;
     maybe_migrate(&reviews_dir)?;
     with_reviews_dir_lock(&reviews_dir, || {
-        if path.exists() && load_session(path)?.has_comments() {
+        let target = SessionDeletionTarget::resolve(path)?;
+        let session = load_session_for_deletion(&target)?;
+        if session.as_ref().is_some_and(ReviewSession::has_comments) {
             return Ok(false);
         }
-        delete_session_unlocked(path, &reviews_dir)
+        let mut manifest = manifest_for_update(&reviews_dir)?;
+        remove_sessions_unlocked(
+            &reviews_dir,
+            &mut manifest,
+            std::slice::from_ref(&target),
+            ManifestWriteOrder::BeforeUnlink,
+        )?;
+        Ok(session.is_some())
     })
 }
 
 #[cfg(test)]
 pub(crate) fn delete_session_in_dir(path: &Path, reviews_dir: &Path) -> Result<bool> {
     maybe_migrate(reviews_dir)?;
-    with_reviews_dir_lock(reviews_dir, || delete_session_unlocked(path, reviews_dir))
+    with_reviews_dir_lock(reviews_dir, || {
+        let target = SessionDeletionTarget::resolve(path)?;
+        delete_session_unlocked(&target, reviews_dir)
+    })
 }
 
 /// Outcome of [`delete_inactive_session_in_dir`].
@@ -351,14 +384,13 @@ fn delete_inactive_session_except_pid_in_dir(
 ) -> Result<DeleteOutcome> {
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
-        if is_session_active_for_other_pid_unlocked(reviews_dir, path, own_pid) {
+        let target = SessionDeletionTarget::resolve(path)?;
+        if is_session_active_for_other_pid_unlocked(reviews_dir, target.identity(), own_pid) {
             return Ok(DeleteOutcome::Active);
         }
-        // Normalize before deleting so symlink canonicalization still succeeds.
-        let target = normalize_active_path(path);
-        let deleted = delete_session_unlocked(path, reviews_dir)?;
+        let deleted = delete_session_unlocked(&target, reviews_dir)?;
         if let Some(pid) = own_pid {
-            clear_active_session_for_pid_and_path_unlocked(reviews_dir, pid, &target)?;
+            clear_active_session_for_pid_and_path_unlocked(reviews_dir, pid, target.identity())?;
         }
         Ok(if deleted {
             DeleteOutcome::Deleted
@@ -385,28 +417,181 @@ fn clear_active_session_for_pid_and_path_unlocked(
     Ok(())
 }
 
-/// Remove the session at `path` and its manifest entry. The caller must hold
-/// the reviews-dir lock. A file that is already gone still has its manifest
-/// entry pruned, so listings stop surfacing it.
-fn delete_session_unlocked(path: &Path, reviews_dir: &Path) -> Result<bool> {
-    if !path.exists() {
-        prune_manifest_path(reviews_dir, path)?;
-        return Ok(false);
-    }
-    load_session(path)?;
-    remove_session_at(path, reviews_dir)?;
-    Ok(true)
+/// Remove the session and its manifest entries. The caller must hold the
+/// reviews-dir lock. If the file is already gone, prune its entries so it
+/// stops appearing in listings.
+fn delete_session_unlocked(target: &SessionDeletionTarget, reviews_dir: &Path) -> Result<bool> {
+    let present = load_session_for_deletion(target)?.is_some();
+    let mut manifest = manifest_for_update(reviews_dir)?;
+    remove_sessions_unlocked(
+        reviews_dir,
+        &mut manifest,
+        std::slice::from_ref(target),
+        ManifestWriteOrder::BeforeUnlink,
+    )?;
+    Ok(present)
 }
 
-/// Drop every manifest entry pointing at `path`, whatever its slug. Used when
-/// the file is gone and its slug can no longer be read from it.
-fn prune_manifest_path(reviews_dir: &Path, path: &Path) -> Result<()> {
-    let relative = manifest_relative_path(path, reviews_dir);
-    let mut manifest = manifest_for_update(reviews_dir)?;
+/// Pin the backing path before activity/content guards; apply never resolves
+/// the logical alias again. Missing identities are only for metadata cleanup.
+#[derive(Clone)]
+enum SessionDeletionTarget {
+    Existing(PathBuf),
+    Missing(PathBuf),
+}
+
+impl SessionDeletionTarget {
+    fn resolve(path: &Path) -> Result<Self> {
+        match fs::canonicalize(path) {
+            Ok(target) => match fs::metadata(&target) {
+                Ok(metadata) if metadata.is_file() => Ok(Self::Existing(target)),
+                Ok(_) => Err(TuicrError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("session path is not a regular file: {}", target.display()),
+                ))),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(Self::Missing(Self::missing_identity(&target)))
+                }
+                Err(err) => Err(TuicrError::Io(err)),
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Self::Missing(Self::missing_identity(path)))
+            }
+            Err(err) => Err(TuicrError::Io(err)),
+        }
+    }
+
+    fn resolve_cached(path: &Path, targets: &mut HashMap<PathBuf, Self>) -> Result<Self> {
+        match targets.entry(path.to_path_buf()) {
+            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.get().clone()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                Ok(entry.insert(Self::resolve(path)?).clone())
+            }
+        }
+    }
+
+    fn missing_identity(path: &Path) -> PathBuf {
+        match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => {
+                let parent = if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                };
+                normalize_active_path(parent).join(name)
+            }
+            _ => path.to_path_buf(),
+        }
+    }
+
+    // An unrelated unreadable index row must not block a selected deletion.
+    fn index_identity(path: &Path) -> PathBuf {
+        match Self::resolve(path) {
+            Ok(Self::Existing(path) | Self::Missing(path)) => path,
+            Err(_) => path.to_path_buf(),
+        }
+    }
+
+    fn identity(&self) -> &Path {
+        match self {
+            Self::Existing(path) | Self::Missing(path) => path,
+        }
+    }
+}
+
+/// Validate existing JSON before deletion; callers use the same contents for
+/// empty/comment checks. A missing file can still need manifest cleanup.
+fn load_session_for_deletion(target: &SessionDeletionTarget) -> Result<Option<ReviewSession>> {
+    let SessionDeletionTarget::Existing(path) = target else {
+        return Ok(None);
+    };
+    match load_session(path) {
+        Ok(session) => Ok(Some(session)),
+        Err(TuicrError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+// Preserve legacy failures: TUI/automatic cleanup writes the index before
+// unlink so an index-write error keeps the JSON; CLI writes after unlink
+// so a later unlink error still records the successful prefix.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ManifestWriteOrder {
+    BeforeUnlink,
+    AfterUnlink,
+}
+
+/// Unlink preflighted paths with the caller's existing manifest-write ordering.
+/// The caller holds the storage lock and has validated every existing candidate.
+fn remove_sessions_unlocked(
+    reviews_dir: &Path,
+    manifest: &mut manifest::Manifest,
+    targets: &[SessionDeletionTarget],
+    write_order: ManifestWriteOrder,
+) -> Result<()> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let mut identities = HashMap::new();
+    for (index, target) in targets.iter().enumerate() {
+        identities.entry(target.identity()).or_insert(index);
+    }
+    let mut removals = HashMap::new();
+    // Index lookup stays permissive for unrelated failures; parent normalization
+    // still matches known directory aliases when a session file is missing.
+    for (_, entry) in manifest.iter() {
+        let identity = SessionDeletionTarget::index_identity(&reviews_dir.join(&entry.path));
+        if let Some(index) = identities.get(identity.as_path()) {
+            removals.insert(entry.path.clone(), *index);
+        }
+    }
+    if write_order == ManifestWriteOrder::BeforeUnlink {
+        prune_session_manifest_unlocked(reviews_dir, manifest, &removals, targets.len())?;
+    }
+
+    let mut removed = 0;
+    let mut first_error = None;
+    for target in targets {
+        if let SessionDeletionTarget::Existing(path) = target {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    first_error = Some(TuicrError::Io(err));
+                    break;
+                }
+            }
+        }
+        removed += 1;
+    }
+    if write_order == ManifestWriteOrder::AfterUnlink {
+        // Persist the successful prefix even when a later unlink failed.
+        prune_session_manifest_unlocked(reviews_dir, manifest, &removals, removed)?;
+    }
+
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+fn prune_session_manifest_unlocked(
+    reviews_dir: &Path,
+    manifest: &mut manifest::Manifest,
+    removals: &HashMap<PathBuf, usize>,
+    removed: usize,
+) -> Result<()> {
     let before = manifest.len();
-    remove_path_entries(&mut manifest, &relative);
+    manifest.entries.retain(|_, bucket| {
+        bucket.retain(|entry| {
+            !removals
+                .get(&entry.path)
+                .is_some_and(|index| *index < removed)
+        });
+        !bucket.is_empty()
+    });
     if manifest.len() != before {
-        manifest::save_manifest(reviews_dir, &manifest)?;
+        manifest::save_manifest(reviews_dir, manifest)?;
     }
     Ok(())
 }
@@ -417,14 +602,6 @@ fn manifest_relative_path(path: &Path, reviews_dir: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Remove `path` and prune its manifest entries (whichever bucket holds
-/// them). The caller must already hold the reviews-dir lock.
-fn remove_session_at(path: &Path, reviews_dir: &Path) -> Result<()> {
-    prune_manifest_path(reviews_dir, path)?;
-    fs::remove_file(path)?;
-    Ok(())
-}
-
 pub(crate) fn remove_review_session_in_dir(
     path: &Path,
     reviews_dir: &Path,
@@ -432,26 +609,33 @@ pub(crate) fn remove_review_session_in_dir(
 ) -> Result<RemoveSessionOutcome> {
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
-        if active_session_paths_unlocked(reviews_dir)?.contains(&normalize_active_path(path)) {
+        let active_paths = active_session_paths_unlocked(reviews_dir)?;
+        let target = SessionDeletionTarget::resolve(path)?;
+        if active_paths.contains(target.identity()) {
             return Ok(RemoveSessionOutcome::Active);
         }
 
         let mut manifest = manifest_for_update(reviews_dir)?;
-        let registered = manifest_entry_for_path(&manifest, reviews_dir, path);
-        if registered.is_none() && !path.exists() {
-            return Ok(RemoveSessionOutcome::NotFound);
+        let registered = manifest_entry_for_deletion_target(&manifest, reviews_dir, &target);
+        let session = load_session_for_deletion(&target)?;
+        if if_empty
+            && session
+                .as_ref()
+                .is_some_and(|session| session.has_comments() || session.has_reviewed_state())
+        {
+            return Ok(RemoveSessionOutcome::NotEmpty);
         }
 
-        let (slug, updated_at) = match registered {
-            Some((slug, entry)) => (
-                session_slug_from_manifest(slug, &entry.kind, path),
+        let (slug, updated_at) = match (registered, session.as_ref()) {
+            (Some((slug, entry)), _) => (
+                session_slug_from_loaded(slug, &entry.kind, session.as_ref()),
                 entry.updated_at,
             ),
-            None => {
-                let session = load_session(path)?;
-                let slug = session_marker_slug(&session).unwrap_or_else(|_| session.id.clone());
+            (None, Some(session)) => {
+                let slug = session_marker_slug(session).unwrap_or_else(|_| session.id.clone());
                 (slug, session.updated_at)
             }
+            (None, None) => return Ok(RemoveSessionOutcome::NotFound),
         };
         let cleanup_entry = SessionCleanupEntry {
             slug,
@@ -460,22 +644,12 @@ pub(crate) fn remove_review_session_in_dir(
             active: false,
         };
 
-        if if_empty && path.exists() {
-            let session = load_session(path)?;
-            if session.has_comments() || session.has_reviewed_state() {
-                return Ok(RemoveSessionOutcome::NotEmpty);
-            }
-        }
-
-        let manifest_changed = remove_manifest_entries_for_path(&mut manifest, reviews_dir, path);
-        match fs::remove_file(path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(TuicrError::Io(err)),
-        }
-        if manifest_changed {
-            manifest::save_manifest(reviews_dir, &manifest)?;
-        }
+        remove_sessions_unlocked(
+            reviews_dir,
+            &mut manifest,
+            std::slice::from_ref(&target),
+            ManifestWriteOrder::AfterUnlink,
+        )?;
 
         Ok(RemoveSessionOutcome::Removed(cleanup_entry))
     })
@@ -487,6 +661,7 @@ pub(crate) fn prune_review_sessions_in_dir(
     criterion: PruneCriterion,
     dry_run: bool,
 ) -> Result<Vec<SessionCleanupEntry>> {
+    let target = selector.map(PruneRepoSelector::resolve).transpose()?;
     if dry_run {
         // A legacy directory would be moved aside by a real prune. A preview
         // leaves it in place and has no current-layout sessions to report.
@@ -502,116 +677,77 @@ pub(crate) fn prune_review_sessions_in_dir(
         } else {
             manifest_for_update(reviews_dir)?
         };
-        let target = selector.map(RepoSelector::resolve);
+        // Resolve the entire scope before eligibility or activity can hide ambiguity.
+        let mut deletion_targets = HashMap::new();
+        let scoped_entries = match target.as_ref() {
+            Some(target) => target.scope(
+                reviews_dir,
+                &manifest,
+                selector.unwrap(),
+                &mut deletion_targets,
+            )?,
+            None => manifest.iter().collect(),
+        };
         let active_paths = active_session_paths_unlocked(reviews_dir)?;
-        // Capture identities before deleting files; canonicalization may change once they are gone.
-        let normalized_paths: HashMap<_, _> = manifest
-            .iter()
-            .map(|(_, entry)| {
-                (
-                    entry.path.clone(),
-                    normalize_active_path(&reviews_dir.join(&entry.path)),
-                )
-            })
-            .collect();
-
         let mut candidates = Vec::new();
-        for (slug, entry) in manifest.iter() {
+        for (slug, entry) in scoped_entries {
             let path = reviews_dir.join(&entry.path);
-            let normalized_path = &normalized_paths[&entry.path];
-            let in_scope = target
-                .as_ref()
-                .is_none_or(|target| target.matches(slug, entry));
-            let active = active_paths.contains(normalized_path);
-            if !in_scope || active {
+            if let PruneCriterion::UpdatedBefore(cutoff) = criterion
+                && entry.updated_at >= cutoff
+            {
+                continue;
+            }
+            let target = SessionDeletionTarget::resolve_cached(&path, &mut deletion_targets)?;
+            let active = active_paths.contains(target.identity());
+            if active {
                 continue;
             }
 
-            let eligible = match criterion {
-                PruneCriterion::Empty if !path.exists() => true,
-                PruneCriterion::Empty => {
-                    let session = load_session(&path)?;
-                    !session.has_comments() && !session.has_reviewed_state()
-                }
-                PruneCriterion::UpdatedBefore(cutoff) => entry.updated_at < cutoff,
-            };
-            if eligible {
-                candidates.push((
-                    SessionCleanupEntry {
-                        slug: session_slug_from_manifest(slug.clone(), &entry.kind, &path),
-                        path,
-                        updated_at: entry.updated_at,
-                        active,
-                    },
-                    normalized_path.clone(),
-                ));
+            let session = load_session_for_deletion(&target)?;
+            if matches!(criterion, PruneCriterion::Empty)
+                && session
+                    .as_ref()
+                    .is_some_and(|session| session.has_comments() || session.has_reviewed_state())
+            {
+                continue;
             }
+            candidates.push((
+                SessionCleanupEntry {
+                    slug: session_slug_from_loaded(slug.clone(), &entry.kind, session.as_ref()),
+                    path,
+                    updated_at: entry.updated_at,
+                    active,
+                },
+                target,
+            ));
         }
         candidates.sort_by_key(|(entry, _)| Reverse(entry.updated_at));
+        let (entries, targets): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
 
-        if dry_run {
-            return Ok(candidates.into_iter().map(|(entry, _)| entry).collect());
+        if !dry_run {
+            remove_sessions_unlocked(
+                reviews_dir,
+                &mut manifest,
+                &targets,
+                ManifestWriteOrder::AfterUnlink,
+            )?;
         }
-
-        let mut removed = Vec::new();
-        let mut removed_paths = HashSet::new();
-        let mut first_error = None;
-        for (candidate, normalized_path) in candidates {
-            match fs::remove_file(&candidate.path) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => {
-                    first_error = Some(TuicrError::Io(err));
-                    break;
-                }
-            }
-            removed_paths.insert(normalized_path);
-            removed.push(candidate);
-        }
-
-        manifest.entries.retain(|_, bucket| {
-            bucket.retain(|entry| !removed_paths.contains(&normalized_paths[&entry.path]));
-            !bucket.is_empty()
-        });
-        manifest::save_manifest(reviews_dir, &manifest)?;
-
-        match first_error {
-            Some(err) => Err(err),
-            None => Ok(removed),
-        }
+        Ok(entries)
     })
 }
 
-fn manifest_entry_for_path(
+fn manifest_entry_for_deletion_target(
     manifest: &manifest::Manifest,
     reviews_dir: &Path,
-    path: &Path,
+    target: &SessionDeletionTarget,
 ) -> Option<(String, ManifestEntry)> {
     manifest
         .iter()
-        .find(|(_, entry)| manifest_entry_matches_path(reviews_dir, entry, path))
+        .find(|(_, entry)| {
+            SessionDeletionTarget::index_identity(&reviews_dir.join(&entry.path))
+                == target.identity()
+        })
         .map(|(slug, entry)| (slug.clone(), entry.clone()))
-}
-
-fn remove_manifest_entries_for_path(
-    manifest: &mut manifest::Manifest,
-    reviews_dir: &Path,
-    path: &Path,
-) -> bool {
-    let mut removed = false;
-    manifest.entries.retain(|_, bucket| {
-        bucket.retain(|entry| {
-            let keep = !manifest_entry_matches_path(reviews_dir, entry, path);
-            removed |= !keep;
-            keep
-        });
-        !bucket.is_empty()
-    });
-    removed
-}
-
-fn manifest_entry_matches_path(reviews_dir: &Path, entry: &ManifestEntry, path: &Path) -> bool {
-    normalize_active_path(&reviews_dir.join(&entry.path)) == normalize_active_path(path)
 }
 
 pub(crate) fn mark_session_active(session: &ReviewSession, path: &Path) -> Result<()> {
@@ -1254,6 +1390,263 @@ impl RepoSelector {
     }
 }
 
+/// Prune resolves repository identities separately from permissive list discovery.
+struct PruneRepoSelector {
+    discovery: RepoSelector,
+    repository: Option<ForgeRepository>,
+    host: Option<String>,
+}
+
+impl PruneRepoSelector {
+    fn resolve(selector: &Path) -> Result<Self> {
+        let value = selector.to_string_lossy();
+        let value = value.trim();
+        let mut discovery = RepoSelector::resolve(selector);
+        let mut repository = None;
+        let mut host = None;
+        let invalid = || TuicrError::InvalidInput(format!("Invalid repository selector '{value}'"));
+        if discovery.canonical_path.is_some() {
+            repository = origin_repository(selector);
+            // Directory-name fallback is useful for list discovery, but cannot
+            // identify which PR repository a physical checkout belongs to.
+            discovery.coordinate = repository.as_ref().map(repository_coordinate);
+        } else if let Some(path) = value.strip_prefix("forge:") {
+            let (authority, rest) = path.split_once('/').ok_or_else(invalid)?;
+            if authority.is_empty() || !rest.contains('/') || discovery.coordinate.is_none() {
+                return Err(invalid());
+            }
+            // Canonical forge paths keep literal namespaces (including Gerrit's a/).
+            host = Some(normalized_host(authority));
+        } else if value.contains("://")
+            || crate::forge::remote_url::parse_scp_like_remote(value).is_some()
+            || value
+                .trim_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .count()
+                > 2
+        {
+            let parsed = resolve_prune_remote(value)?;
+            discovery.coordinate = Some(repository_coordinate(&parsed));
+            repository = Some(parsed);
+        }
+        Ok(Self {
+            discovery,
+            repository,
+            host,
+        })
+    }
+
+    fn scope<'a>(
+        &self,
+        reviews_dir: &Path,
+        manifest: &'a manifest::Manifest,
+        selector: &Path,
+        deletion_targets: &mut HashMap<PathBuf, SessionDeletionTarget>,
+    ) -> Result<Vec<(&'a String, &'a ManifestEntry)>> {
+        let mut identities = Vec::new();
+        let mut entries = Vec::new();
+        let mut checkout_repositories = HashMap::new();
+        for (slug, entry) in manifest.iter() {
+            if !self.discovery.matches(slug, entry) {
+                continue;
+            }
+            let Some(identity) = prune_repository_identity(
+                reviews_dir,
+                slug,
+                entry,
+                &mut checkout_repositories,
+                deletion_targets,
+            )?
+            else {
+                continue;
+            };
+            let physical_local = self.discovery.canonical_path.is_some()
+                && matches!(entry.kind, ManifestKind::Local);
+            if !physical_local {
+                match &identity {
+                    PruneRepoIdentity::Remote(repo) => {
+                        let matches = if let Some(query) = &self.repository {
+                            query == repo
+                        } else if let Some(host) = &self.host {
+                            host == &repo.host
+                                && self.discovery.coordinate.as_ref()
+                                    == Some(&repository_coordinate(repo))
+                        } else {
+                            self.discovery
+                                .coordinate
+                                .as_ref()
+                                .is_some_and(|query| query.matches(&repository_coordinate(repo)))
+                        };
+                        if !matches {
+                            continue;
+                        }
+                    }
+                    PruneRepoIdentity::Checkout(_) => {
+                        if self.host.is_some() || self.repository.is_some() {
+                            continue;
+                        }
+                    }
+                }
+            }
+            if !identities.contains(&identity) {
+                identities.push(identity);
+            }
+            entries.push((slug, entry));
+        }
+        if identities.len() > 1 {
+            let mut candidates: Vec<_> = identities
+                .iter()
+                .map(|identity| match identity {
+                    PruneRepoIdentity::Remote(repo) => format!(
+                        "{} forge:{}/{}/{}",
+                        forge_code(repo.kind),
+                        repo.host,
+                        repo.owner,
+                        repo.name
+                    ),
+                    PruneRepoIdentity::Checkout(path) => path.display().to_string(),
+                })
+                .collect();
+            candidates.sort();
+            return Err(TuicrError::InvalidInput(format!(
+                "Repository selector '{}' is ambiguous. It matches: {}. Use a more specific selector to disambiguate.",
+                selector.display(),
+                candidates.join(", ")
+            )));
+        }
+        Ok(entries)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum PruneRepoIdentity {
+    Remote(ForgeRepository),
+    Checkout(PathBuf),
+}
+
+fn normalize_repository(mut repository: ForgeRepository) -> ForgeRepository {
+    repository.host = normalized_host(&repository.host);
+    repository
+}
+
+fn repository_coordinate(repository: &ForgeRepository) -> RepoCoordinate {
+    RepoCoordinate {
+        owner: Some(repository.owner.clone()),
+        repo: repository.name.clone(),
+    }
+}
+
+fn resolve_prune_remote(value: &str) -> Result<ForgeRepository> {
+    let invalid = || TuicrError::InvalidInput(format!("Invalid repository selector '{value}'"));
+    let parsed = crate::forge::parse_any_remote_url(value).ok_or_else(invalid)?;
+    // A remote resolver may drop an SSH transport port. An explicit
+    // HTTP service port must survive resolution to the saved identity.
+    let service_address = if value.starts_with("http://") || value.starts_with("https://") {
+        Some(value.to_string())
+    } else if !value.contains("://")
+        && !value.contains('@')
+        && value
+            .split('/')
+            .next()
+            .is_some_and(|authority| crate::forge::remote_url::strip_port(authority) != authority)
+    {
+        Some(format!("https://{value}"))
+    } else {
+        None
+    };
+    if let Some(address) = service_address {
+        let uri = address.parse::<ureq::http::Uri>().map_err(|_| invalid())?;
+        let authority = uri.authority().ok_or_else(invalid)?;
+        if crate::forge::remote_url::strip_port(authority.as_str()) != authority.as_str() {
+            let port = authority.port().ok_or_else(invalid)?;
+            if !parsed.host.ends_with(&format!(":{port}")) {
+                return Err(TuicrError::InvalidInput(format!(
+                    "Repository selector '{value}' loses its service port during resolution. Use a canonical forge: selector."
+                )));
+            }
+        }
+    }
+    Ok(normalize_repository(parsed))
+}
+
+fn origin_repository(path: &Path) -> Option<ForgeRepository> {
+    let (_, url) = crate::forge::remotes(path)
+        .into_iter()
+        .find(|(name, _)| name == "origin")?;
+    resolve_prune_remote(&url).ok()
+}
+
+fn prune_repository_identity(
+    reviews_dir: &Path,
+    slug: &str,
+    entry: &ManifestEntry,
+    checkout_repositories: &mut HashMap<PathBuf, Option<ForgeRepository>>,
+    deletion_targets: &mut HashMap<PathBuf, SessionDeletionTarget>,
+) -> Result<Option<PruneRepoIdentity>> {
+    let repository = match &entry.kind {
+        ManifestKind::Local => {
+            let Some(path) = entry.canonical_repo_path.as_deref() else {
+                return Ok(None);
+            };
+            let repository = checkout_repositories
+                .entry(path.to_path_buf())
+                .or_insert_with(|| origin_repository(path));
+            return Ok(Some(match repository {
+                Some(repo) => PruneRepoIdentity::Remote(repo.clone()),
+                None => PruneRepoIdentity::Checkout(normalize_active_path(path)),
+            }));
+        }
+        ManifestKind::Pr {
+            number,
+            head_sha,
+            host,
+        } => {
+            let Ok(Slug::Pr(slug)) = slug.parse::<Slug>() else {
+                return Ok(None);
+            };
+            if slug.number != *number {
+                return Ok(None);
+            }
+            if let Some(host) = host {
+                ForgeRepository {
+                    kind: slug.forge,
+                    host: normalized_host(host),
+                    owner: slug.owner,
+                    name: slug.repo,
+                }
+            } else {
+                let target = SessionDeletionTarget::resolve_cached(
+                    &reviews_dir.join(&entry.path),
+                    deletion_targets,
+                )?;
+                let SessionDeletionTarget::Existing(path) = target else {
+                    return Ok(None);
+                };
+                let Some(key) =
+                    read_legacy_holder(&path)?.and_then(|session| session.pr_session_key)
+                else {
+                    return Ok(None);
+                };
+                if key.repository.kind != slug.forge
+                    || key.repository.owner != slug.owner
+                    || key.repository.name != slug.repo
+                    || key.number != *number
+                    || key.head_sha != *head_sha
+                    || slug
+                        .host
+                        .as_ref()
+                        .is_some_and(|host| host != &normalized_host(&key.repository.host))
+                {
+                    return Ok(None);
+                }
+                normalize_repository(key.repository)
+            }
+        }
+    };
+    Ok(Some(PruneRepoIdentity::Remote(repository)))
+}
+
 /// List every persisted session (local and PR), newest first. Backs
 /// `tuicr review list --all`, which surfaces every session regardless of repo.
 pub(crate) fn list_all_sessions_in_dir(reviews_dir: &Path) -> Result<Vec<(String, ManifestEntry)>> {
@@ -1639,12 +2032,12 @@ pub(crate) fn legacy_pr_target(key: &PrSessionKey) -> SessionTarget {
 /// the new file is used. Any other I/O error propagates, so a transient
 /// failure cannot fork the session into a second file.
 fn read_legacy_holder(path: &Path) -> Result<Option<ReviewSession>> {
-    let contents = match fs::read_to_string(path) {
+    let contents = match fs::read(path) {
         Ok(contents) => contents,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(TuicrError::Io(e)),
     };
-    Ok(serde_json::from_str::<ReviewSession>(&contents).ok())
+    Ok(serde_json::from_slice::<ReviewSession>(&contents).ok())
 }
 
 fn path_exists(path: &Path) -> Result<bool> {
@@ -1732,6 +2125,9 @@ pub(crate) fn manifest_path_for(reviews_dir: &Path) -> PathBuf {
 }
 
 // ---------- Tests ----------
+
+#[cfg(test)]
+mod cleanup_tests;
 
 #[cfg(test)]
 mod pr_identity_tests;
@@ -1866,300 +2262,6 @@ mod tests {
     }
 
     #[test]
-    fn should_keep_an_empty_session_a_live_tuicr_has_open() {
-        // An agent emptying a session through `tuicr review delete` must not
-        // pull the file out from under the TUI polling it (#769).
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        let session = make_local_session(
-            make_repo(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let path = save_session(&session).unwrap();
-        mark_session_active_in_dir(&session, &path, &reviews_dir).unwrap();
-
-        assert!(!delete_session_if_empty_and_inactive_in_dir(&path, &reviews_dir).unwrap());
-        assert!(path.exists(), "the open session must survive");
-
-        // Once the TUI is gone, an empty session is cleaned up as before.
-        clear_active_session_for_pid_in_dir(&reviews_dir).unwrap();
-        assert!(delete_session_if_empty_and_inactive_in_dir(&path, &reviews_dir).unwrap());
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn should_delete_empty_session_and_manifest_entry() {
-        let _g = with_test_reviews_dir();
-        let repo = make_repo();
-        let session = make_local_session(
-            repo.clone(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let path = save_session(&session).unwrap();
-        assert!(path.exists());
-
-        assert!(delete_session_if_empty(&path).unwrap());
-
-        assert!(!path.exists());
-        let sessions = load_latest_session_for_context(
-            &repo,
-            Some("main"),
-            "abc1234",
-            SessionDiffSource::WorkingTree,
-            None,
-        )
-        .unwrap();
-        assert!(sessions.is_none());
-    }
-
-    #[test]
-    fn should_delete_reviewed_only_session_unconditionally() {
-        let _g = with_test_reviews_dir();
-        let repo = make_repo();
-        let mut session = make_local_session(
-            repo.clone(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        // Mark the file reviewed: `delete_session_if_empty` would refuse this,
-        // but `delete_session` discards it anyway.
-        session
-            .get_file_mut(&PathBuf::from("src/main.rs"))
-            .unwrap()
-            .reviewed = true;
-        let path = save_session(&session).unwrap();
-        assert!(path.exists());
-
-        assert!(!delete_session_if_empty(&path).unwrap());
-        assert!(path.exists(), "reviewed session must survive empty-delete");
-
-        assert!(delete_session_unless_commented(&path).unwrap());
-        assert!(!path.exists(), "reviewed-only session should be discarded");
-    }
-
-    #[test]
-    fn should_remove_manifest_entry_after_checkout_is_deleted() {
-        let _g = with_test_reviews_dir();
-        let checkout = make_repo_with_origin("https://github.com/agavra/tuicr");
-        let session = make_local_session(
-            checkout.path().to_path_buf(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let path = save_session(&session).unwrap();
-        drop(checkout);
-
-        let reviews_dir = get_reviews_dir().unwrap();
-        assert_eq!(
-            delete_inactive_session_in_dir(&path, &reviews_dir).unwrap(),
-            DeleteOutcome::Deleted
-        );
-        let manifest = manifest::load_manifest(&reviews_dir).unwrap();
-        assert!(
-            manifest.is_empty(),
-            "deleting a stale worktree session must not leave an orphaned manifest entry"
-        );
-    }
-
-    #[test]
-    fn should_report_false_when_deleting_missing_session() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        let missing = reviews_dir.join("does-not-exist.json");
-        assert!(!delete_session_unless_commented(&missing).unwrap());
-    }
-
-    #[test]
-    fn should_prune_manifest_entry_when_deleting_a_session_whose_file_is_gone() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        let session = make_local_session(
-            make_repo(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let path = save_session(&session).unwrap();
-        fs::remove_file(&path).unwrap();
-        assert_eq!(list_all_sessions_in_dir(&reviews_dir).unwrap().len(), 1);
-
-        let outcome = delete_inactive_session_in_dir(&path, &reviews_dir).unwrap();
-
-        assert_eq!(outcome, DeleteOutcome::Missing);
-        assert!(
-            list_all_sessions_in_dir(&reviews_dir).unwrap().is_empty(),
-            "a stale manifest entry would resurrect the row on the next listing"
-        );
-    }
-
-    #[test]
-    fn should_refuse_to_delete_a_session_marked_active_after_listing() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        let session = make_local_session(
-            make_repo(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let path = save_session(&session).unwrap();
-        // Registered only now, as if another tuicr opened it after a caller
-        // took its listing snapshot.
-        mark_session_active_in_dir(&session, &path, &reviews_dir).unwrap();
-
-        let outcome = delete_inactive_session_in_dir(&path, &reviews_dir).unwrap();
-
-        assert_eq!(outcome, DeleteOutcome::Active);
-        assert!(path.exists());
-
-        clear_active_session_for_pid_in_dir(&reviews_dir).unwrap();
-        let outcome = delete_inactive_session_in_dir(&path, &reviews_dir).unwrap();
-        assert_eq!(outcome, DeleteOutcome::Deleted);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn should_delete_a_session_this_process_has_open() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        let session = make_local_session(
-            make_repo(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let path = save_session(&session).unwrap();
-        mark_session_active_in_dir(&session, &path, &reviews_dir).unwrap();
-
-        let outcome = delete_inactive_session_except_own_pid_in_dir(&path, &reviews_dir).unwrap();
-
-        assert_eq!(outcome, DeleteOutcome::Deleted);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn should_refuse_own_pid_delete_while_another_process_has_it_open() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        let session = make_local_session(
-            make_repo(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let path = save_session(&session).unwrap();
-        mark_session_active_in_dir(&session, &path, &reviews_dir).unwrap();
-        // A second, live tuicr: pid 1 is running wherever this suite runs.
-        mark_session_active_for_pid_in_dir(&session, &path, &reviews_dir, 1).unwrap();
-
-        let outcome = delete_inactive_session_except_own_pid_in_dir(&path, &reviews_dir).unwrap();
-
-        assert_eq!(outcome, DeleteOutcome::Active);
-        assert!(path.exists());
-    }
-
-    #[test]
-    fn should_remove_own_pid_entry_from_active_sessions_when_deleting_open_session() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        let session = make_local_session(
-            make_repo(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let path = save_session(&session).unwrap();
-        mark_session_active_in_dir(&session, &path, &reviews_dir).unwrap();
-
-        let outcome = delete_inactive_session_except_own_pid_in_dir(&path, &reviews_dir).unwrap();
-        assert_eq!(outcome, DeleteOutcome::Deleted);
-
-        // Recreate a session at the same deterministic path while this process is still alive:
-        // a stale own-PID entry in active_sessions.json must not resurrect and block deletion.
-        let recreated = save_session(&session).unwrap();
-        assert_eq!(recreated, path);
-        let active = active_session_paths_in_dir(&reviews_dir).unwrap();
-        assert!(
-            !active.contains(&normalize_path_for_comparison(&path)),
-            "deleted session path should not remain in active_sessions.json"
-        );
-        assert_eq!(
-            delete_inactive_session_in_dir(&path, &reviews_dir).unwrap(),
-            DeleteOutcome::Deleted
-        );
-    }
-
-    #[test]
-    fn should_keep_own_pid_active_entry_when_deleting_a_different_session() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        let repo = make_repo();
-        let open_session = make_local_session(
-            repo.clone(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let other_session = make_local_session(
-            repo,
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::Staged,
-            None,
-        );
-        let open_path = save_session(&open_session).unwrap();
-        let other_path = save_session(&other_session).unwrap();
-        mark_session_active_in_dir(&open_session, &open_path, &reviews_dir).unwrap();
-
-        let outcome =
-            delete_inactive_session_except_own_pid_in_dir(&other_path, &reviews_dir).unwrap();
-        assert_eq!(outcome, DeleteOutcome::Deleted);
-
-        let active = active_session_paths_in_dir(&reviews_dir).unwrap();
-        assert!(
-            active.contains(&normalize_path_for_comparison(&open_path)),
-            "deleting a different session must keep the currently open session active"
-        );
-    }
-
-    #[test]
-    fn should_not_delete_corrupt_session_through_tui_cleanup_path() {
-        let _g = with_test_reviews_dir();
-        let repo = make_repo();
-        let session = make_local_session(
-            repo,
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let path = save_session(&session).unwrap();
-        fs::write(&path, "{ invalid json").unwrap();
-
-        let reviews_dir = get_reviews_dir().unwrap();
-        let err = delete_inactive_session_in_dir(&path, &reviews_dir).unwrap_err();
-
-        assert!(matches!(err, TuicrError::CorruptedSession(_)));
-        assert!(path.exists());
-    }
-
-    #[test]
     fn should_mark_and_clear_active_session() {
         let _g = with_test_reviews_dir();
         let reviews_dir = get_reviews_dir().unwrap();
@@ -2218,73 +2320,6 @@ mod tests {
             "a fresh lock held by a live PID must not be treated as stale"
         );
         assert!(lock_path.exists());
-    }
-
-    #[test]
-    fn should_keep_session_with_comments_when_deleting_if_empty() {
-        let _g = with_test_reviews_dir();
-        let repo = make_repo();
-        let mut session = make_local_session(
-            repo,
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        session.review_comments.push(Comment::new(
-            "keep me".to_string(),
-            CommentType::from_id("note"),
-            None,
-        ));
-        let path = save_session(&session).unwrap();
-
-        assert!(!delete_session_if_empty(&path).unwrap());
-
-        assert!(path.exists());
-    }
-
-    #[test]
-    fn should_keep_session_with_reviewed_files_when_deleting_if_empty() {
-        let _g = with_test_reviews_dir();
-        let repo = make_repo();
-        let mut session = make_local_session(
-            repo,
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        session
-            .get_file_mut(&PathBuf::from("src/main.rs"))
-            .unwrap()
-            .reviewed = true;
-        let path = save_session(&session).unwrap();
-
-        assert!(!delete_session_if_empty(&path).unwrap());
-
-        assert!(path.exists());
-    }
-
-    #[test]
-    fn should_keep_session_with_reviewed_hunks_when_deleting_if_empty() {
-        let _g = with_test_reviews_dir();
-        let repo = make_repo();
-        let mut session = make_local_session(
-            repo,
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        session
-            .get_file_mut(&PathBuf::from("src/main.rs"))
-            .unwrap()
-            .toggle_hunk_reviewed("stable-hunk".to_string());
-        let path = save_session(&session).unwrap();
-
-        assert!(!delete_session_if_empty(&path).unwrap());
-
-        assert!(path.exists());
     }
 
     #[test]
@@ -3140,29 +3175,6 @@ mod tests {
     }
 
     #[test]
-    fn should_prune_the_manifest_by_path_when_the_slug_drifted() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        let checkout = make_repo_with_origin("https://github.com/a/one.git");
-        let session = make_local_session(
-            checkout.path().to_path_buf(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let path = save_session(&session).unwrap();
-        git2::Repository::open(checkout.path())
-            .unwrap()
-            .remote_set_url("origin", "https://github.com/b/two.git")
-            .unwrap();
-
-        assert!(delete_session_in_dir(&path, &reviews_dir).unwrap());
-
-        assert!(manifest_paths(&reviews_dir).is_empty());
-    }
-
-    #[test]
     fn should_rebuild_a_corrupt_manifest_instead_of_dropping_sessions() {
         let _g = with_test_reviews_dir();
         let reviews_dir = get_reviews_dir().unwrap();
@@ -3261,30 +3273,6 @@ mod tests {
             ));
             assert!(!backup.exists(), "{name}: no spurious migration backup");
         }
-    }
-
-    #[test]
-    fn should_keep_the_index_of_a_corrupt_manifest_when_deleting_a_session() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        let mut paths = Vec::new();
-        for commit in ["aaa1111", "bbb2222"] {
-            let session = make_local_session(
-                make_repo(),
-                commit,
-                Some("main"),
-                SessionDiffSource::WorkingTree,
-                None,
-            );
-            paths.push(save_session(&session).unwrap());
-        }
-        fs::write(reviews_dir.join(MANIFEST_FILENAME), "{corrupt").unwrap();
-
-        assert!(delete_session_in_dir(&paths[0], &reviews_dir).unwrap());
-
-        let left = manifest_paths(&reviews_dir);
-        assert_eq!(left.len(), 1, "the other session stays indexed: {left:?}");
-        assert!(reviews_dir.join("index.json.corrupt").exists());
     }
 
     #[test]
