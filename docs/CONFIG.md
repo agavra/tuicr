@@ -45,6 +45,7 @@ leader = ","
 editor = "nvim"
 comment_vim = false
 q_quits = false
+advance_on_reviewed = false
 copy_on_quit = "ask"
 comment_tab_width = 4
 wrap = false
@@ -135,6 +136,7 @@ count = true
 | `editor`                   | `$EDITOR`    | Editor command for the `e` / `:edit` handoff, split with shell-like quoting rules (e.g. `"code -w"`). Falls back to `$EDITOR`, then `vi`. |
 | `comment_vim`              | `false`      | Vim modal editing in the comment box; toggle at runtime with `:vim`. When off, default emacs/readline bindings.                                            |
 | `q_quits`                  | `false`      | Restore bare `q` as a quit key in review modes. `:q`, `ZZ`, and `ZQ` work regardless of this setting.                                                     |
+| `advance_on_reviewed`      | `false`      | After `r` marks a file reviewed, move to the next unreviewed file (wrapping at the end); after `R` marks a hunk reviewed, move to the next unreviewed hunk. Unmarking leaves the cursor where it is. |
 | `copy_on_quit`             | `"ask"`      | Whether `:wq`, `:x`, and `ZZ` copy the review to the clipboard when comments exist. `"ask"` prompts on `:wq`/`:x` and copies on `ZZ`; `"always"` copies without asking; `"never"` saves and quits without copying (for workflows that hand comments off with `tuicr review`). `--stdout` always exports. |
 | `comment_tab_width`        | `4`          | Spaces inserted by Tab while typing in the vim comment box (Insert mode).                                                                                  |
 | `wrap`                     | `false`      | Line wrap in the diff view. Toggle with `:set wrap!`.                                                                                                      |
