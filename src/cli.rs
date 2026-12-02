@@ -382,7 +382,8 @@ pub enum ReviewCommand {
         older_than: Option<Duration>,
 
         /// Limit pruning to sessions for PATH|OWNER/REPO. Defaults to the
-        /// current directory; cannot be combined with --all.
+        /// current directory; cannot be combined with --all. Shorthand must
+        /// identify one repository; ambiguous selectors are rejected.
         #[arg(long, value_name = "PATH|OWNER/REPO")]
         repo: Option<PathBuf>,
 

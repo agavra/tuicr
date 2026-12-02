@@ -122,9 +122,33 @@ Choose exactly one cleanup criterion:
 
 ```bash
 tuicr review prune --empty                    # current checkout
-tuicr review prune --empty --repo owner/repo  # all matching local and PR sessions
+tuicr review prune --empty --repo owner/repo  # one unambiguous repository
 tuicr review prune --older-than 30d --all     # every repo
 ```
+
+Unlike list discovery, pruning requires an unambiguous repository scope.
+Shorthand such as `owner/repo` is allowed when the matching saved sessions
+belong to one repository identity. Multiple reviews of that repository are
+allowed. If the selector matches different repository identities, pruning
+fails before deleting anything:
+
+```text
+Repository selector 'owner/repo' is ambiguous. It matches: gh forge:github.com/owner/repo, gh forge:ghe.example.com/owner/repo. Use a more specific selector to disambiguate.
+```
+
+Ambiguity is checked before age, emptiness, or activity filtering, including
+with `--dry-run`. No matches emits `[]`. Use `--all` to explicitly select
+every repository.
+
+A checkout path selects its own local sessions and PR sessions for its
+identifiable `origin` repository. Without an identifiable origin, it selects
+only that checkout's local sessions. Repository identities include forge kind,
+normalized host, owner, and name; originless local checkouts are distinguished
+by canonical path. Legacy PR identities are verified from their session files.
+Unverifiable legacy entries are excluded from selector-based scope; other
+legacy file I/O errors stop pruning. If remote resolution would discard an
+explicit HTTP service port, pruning rejects the selector. Use the canonical
+`forge:host:port/owner/repo` form to name the stored identity directly.
 
 `--empty` uses the persisted session contents, including reviewed hunks.
 Manifest entries whose session file is already missing are also removed.

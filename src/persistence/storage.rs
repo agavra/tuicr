@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use directories::ProjectDirs;
 
 use crate::error::{Result, TuicrError};
-use crate::forge::traits::PrSessionKey;
+use crate::forge::traits::{ForgeRepository, PrSessionKey};
 use crate::hash::Fnv1aHasher;
 use crate::model::ReviewSession;
 use crate::model::review::SessionDiffSource;
@@ -487,6 +487,7 @@ pub(crate) fn prune_review_sessions_in_dir(
     criterion: PruneCriterion,
     dry_run: bool,
 ) -> Result<Vec<SessionCleanupEntry>> {
+    let target = selector.map(PruneRepoSelector::resolve).transpose()?;
     if dry_run {
         // A legacy directory would be moved aside by a real prune. A preview
         // leaves it in place and has no current-layout sessions to report.
@@ -502,7 +503,11 @@ pub(crate) fn prune_review_sessions_in_dir(
         } else {
             manifest_for_update(reviews_dir)?
         };
-        let target = selector.map(RepoSelector::resolve);
+        // Resolve the entire scope before eligibility or activity can hide ambiguity.
+        let scoped_entries = match target.as_ref() {
+            Some(target) => target.scope(reviews_dir, &manifest, selector.unwrap())?,
+            None => manifest.iter().collect(),
+        };
         let active_paths = active_session_paths_unlocked(reviews_dir)?;
         // Capture identities before deleting files; canonicalization may change once they are gone.
         let normalized_paths: HashMap<_, _> = manifest
@@ -516,14 +521,11 @@ pub(crate) fn prune_review_sessions_in_dir(
             .collect();
 
         let mut candidates = Vec::new();
-        for (slug, entry) in manifest.iter() {
+        for (slug, entry) in scoped_entries {
             let path = reviews_dir.join(&entry.path);
             let normalized_path = &normalized_paths[&entry.path];
-            let in_scope = target
-                .as_ref()
-                .is_none_or(|target| target.matches(slug, entry));
             let active = active_paths.contains(normalized_path);
-            if !in_scope || active {
+            if active {
                 continue;
             }
 
@@ -569,11 +571,13 @@ pub(crate) fn prune_review_sessions_in_dir(
             removed.push(candidate);
         }
 
-        manifest.entries.retain(|_, bucket| {
-            bucket.retain(|entry| !removed_paths.contains(&normalized_paths[&entry.path]));
-            !bucket.is_empty()
-        });
-        manifest::save_manifest(reviews_dir, &manifest)?;
+        if !removed_paths.is_empty() {
+            manifest.entries.retain(|_, bucket| {
+                bucket.retain(|entry| !removed_paths.contains(&normalized_paths[&entry.path]));
+                !bucket.is_empty()
+            });
+            manifest::save_manifest(reviews_dir, &manifest)?;
+        }
 
         match first_error {
             Some(err) => Err(err),
@@ -1254,6 +1258,249 @@ impl RepoSelector {
     }
 }
 
+/// Prune resolves repository identities separately from permissive list discovery.
+struct PruneRepoSelector {
+    discovery: RepoSelector,
+    repository: Option<ForgeRepository>,
+    host: Option<String>,
+}
+
+impl PruneRepoSelector {
+    fn resolve(selector: &Path) -> Result<Self> {
+        let value = selector.to_string_lossy();
+        let value = value.trim();
+        let mut discovery = RepoSelector::resolve(selector);
+        let mut repository = None;
+        let mut host = None;
+        let invalid = || TuicrError::InvalidInput(format!("Invalid repository selector '{value}'"));
+        if discovery.canonical_path.is_some() {
+            repository = origin_repository(selector);
+            // Directory-name fallback is useful for list discovery, but cannot
+            // identify which PR repository a physical checkout belongs to.
+            discovery.coordinate = repository.as_ref().map(repository_coordinate);
+        } else if let Some(path) = value.strip_prefix("forge:") {
+            let (authority, rest) = path.split_once('/').ok_or_else(invalid)?;
+            if authority.is_empty() || !rest.contains('/') || discovery.coordinate.is_none() {
+                return Err(invalid());
+            }
+            // Canonical forge paths keep literal namespaces (including Gerrit's a/).
+            host = Some(normalized_host(authority));
+        } else if value.contains("://")
+            || crate::forge::remote_url::parse_scp_like_remote(value).is_some()
+            || value
+                .trim_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .count()
+                > 2
+        {
+            let parsed = resolve_prune_remote(value)?;
+            discovery.coordinate = Some(repository_coordinate(&parsed));
+            repository = Some(parsed);
+        }
+        Ok(Self {
+            discovery,
+            repository,
+            host,
+        })
+    }
+
+    fn scope<'a>(
+        &self,
+        reviews_dir: &Path,
+        manifest: &'a manifest::Manifest,
+        selector: &Path,
+    ) -> Result<Vec<(&'a String, &'a ManifestEntry)>> {
+        let mut identities = Vec::new();
+        let mut entries = Vec::new();
+        let mut checkout_repositories = HashMap::new();
+        for (slug, entry) in manifest.iter() {
+            if !self.discovery.matches(slug, entry) {
+                continue;
+            }
+            let Some(identity) =
+                prune_repository_identity(reviews_dir, slug, entry, &mut checkout_repositories)?
+            else {
+                continue;
+            };
+            let physical_local = self.discovery.canonical_path.is_some()
+                && matches!(entry.kind, ManifestKind::Local);
+            if !physical_local {
+                match &identity {
+                    PruneRepoIdentity::Remote(repo) => {
+                        let matches = if let Some(query) = &self.repository {
+                            query == repo
+                        } else if let Some(host) = &self.host {
+                            host == &repo.host
+                                && self.discovery.coordinate.as_ref()
+                                    == Some(&repository_coordinate(repo))
+                        } else {
+                            self.discovery
+                                .coordinate
+                                .as_ref()
+                                .is_some_and(|query| query.matches(&repository_coordinate(repo)))
+                        };
+                        if !matches {
+                            continue;
+                        }
+                    }
+                    PruneRepoIdentity::Checkout(_) => {
+                        if self.host.is_some() || self.repository.is_some() {
+                            continue;
+                        }
+                    }
+                }
+            }
+            if !identities.contains(&identity) {
+                identities.push(identity);
+            }
+            entries.push((slug, entry));
+        }
+        if identities.len() > 1 {
+            let mut candidates: Vec<_> = identities
+                .iter()
+                .map(|identity| match identity {
+                    PruneRepoIdentity::Remote(repo) => format!(
+                        "{} forge:{}/{}/{}",
+                        forge_code(repo.kind),
+                        repo.host,
+                        repo.owner,
+                        repo.name
+                    ),
+                    PruneRepoIdentity::Checkout(path) => path.display().to_string(),
+                })
+                .collect();
+            candidates.sort();
+            return Err(TuicrError::InvalidInput(format!(
+                "Repository selector '{}' is ambiguous. It matches: {}. Use a more specific selector to disambiguate.",
+                selector.display(),
+                candidates.join(", ")
+            )));
+        }
+        Ok(entries)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum PruneRepoIdentity {
+    Remote(ForgeRepository),
+    Checkout(PathBuf),
+}
+
+fn normalize_repository(mut repository: ForgeRepository) -> ForgeRepository {
+    repository.host = normalized_host(&repository.host);
+    repository
+}
+
+fn repository_coordinate(repository: &ForgeRepository) -> RepoCoordinate {
+    RepoCoordinate {
+        owner: Some(repository.owner.clone()),
+        repo: repository.name.clone(),
+    }
+}
+
+fn resolve_prune_remote(value: &str) -> Result<ForgeRepository> {
+    let invalid = || TuicrError::InvalidInput(format!("Invalid repository selector '{value}'"));
+    let parsed = crate::forge::parse_any_remote_url(value).ok_or_else(invalid)?;
+    // A remote resolver may drop an SSH transport port. An explicit
+    // HTTP service port must survive resolution to the saved identity.
+    let service_address = if value.starts_with("http://") || value.starts_with("https://") {
+        Some(value.to_string())
+    } else if !value.contains("://")
+        && !value.contains('@')
+        && value
+            .split('/')
+            .next()
+            .is_some_and(|authority| crate::forge::remote_url::strip_port(authority) != authority)
+    {
+        Some(format!("https://{value}"))
+    } else {
+        None
+    };
+    if let Some(address) = service_address {
+        let uri = address.parse::<ureq::http::Uri>().map_err(|_| invalid())?;
+        let authority = uri.authority().ok_or_else(invalid)?;
+        if crate::forge::remote_url::strip_port(authority.as_str()) != authority.as_str() {
+            let port = authority.port().ok_or_else(invalid)?;
+            if !parsed.host.ends_with(&format!(":{port}")) {
+                return Err(TuicrError::InvalidInput(format!(
+                    "Repository selector '{value}' loses its service port during resolution. Use a canonical forge: selector."
+                )));
+            }
+        }
+    }
+    Ok(normalize_repository(parsed))
+}
+
+fn origin_repository(path: &Path) -> Option<ForgeRepository> {
+    let (_, url) = crate::forge::remotes(path)
+        .into_iter()
+        .find(|(name, _)| name == "origin")?;
+    resolve_prune_remote(&url).ok()
+}
+
+fn prune_repository_identity(
+    reviews_dir: &Path,
+    slug: &str,
+    entry: &ManifestEntry,
+    checkout_repositories: &mut HashMap<PathBuf, Option<ForgeRepository>>,
+) -> Result<Option<PruneRepoIdentity>> {
+    let repository = match &entry.kind {
+        ManifestKind::Local => {
+            let Some(path) = entry.canonical_repo_path.as_deref() else {
+                return Ok(None);
+            };
+            let repository = checkout_repositories
+                .entry(path.to_path_buf())
+                .or_insert_with(|| origin_repository(path));
+            return Ok(Some(match repository {
+                Some(repo) => PruneRepoIdentity::Remote(repo.clone()),
+                None => PruneRepoIdentity::Checkout(normalize_active_path(path)),
+            }));
+        }
+        ManifestKind::Pr {
+            number,
+            head_sha,
+            host,
+        } => {
+            let Ok(Slug::Pr(slug)) = slug.parse::<Slug>() else {
+                return Ok(None);
+            };
+            if slug.number != *number {
+                return Ok(None);
+            }
+            if let Some(host) = host {
+                ForgeRepository {
+                    kind: slug.forge,
+                    host: normalized_host(host),
+                    owner: slug.owner,
+                    name: slug.repo,
+                }
+            } else {
+                let Some(key) = read_legacy_holder(&reviews_dir.join(&entry.path))?
+                    .and_then(|session| session.pr_session_key)
+                else {
+                    return Ok(None);
+                };
+                if key.repository.kind != slug.forge
+                    || key.repository.owner != slug.owner
+                    || key.repository.name != slug.repo
+                    || key.number != *number
+                    || key.head_sha != *head_sha
+                    || slug
+                        .host
+                        .as_ref()
+                        .is_some_and(|host| host != &normalized_host(&key.repository.host))
+                {
+                    return Ok(None);
+                }
+                normalize_repository(key.repository)
+            }
+        }
+    };
+    Ok(Some(PruneRepoIdentity::Remote(repository)))
+}
+
 /// List every persisted session (local and PR), newest first. Backs
 /// `tuicr review list --all`, which surfaces every session regardless of repo.
 pub(crate) fn list_all_sessions_in_dir(reviews_dir: &Path) -> Result<Vec<(String, ManifestEntry)>> {
@@ -1639,12 +1886,12 @@ pub(crate) fn legacy_pr_target(key: &PrSessionKey) -> SessionTarget {
 /// the new file is used. Any other I/O error propagates, so a transient
 /// failure cannot fork the session into a second file.
 fn read_legacy_holder(path: &Path) -> Result<Option<ReviewSession>> {
-    let contents = match fs::read_to_string(path) {
+    let contents = match fs::read(path) {
         Ok(contents) => contents,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(TuicrError::Io(e)),
     };
-    Ok(serde_json::from_str::<ReviewSession>(&contents).ok())
+    Ok(serde_json::from_slice::<ReviewSession>(&contents).ok())
 }
 
 fn path_exists(path: &Path) -> Result<bool> {

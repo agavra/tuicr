@@ -30,7 +30,10 @@ fn key_on(host: &str, head: &str) -> PrSessionKey {
 
 fn session_with(key: &PrSessionKey, note: &str) -> ReviewSession {
     let mut s = ReviewSession::new(
-        PathBuf::from(format!("forge:{}/o/r", key.repository.host)),
+        PathBuf::from(format!(
+            "forge:{}/{}/{}",
+            key.repository.host, key.repository.owner, key.repository.name
+        )),
         key.head_sha.clone(),
         Some("reviews".to_string()),
         SessionDiffSource::PullRequest,
@@ -93,6 +96,608 @@ fn file_count(g: &Dir) -> usize {
     fs::read_dir(g.path.join(SESSIONS_DIRNAME))
         .map(|d| d.count())
         .unwrap_or(0)
+}
+
+#[test]
+fn should_reject_ambiguous_prune_before_preview_or_deletion() {
+    let g = reviews();
+    let paths: Vec<_> = ["github.com", GHE]
+        .into_iter()
+        .map(|host| save_session(&session_with(&key_on(host, HEAD), "draft")).unwrap())
+        .collect();
+    let before: Vec<_> = paths.iter().map(|path| fs::read(path).unwrap()).collect();
+    let index = fs::read(g.path.join("index.json")).unwrap();
+    assert_eq!(manifest_of(&g).iter().count(), 2);
+
+    let past = Utc::now() - chrono::Duration::days(1);
+    let future = Utc::now() + chrono::Duration::days(1);
+    assert!(
+        manifest_of(&g)
+            .iter()
+            .all(|(_, entry)| entry.updated_at > past && entry.updated_at < future)
+    );
+    assert!(
+        paths
+            .iter()
+            .all(|path| load_session(path).unwrap().has_comments())
+    );
+    for active in [false, true] {
+        if active {
+            mark_session_active_in_dir(&load_session(&paths[1]).unwrap(), &paths[1], &g.path)
+                .unwrap();
+            assert!(
+                active_session_paths_in_dir(&g.path)
+                    .unwrap()
+                    .contains(&normalize_active_path(&paths[1]))
+            );
+        }
+        for criterion in [
+            PruneCriterion::Empty,
+            PruneCriterion::UpdatedBefore(past),
+            PruneCriterion::UpdatedBefore(future),
+        ] {
+            for dry_run in [true, false] {
+                let result = prune_review_sessions_in_dir(
+                    &g.path,
+                    Some(Path::new("o/r")),
+                    criterion.clone(),
+                    dry_run,
+                );
+                assert!(
+                    matches!(&result, Err(TuicrError::InvalidInput(message))
+                        if message == "Repository selector 'o/r' is ambiguous. It matches: gh forge:ghe.internal/o/r, gh forge:github.com/o/r. Use a more specific selector to disambiguate."),
+                    "ambiguous repository selector must fail before any deletion: {result:?}"
+                );
+                assert_eq!(fs::read(g.path.join("index.json")).unwrap(), index);
+                for (path, bytes) in paths.iter().zip(&before) {
+                    assert_eq!(fs::read(path).unwrap(), *bytes);
+                }
+            }
+        }
+    }
+    clear_active_session_for_pid_in_dir(&g.path).unwrap();
+    let removed =
+        prune_review_sessions_in_dir(&g.path, None, PruneCriterion::UpdatedBefore(future), false)
+            .unwrap();
+    assert_eq!(removed.len(), 2, "--all explicitly spans repositories");
+    assert!(paths.iter().all(|path| !path.exists()));
+}
+
+fn empty_pr(key: &PrSessionKey) -> ReviewSession {
+    let mut session = session_with(key, "");
+    session.review_comments.clear();
+    session
+}
+
+fn checkout(origin: Option<&str>) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init(dir.path()).unwrap();
+    if let Some(url) = origin {
+        repo.remote("origin", url).unwrap();
+    }
+    dir
+}
+
+fn local_review(path: &Path) -> ReviewSession {
+    ReviewSession::new(
+        path.to_path_buf(),
+        HEAD.to_string(),
+        Some("main".to_string()),
+        SessionDiffSource::WorkingTree,
+    )
+}
+
+fn cleanup_paths(entries: Vec<SessionCleanupEntry>) -> HashSet<PathBuf> {
+    entries.into_iter().map(|entry| entry.path).collect()
+}
+
+#[test]
+fn should_prune_many_pr_reviews_as_one_normalized_repository_identity() {
+    let g = reviews();
+    let legacy_key = key_on("GHE.INTERNAL.", "old-head");
+    let legacy = write_legacy(&g, &legacy_key, "legacy draft");
+    let mut paths = HashSet::from([legacy]);
+    for (number, host) in [(42, GHE), (43, "GHE.INTERNAL."), (44, GHE)] {
+        let mut key = key_on(host, HEAD);
+        key.number = number;
+        paths.insert(save_session(&empty_pr(&key)).unwrap());
+    }
+    assert_eq!(manifest_of(&g).len(), 4);
+    let cutoff = Utc::now() + chrono::Duration::days(1);
+    for dry_run in [true, false] {
+        let result = prune_review_sessions_in_dir(
+            &g.path,
+            Some(Path::new("O/R")),
+            PruneCriterion::UpdatedBefore(cutoff),
+            dry_run,
+        )
+        .unwrap();
+        assert_eq!(cleanup_paths(result), paths);
+        assert!(paths.iter().all(|path| path.exists() == dry_run));
+    }
+    assert!(manifest_of(&g).is_empty());
+}
+
+#[test]
+fn should_distinguish_forge_owner_and_name_when_resolving_prune_ambiguity() {
+    use crate::forge::traits::ForgeKind;
+    let base = ForgeRepository::github(GHE, "o", "r");
+    for (other, selector) in [
+        (
+            ForgeRepository {
+                kind: ForgeKind::GitLab,
+                ..base.clone()
+            },
+            "forge:ghe.internal/o/r",
+        ),
+        (ForgeRepository::github(GHE, "O", "r"), "o/r"),
+        (ForgeRepository::github(GHE, "o", "R"), "o/r"),
+        (ForgeRepository::github(GHE, "another", "r"), "r"),
+    ] {
+        let g = reviews();
+        let paths: Vec<_> = [base.clone(), other.clone()]
+            .into_iter()
+            .map(|repository| {
+                save_session(&empty_pr(&PrSessionKey::new(repository, 42, HEAD))).unwrap()
+            })
+            .collect();
+        assert_ne!(paths[0], paths[1]);
+        for dry_run in [true, false] {
+            let result = prune_review_sessions_in_dir(
+                &g.path,
+                Some(Path::new(selector)),
+                PruneCriterion::Empty,
+                dry_run,
+            );
+            let Err(TuicrError::InvalidInput(message)) = result else {
+                panic!("distinct repository identities must be ambiguous: {result:?}");
+            };
+            for repo in [&base, &other] {
+                assert!(
+                    message.contains(&format!(
+                        "{} forge:{}/{}/{}",
+                        forge_code(repo.kind),
+                        GHE,
+                        repo.owner,
+                        repo.name
+                    )),
+                    "{message}"
+                );
+            }
+            assert!(paths.iter().all(|path| path.exists()));
+            assert_eq!(manifest_of(&g).len(), 2);
+        }
+    }
+}
+
+#[test]
+fn should_scope_checkout_prune_physically_and_prs_by_identified_origin() {
+    let g = reviews();
+    let a = checkout(Some("https://github.com/o/r"));
+    let b = checkout(Some("https://github.com/o/r"));
+    let a_path = save_session(&local_review(a.path())).unwrap();
+    let b_path = save_session(&local_review(b.path())).unwrap();
+    let public = save_session(&empty_pr(&key_on("github.com", HEAD))).unwrap();
+    let enterprise = save_session(&empty_pr(&key_on(GHE, HEAD))).unwrap();
+    assert_eq!(manifest_of(&g).len(), 4);
+
+    // Several physical checkouts of one identified remote do not create ambiguity.
+    let result = prune_review_sessions_in_dir(
+        &g.path,
+        Some(Path::new("https://github.com/o/r")),
+        PruneCriterion::Empty,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        cleanup_paths(result),
+        HashSet::from([a_path.clone(), b_path.clone(), public.clone(),])
+    );
+    for dry_run in [true, false] {
+        let result = prune_review_sessions_in_dir(
+            &g.path,
+            Some(&a.path().join(".")),
+            PruneCriterion::Empty,
+            dry_run,
+        )
+        .unwrap();
+        assert_eq!(
+            cleanup_paths(result),
+            HashSet::from([a_path.clone(), public.clone()])
+        );
+        assert_eq!(a_path.exists(), dry_run);
+        assert_eq!(public.exists(), dry_run);
+        assert!(b_path.exists() && enterprise.exists());
+    }
+}
+
+#[test]
+fn should_not_guess_pr_identity_from_originless_checkout_names() {
+    let g = reviews();
+    let roots = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let checkouts: Vec<_> = roots
+        .iter()
+        .map(|root| {
+            let path = root.path().join("r");
+            git2::Repository::init(&path)
+                .unwrap()
+                .remote("upstream", "https://github.com/o/r")
+                .unwrap();
+            path
+        })
+        .collect();
+    let locals: Vec<_> = checkouts
+        .iter()
+        .map(|path| save_session(&local_review(path)).unwrap())
+        .collect();
+    let pr = save_session(&empty_pr(&key_on("github.com", HEAD))).unwrap();
+    assert_eq!(manifest_of(&g).len(), 3);
+    let result =
+        prune_review_sessions_in_dir(&g.path, Some(Path::new("r")), PruneCriterion::Empty, true);
+    let Err(TuicrError::InvalidInput(message)) = result else {
+        panic!("originless physical checkouts are distinct identities: {result:?}");
+    };
+    for path in &checkouts {
+        assert!(message.contains(&fs::canonicalize(path).unwrap().display().to_string()));
+    }
+    for dry_run in [true, false] {
+        let result = prune_review_sessions_in_dir(
+            &g.path,
+            Some(&checkouts[0].join(".")),
+            PruneCriterion::Empty,
+            dry_run,
+        )
+        .unwrap();
+        assert_eq!(cleanup_paths(result), HashSet::from([locals[0].clone()]));
+        assert_eq!(locals[0].exists(), dry_run);
+        assert!(locals[1].exists() && pr.exists());
+    }
+}
+
+#[test]
+fn should_use_existing_remote_resolution_for_prune() {
+    for (url, repository) in [
+        (
+            "ssh://git@altssh.bitbucket.org:443/o/r.git",
+            ForgeRepository::bitbucket("bitbucket.org", "o", "r"),
+        ),
+        (
+            "ssh://git@ssh.github.com:443/o/r.git",
+            ForgeRepository::github("github.com", "o", "r"),
+        ),
+        (
+            "https://gitlab.com/org/team/r.git",
+            ForgeRepository::gitlab("gitlab.com", "org/team", "r"),
+        ),
+        (
+            "git@gitlab.com:1234/team/r.git",
+            ForgeRepository::gitlab("gitlab.com", "1234/team", "r"),
+        ),
+        (
+            "https://dev.azure.com/org/project/_git/r",
+            ForgeRepository::azure("dev.azure.com", "org/project", "r"),
+        ),
+    ] {
+        let g = reviews();
+        let checkout = checkout(Some(url));
+        let local = save_session(&local_review(checkout.path())).unwrap();
+        let pr = save_session(&empty_pr(&PrSessionKey::new(repository, 42, HEAD))).unwrap();
+        let expected = HashSet::from([local.clone(), pr.clone()]);
+        assert_eq!(manifest_of(&g).len(), 2);
+        for selector in [Path::new(url), checkout.path()] {
+            let result =
+                prune_review_sessions_in_dir(&g.path, Some(selector), PruneCriterion::Empty, true)
+                    .unwrap();
+            assert_eq!(cleanup_paths(result), expected, "{url}");
+        }
+        assert!(local.exists() && pr.exists());
+    }
+}
+
+#[test]
+fn should_not_infer_a_pr_repository_from_a_lossy_origin() {
+    for url in [
+        "https://ghe.internal:8443/o/r",
+        "https://ghe.internal:65536/o/r",
+        "https://ghe.internal:8443/o/r?x=a b",
+    ] {
+        let g = reviews();
+        let checkout = checkout(Some(url));
+        let local = save_session(&local_review(checkout.path())).unwrap();
+        let without_port = save_session(&empty_pr(&key_on("ghe.internal", HEAD))).unwrap();
+        let with_port = save_session(&empty_pr(&key_on("ghe.internal:8443", HEAD))).unwrap();
+        assert_eq!(manifest_of(&g).len(), 3);
+        for dry_run in [true, false] {
+            let result = prune_review_sessions_in_dir(
+                &g.path,
+                Some(checkout.path()),
+                PruneCriterion::Empty,
+                dry_run,
+            )
+            .unwrap();
+            assert_eq!(
+                cleanup_paths(result),
+                HashSet::from([local.clone()]),
+                "{url}"
+            );
+            assert_eq!(local.exists(), dry_run);
+            assert!(without_port.exists() && with_port.exists(), "{url}");
+        }
+    }
+}
+
+#[test]
+fn should_keep_literal_canonical_forge_namespaces_and_recorded_ports() {
+    let g = reviews();
+    let literal = save_session(&empty_pr(&PrSessionKey::new(
+        ForgeRepository::gerrit("gerrit.example.test", "a/tools"),
+        42,
+        HEAD,
+    )))
+    .unwrap();
+    let transport = save_session(&empty_pr(&PrSessionKey::new(
+        ForgeRepository::gerrit("gerrit.example.test", "tools"),
+        42,
+        HEAD,
+    )))
+    .unwrap();
+    let port = save_session(&empty_pr(&key_on("ghe.internal:8443", HEAD))).unwrap();
+    let no_port = save_session(&empty_pr(&key_on(GHE, HEAD))).unwrap();
+    assert_eq!(manifest_of(&g).len(), 4);
+    for (selector, expected) in [
+        ("forge:gerrit.example.test/a/tools", literal),
+        ("https://gerrit.example.test/a/tools", transport),
+        ("forge:GHE.INTERNAL:8443/o/r", port),
+        ("forge:GHE.INTERNAL./o/r", no_port),
+    ] {
+        for dry_run in [true, false] {
+            let result = prune_review_sessions_in_dir(
+                &g.path,
+                Some(Path::new(selector)),
+                PruneCriterion::Empty,
+                dry_run,
+            )
+            .unwrap();
+            assert_eq!(
+                cleanup_paths(result),
+                HashSet::from([expected.clone()]),
+                "{selector}"
+            );
+            assert_eq!(expected.exists(), dry_run);
+        }
+    }
+    assert!(manifest_of(&g).is_empty());
+}
+
+#[test]
+fn should_not_broaden_qualified_prune_with_unverifiable_legacy_records() {
+    let g = reviews();
+    let mut paths = Vec::new();
+    for number in 42..47 {
+        let mut key = key_on(GHE, HEAD);
+        key.number = number;
+        paths.push(write_legacy(&g, &key, "legacy"));
+    }
+    fs::remove_file(&paths[1]).unwrap();
+    fs::write(&paths[2], "{corrupt").unwrap();
+    fs::write(&paths[4], [0xff]).unwrap();
+    fs::write(
+        &paths[3],
+        serde_json::to_string(&empty_pr(&PrSessionKey::new(
+            ForgeRepository::github(GHE, "other", "r"),
+            45,
+            HEAD,
+        )))
+        .unwrap(),
+    )
+    .unwrap();
+    let corrupt = fs::read(&paths[2]).unwrap();
+    let foreign = fs::read(&paths[3]).unwrap();
+    let fast_key = key_on(GHE, "new");
+    let fast = save_session(&empty_pr(&fast_key)).unwrap();
+    fs::remove_file(&fast).unwrap();
+    assert_eq!(manifest_of(&g).len(), 6);
+
+    for dry_run in [true, false] {
+        let result = prune_review_sessions_in_dir(
+            &g.path,
+            Some(Path::new("forge:ghe.internal/o/r")),
+            PruneCriterion::UpdatedBefore(Utc::now() + chrono::Duration::days(1)),
+            dry_run,
+        )
+        .unwrap();
+        assert_eq!(
+            cleanup_paths(result),
+            HashSet::from([paths[0].clone(), fast.clone()])
+        );
+        assert_eq!(fs::read(&paths[2]).unwrap(), corrupt);
+        assert_eq!(fs::read(&paths[3]).unwrap(), foreign);
+        assert!(!paths[1].exists());
+        assert_eq!(fs::read(&paths[4]).unwrap(), [0xff]);
+        assert_eq!(manifest_of(&g).len(), if dry_run { 6 } else { 4 });
+    }
+}
+
+#[test]
+fn should_leave_no_match_prune_unchanged() {
+    let g = reviews();
+    let legacy = write_legacy(&g, &key_on(GHE, HEAD), "draft");
+    let public = save_session(&empty_pr(&key_on("github.com", HEAD))).unwrap();
+    fs::remove_file(&legacy).unwrap();
+    fs::create_dir(&legacy).unwrap();
+    let bytes = fs::read(&public).unwrap();
+    let mut index = fs::read(g.path.join(MANIFEST_FILENAME)).unwrap();
+    index.extend_from_slice(b" \n");
+    fs::write(g.path.join(MANIFEST_FILENAME), &index).unwrap();
+    for selector in ["other/repository", "forge:other.host/other/repository"] {
+        for dry_run in [true, false] {
+            let result = prune_review_sessions_in_dir(
+                &g.path,
+                Some(Path::new(selector)),
+                PruneCriterion::Empty,
+                dry_run,
+            )
+            .unwrap();
+            assert!(result.is_empty());
+            assert_eq!(fs::read(&public).unwrap(), bytes);
+            assert_eq!(fs::read(g.path.join(MANIFEST_FILENAME)).unwrap(), index);
+            assert!(legacy.is_dir());
+        }
+    }
+}
+
+#[test]
+fn should_reject_malformed_qualified_prune_before_storage_migration() {
+    for legacy in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let reviews_dir = root.path().join("reviews");
+        fs::create_dir(&reviews_dir).unwrap();
+        if legacy {
+            fs::write(reviews_dir.join("old-session.json"), "legacy contents").unwrap();
+        }
+        assert!(!reviews_dir.join(SESSIONS_DIRNAME).exists());
+        for selector in ["forge:tuicr", "https://tuicr"] {
+            for dry_run in [true, false] {
+                let result = prune_review_sessions_in_dir(
+                    &reviews_dir,
+                    Some(Path::new(selector)),
+                    PruneCriterion::Empty,
+                    dry_run,
+                );
+                assert!(
+                    matches!(result, Err(TuicrError::InvalidInput(_))),
+                    "{result:?}"
+                );
+                assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+                assert_eq!(
+                    fs::read_dir(&reviews_dir).unwrap().count(),
+                    usize::from(legacy)
+                );
+                if legacy {
+                    assert_eq!(
+                        fs::read(reviews_dir.join("old-session.json")).unwrap(),
+                        b"legacy contents"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn should_match_qualified_repository_names_exactly() {
+    for selector in [
+        "https://gerrit.example.test/platform/tools",
+        "forge:gerrit.example.test/platform/tools",
+    ] {
+        let g = reviews();
+        let upper = save_session(&empty_pr(&PrSessionKey::new(
+            ForgeRepository::gerrit("gerrit.example.test", "platform/Tools"),
+            42,
+            HEAD,
+        )))
+        .unwrap();
+        for dry_run in [true, false] {
+            assert!(
+                prune_review_sessions_in_dir(
+                    &g.path,
+                    Some(Path::new(selector)),
+                    PruneCriterion::Empty,
+                    dry_run,
+                )
+                .unwrap()
+                .is_empty(),
+                "{selector} selected a different repository"
+            );
+            assert!(upper.exists());
+        }
+        let lower = save_session(&empty_pr(&PrSessionKey::new(
+            ForgeRepository::gerrit("gerrit.example.test", "platform/tools"),
+            42,
+            HEAD,
+        )))
+        .unwrap();
+        assert_ne!(upper, lower);
+        for dry_run in [true, false] {
+            assert_eq!(
+                cleanup_paths(
+                    prune_review_sessions_in_dir(
+                        &g.path,
+                        Some(Path::new(selector)),
+                        PruneCriterion::Empty,
+                        dry_run,
+                    )
+                    .unwrap()
+                ),
+                HashSet::from([lower.clone()])
+            );
+            assert!(upper.exists());
+        }
+    }
+}
+
+#[test]
+fn should_reject_remote_selector_when_resolution_drops_its_service_port() {
+    let g = reviews();
+    let paths: Vec<_> = [GHE, "ghe.internal:8443"]
+        .into_iter()
+        .map(|host| save_session(&empty_pr(&key_on(host, HEAD))).unwrap())
+        .collect();
+    assert_ne!(paths[0], paths[1]);
+    let index = fs::read(g.path.join(MANIFEST_FILENAME)).unwrap();
+    for selector in [
+        "https://ghe.internal:8443/o/r",
+        "ghe.internal:8443/o/r",
+        "https://ghe.internal:65536/o/r",
+        "https://ghe.internal:8443/o/r?x=a b",
+    ] {
+        for dry_run in [true, false] {
+            assert!(
+                matches!(
+                    prune_review_sessions_in_dir(
+                        &g.path,
+                        Some(Path::new(selector)),
+                        PruneCriterion::Empty,
+                        dry_run,
+                    ),
+                    Err(TuicrError::InvalidInput(_))
+                ),
+                "{selector} lost its service port"
+            );
+            assert_eq!(fs::read(g.path.join(MANIFEST_FILENAME)).unwrap(), index);
+            assert!(paths.iter().all(|path| path.exists()));
+        }
+    }
+}
+
+#[test]
+fn should_not_use_an_out_of_scope_alias_to_make_a_review_eligible() {
+    let g = reviews();
+    let path = save_session(&empty_pr(&key_on("github.com", HEAD))).unwrap();
+    let mut manifest = manifest_of(&g);
+    let current = manifest.entries["gh:o/r/pr/42"][0].clone();
+    let cutoff = current.updated_at - chrono::Duration::days(1);
+    let mut alias = current.clone();
+    alias.updated_at = cutoff - chrono::Duration::days(1);
+    assert!(current.updated_at > cutoff && alias.updated_at < cutoff);
+    assert_eq!(current.path, alias.path);
+    manifest.upsert("gh:elsewhere/other/pr/42".into(), alias);
+    manifest::save_manifest(&g.path, &manifest).unwrap();
+    let index = fs::read(g.path.join(MANIFEST_FILENAME)).unwrap();
+    for dry_run in [true, false] {
+        assert!(
+            prune_review_sessions_in_dir(
+                &g.path,
+                Some(Path::new("forge:github.com/o/r")),
+                PruneCriterion::UpdatedBefore(cutoff),
+                dry_run,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(path.exists());
+        assert_eq!(fs::read(g.path.join(MANIFEST_FILENAME)).unwrap(), index);
+    }
 }
 
 const HEAD: &str = "abc";
@@ -634,6 +1239,70 @@ fn should_split_unreadable_legacy_file_into_absent_corrupt_and_io_error() {
     assert!(load_previous_head_pr_session(&key_on(GHE, "new")).is_err());
     assert!(pr_session_path_in_dir(&g.path, "gh:o/r/pr/42@ghe.internal").is_err());
     assert!(session_path(&session_with(&key, "x")).is_err());
+}
+
+#[test]
+fn should_verify_legacy_host_before_pruning_but_preserve_list_discovery() {
+    for io_error in [false, true] {
+        let g = reviews();
+        let legacy = write_legacy(&g, &key_on(GHE, HEAD), "enterprise draft");
+        let legacy_bytes = fs::read(&legacy).unwrap();
+        let public =
+            save_session(&session_with(&key_on("github.com", HEAD), "public draft")).unwrap();
+        let public_bytes = fs::read(&public).unwrap();
+        assert_ne!(legacy, public);
+        assert_eq!(
+            hosts_in(&manifest_of(&g), "gh:o/r/pr/42")
+                .into_iter()
+                .collect::<HashSet<_>>(),
+            HashSet::from([None, Some("github.com".into())])
+        );
+        let selector = Path::new("https://github.com/o/r");
+        if io_error {
+            fs::remove_file(&legacy).unwrap();
+            fs::create_dir(&legacy).unwrap();
+            assert!(legacy.is_dir());
+        }
+        // List remains host-agnostic and does not read legacy holders.
+        for selector in [selector, Path::new("forge:ghe.internal/o/r")] {
+            let selected = list_sessions_for_selector_in_dir(&g.path, selector).unwrap();
+            assert_eq!(selected.len(), 2);
+            assert_eq!(
+                selected
+                    .into_iter()
+                    .map(|(_, entry)| g.path.join(entry.path))
+                    .collect::<HashSet<_>>(),
+                HashSet::from([public.clone(), legacy.clone()])
+            );
+        }
+        let cutoff = Utc::now() + chrono::Duration::days(1);
+        assert!(
+            manifest_of(&g)
+                .iter()
+                .all(|(_, entry)| entry.updated_at < cutoff)
+        );
+
+        for dry_run in [true, false] {
+            let result = prune_review_sessions_in_dir(
+                &g.path,
+                Some(selector),
+                PruneCriterion::UpdatedBefore(cutoff),
+                dry_run,
+            );
+            if io_error {
+                assert!(matches!(result, Err(TuicrError::Io(_))));
+                assert_eq!(fs::read(&public).unwrap(), public_bytes);
+                assert_eq!(manifest_of(&g).len(), 2);
+            } else {
+                let selected = result.unwrap();
+                assert_eq!(selected.len(), 1);
+                assert_eq!(selected[0].path, public);
+                assert_eq!(public.exists(), dry_run);
+                assert_eq!(fs::read(&legacy).unwrap(), legacy_bytes);
+                assert_eq!(manifest_of(&g).len(), if dry_run { 2 } else { 1 });
+            }
+        }
+    }
 }
 
 #[test]
