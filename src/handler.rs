@@ -98,6 +98,7 @@ const COMMAND_SPECS: &[CommandSpec] = &[
     CommandSpec::new(&["stage"], CommandKind::Stage),
     CommandSpec::new(&["unstage"], CommandKind::Unstage),
     CommandSpec::new(&["unstage all"], CommandKind::UnstageAll),
+    CommandSpec::new(&["unstage hunks"], CommandKind::UnstageHunks),
     CommandSpec::new(
         &["commits", "targets"],
         CommandKind::Targets(TargetTab::Local),
@@ -192,6 +193,7 @@ enum CommandKind {
     Stage,
     Unstage,
     UnstageAll,
+    UnstageHunks,
     Targets(TargetTab),
     SubmitPicker,
     Submit(SubmitEvent),
@@ -1624,6 +1626,10 @@ fn dispatch_command(app: &mut App, kind: CommandKind) -> CommandAfterDispatch {
         }
         CommandKind::UnstageAll => {
             app.unstage_all_files();
+            CommandAfterDispatch::ExitCommandMode
+        }
+        CommandKind::UnstageHunks => {
+            app.unstage_reviewed_hunks();
             CommandAfterDispatch::ExitCommandMode
         }
         CommandKind::Targets(tab) => {

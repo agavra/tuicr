@@ -263,6 +263,19 @@ impl VcsBackend for Libgit2Backend {
     fn unstage_all(&self) -> Result<()> {
         staging::unstage_all(&self.repo)
     }
+
+    fn apply_hunks(
+        &self,
+        path: &Path,
+        old_path: Option<&Path>,
+        spans: &[crate::vcs::traits::HunkSpan],
+        direction: crate::vcs::traits::HunkDirection,
+    ) -> Result<crate::vcs::traits::HunkOutcome> {
+        let workdir = self.repo.workdir().ok_or_else(|| {
+            TuicrError::UnsupportedOperation("Hunk staging needs a working tree".into())
+        })?;
+        super::hunk_staging::apply_hunk_selection(workdir, path, old_path, spans, direction)
+    }
 }
 
 #[cfg(test)]

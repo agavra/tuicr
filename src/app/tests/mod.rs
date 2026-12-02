@@ -33,5 +33,6 @@ mod submit_flow_tests;
 mod target_selector_tests;
 mod theme_picker_tests;
 mod tree_tests;
+mod unstage_hunks_tests;
 mod visual_selection_tests;
 mod worktree_rows_tests;

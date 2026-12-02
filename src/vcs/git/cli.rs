@@ -501,6 +501,16 @@ impl VcsBackend for GitCliBackend {
     fn unstage_all(&self) -> Result<()> {
         run_git_reset(&self.root_path, None)
     }
+
+    fn apply_hunks(
+        &self,
+        path: &Path,
+        old_path: Option<&Path>,
+        spans: &[crate::vcs::traits::HunkSpan],
+        direction: crate::vcs::traits::HunkDirection,
+    ) -> Result<crate::vcs::traits::HunkOutcome> {
+        super::hunk_staging::apply_hunk_selection(&self.root_path, path, old_path, spans, direction)
+    }
 }
 
 fn run_git_reset(root: &Path, path: Option<&Path>) -> Result<()> {
