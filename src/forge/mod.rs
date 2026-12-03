@@ -129,17 +129,35 @@ pub(crate) fn local_range_diff(
     start_sha: &str,
     end_sha: &str,
 ) -> Option<Vec<crate::model::FilePatch>> {
+    local_has_commits(repo_root, start_sha, end_sha)?;
+    let range = format!("{start_sha}..{end_sha}");
+    crate::vcs::git::raw::run_git_diff(repo_root, &[range.as_str()]).ok()
+}
+
+/// Return `Some(diff)` for `git diff <base>...<head>`, the PR diff a forge
+/// shows, when the checkout holds both commits and every blob of the diff.
+/// Three dots keep the diff correct when `base_sha` is still the base tip.
+pub(crate) fn local_pr_diff(
+    repo_root: &Path,
+    base_sha: &str,
+    head_sha: &str,
+) -> Option<Vec<crate::model::FilePatch>> {
+    local_has_commits(repo_root, base_sha, head_sha)?;
+    let range = format!("{base_sha}...{head_sha}");
+    crate::vcs::git::raw::run_git_diff_without_lazy_fetch(repo_root, &[range.as_str()]).ok()
+}
+
+fn local_has_commits(repo_root: &Path, first_sha: &str, second_sha: &str) -> Option<()> {
     use std::ffi::OsStr;
 
-    for sha in [start_sha, end_sha] {
+    for sha in [first_sha, second_sha] {
         local_git::run_git_probe(
             repo_root,
             ["cat-file", "-e", sha].iter().map(|s| OsStr::new(*s)),
         )
         .ok()?;
     }
-    let range = format!("{start_sha}..{end_sha}");
-    crate::vcs::git::raw::run_git_diff(repo_root, &[range.as_str()]).ok()
+    Some(())
 }
 
 /// TLS settings for agents that talk to forge hosts directly over HTTPS.
@@ -335,6 +353,49 @@ mod tests {
         // Without GIT_NO_LAZY_FETCH=1 the probe fetches `second` from origin,
         // then merge-base returns `first`. The probe must fail fast instead.
         assert_eq!(local_merge_base(&clone, &first, &second), None);
+    }
+
+    #[test]
+    fn local_pr_diff_does_not_lazy_fetch_missing_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin");
+        std::fs::create_dir(&origin).unwrap();
+        let base = init_repo_with_commit(&origin, &["one"]);
+        std::fs::write(origin.join("file.txt"), "three\n").unwrap();
+        git(&origin, &["commit", "-qam", "two"]);
+        let head = git(&origin, &["rev-parse", "HEAD"]).trim().to_string();
+        let clone = dir.path().join("clone");
+        clone_without_blobs(&origin, &clone);
+
+        // The clone holds both commits but no blobs. A lazy fetch would make
+        // the diff succeed; it must fail so the caller falls back to the forge.
+        assert!(local_pr_diff(&clone, &base, &head).is_none());
+        assert!(local_pr_diff(&origin, &base, &head).is_some());
+    }
+
+    #[test]
+    fn local_pr_diff_ignores_base_branch_commits_after_the_fork_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let fork_point = init_repo_with_commit(root, &["one"]);
+        git(root, &["checkout", "-qb", "feature"]);
+        std::fs::write(root.join("feature.txt"), "feature\n").unwrap();
+        git(root, &["add", "feature.txt"]);
+        git(root, &["commit", "-qm", "feature"]);
+        let head = git(root, &["rev-parse", "HEAD"]).trim().to_string();
+        git(root, &["checkout", "-q", &fork_point]);
+        std::fs::write(root.join("base.txt"), "base\n").unwrap();
+        git(root, &["add", "base.txt"]);
+        git(root, &["commit", "-qm", "base moved"]);
+        let base_tip = git(root, &["rev-parse", "HEAD"]).trim().to_string();
+
+        // With two dots, `base.txt` would show as a deletion in the PR.
+        let patches = local_pr_diff(root, &base_tip, &head).expect("both shas exist");
+        assert_eq!(patches.len(), 1);
+        assert_eq!(
+            patches[0].new_path.as_deref(),
+            Some(Path::new("feature.txt"))
+        );
     }
 
     #[test]

@@ -62,7 +62,28 @@ pub(crate) const NO_USER_DIFF_CONFIG: [&str; 4] = [
 
 /// Run Git with the structured diff flags used by non-CLI-backend callers.
 pub(crate) fn run_git_diff(root: &Path, diff_args: &[&str]) -> Result<Vec<FilePatch>> {
-    let output = Command::new("git")
+    run_git_diff_with_lazy_fetch(root, diff_args, true)
+}
+
+/// [`run_git_diff`] that fails on a blob missing from a partial clone,
+/// instead of fetching it, so the caller can fall back to the forge.
+pub(crate) fn run_git_diff_without_lazy_fetch(
+    root: &Path,
+    diff_args: &[&str],
+) -> Result<Vec<FilePatch>> {
+    run_git_diff_with_lazy_fetch(root, diff_args, false)
+}
+
+fn run_git_diff_with_lazy_fetch(
+    root: &Path,
+    diff_args: &[&str],
+    allow_lazy_fetch: bool,
+) -> Result<Vec<FilePatch>> {
+    let mut command = Command::new("git");
+    if !allow_lazy_fetch {
+        command.env("GIT_NO_LAZY_FETCH", "1");
+    }
+    let output = command
         .current_dir(root)
         .args(NO_USER_DIFF_CONFIG)
         .args([

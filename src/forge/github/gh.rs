@@ -16,7 +16,7 @@ use crate::forge::traits::{
     PullRequestListQuery, PullRequestListScope, PullRequestTarget,
 };
 use crate::forge::{forge_path, percent_encode_component, percent_encode_path};
-use crate::forge::{local_merge_base, local_range_diff};
+use crate::forge::{local_merge_base, local_pr_diff, local_range_diff};
 use crate::model::FilePatch;
 use crate::process::{
     CommandOutputError, CommandOutputErrorKind, run_command_output, run_command_output_with_stdin,
@@ -324,9 +324,8 @@ where
         //
         // A local checkout goes first: GitHub refuses the diff of a PR above
         // 300 files or 20,000 lines, and caps the file list at 3,000 files.
-        // `base_sha` is already the merge base, so `..` gives the PR diff.
         if let Some(root) = self.local_checkout.as_deref()
-            && let Some(diff) = local_range_diff(root, &pr.base_sha, &pr.head_sha)
+            && let Some(diff) = local_pr_diff(root, &pr.base_sha, &pr.head_sha)
         {
             return Ok(diff);
         }
@@ -2633,6 +2632,40 @@ Match host github-work
         assert_eq!(patches.len(), 1);
         assert_eq!(patches[0].new_path.as_deref(), Some(Path::new("b")));
         assert_eq!(backend.runner.calls.lock().unwrap().len(), calls_before);
+    }
+
+    #[test]
+    fn should_fall_back_to_gh_when_local_checkout_lacks_the_pr_head() {
+        // given — a checkout that holds the base but not the head.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet"]);
+        git(root, &["config", "user.email", "test@example.com"]);
+        git(root, &["config", "user.name", "Test"]);
+        let base = commit(root, "a");
+
+        let mut backend = GitHubGhBackend::with_runner(Some(repo()), FakeGhRunner::default());
+        backend.set_local_checkout(Some(root.to_path_buf()));
+        let mut details = backend
+            .get_pull_request(parse_pull_request_target("125").unwrap())
+            .unwrap();
+        details.base_sha = base;
+        details.head_sha = "0".repeat(40);
+
+        // when
+        let patches = backend.get_pull_request_diff(&details).unwrap();
+
+        // then — the diff comes from `gh pr diff`.
+        assert_eq!(
+            patches[0].new_path.as_deref(),
+            Some(Path::new("src/lib.rs"))
+        );
+        let calls = backend.runner.calls.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .any(|args| args.starts_with(&["pr".into(), "diff".into()]))
+        );
     }
 
     #[test]
