@@ -866,7 +866,8 @@ pub trait ForgeBackend {
     }
 
     /// Mark the PR as a draft (`true`) or ready for review (`false`).
-    fn set_draft_state(&self, _pr: &PullRequestDetails, _draft: bool) -> Result<()> {
+    /// Returns the resulting title when the forge keeps draft state in it.
+    fn set_draft_state(&self, _pr: &PullRequestDetails, _draft: bool) -> Result<Option<String>> {
         Err(TuicrError::UnsupportedOperation(
             "this forge cannot change a PR's draft state".to_string(),
         ))

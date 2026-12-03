@@ -1138,13 +1138,14 @@ where
 
     /// Gitea has no draft flag: a title prefix (`WIP:` / `[WIP]` by default)
     /// makes a PR work in progress, so the title is rewritten.
-    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<()> {
+    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<Option<String>> {
         let endpoint = Self::pulls_endpoint(&pr.repository, pr.number, "");
         let current: GiteaPullRequest = self.get_json(&pr.repository, &endpoint)?;
-        let title = if draft {
-            format!("{GITEA_DRAFT_PREFIX} {}", current.title)
-        } else {
-            strip_wip_prefix(&current.title).unwrap_or(current.title)
+        let stripped = strip_wip_prefix(&current.title);
+        let title = match (draft, stripped) {
+            (true, None) => format!("{GITEA_DRAFT_PREFIX} {}", current.title),
+            (true, Some(_)) => current.title,
+            (false, stripped) => stripped.unwrap_or(current.title),
         };
         let response = self
             .api_unmapped(
@@ -1167,7 +1168,7 @@ where
                  title prefixes may differ from `{GITEA_DRAFT_PREFIX}` / `[WIP]`."
             )));
         }
-        Ok(())
+        Ok(Some(updated.title))
     }
 }
 
@@ -2871,8 +2872,20 @@ mod tests {
     fn should_strip_the_wip_prefix_when_marking_ready() {
         let backend =
             GiteaTeaBackend::with_runner(Some(repo()), DraftStateRunner::new("WIP: Add the thing"));
-        backend.set_draft_state(&details(), false).unwrap();
+        let title = backend.set_draft_state(&details(), false).unwrap();
+        assert_eq!(title.as_deref(), Some("Add the thing"));
         assert_eq!(backend.runner.patched_title(), "Add the thing");
+    }
+
+    #[test]
+    fn should_not_prefix_a_title_that_already_has_a_wip_prefix() {
+        let backend = GiteaTeaBackend::with_runner(
+            Some(repo()),
+            DraftStateRunner::new("[WIP] Add the thing"),
+        );
+        let title = backend.set_draft_state(&details(), true).unwrap();
+        assert_eq!(backend.runner.patched_title(), "[WIP] Add the thing");
+        assert_eq!(title.as_deref(), Some("[WIP] Add the thing"));
     }
 
     #[test]
@@ -2889,7 +2902,8 @@ mod tests {
     fn should_prefix_wip_when_converting_to_draft() {
         let backend =
             GiteaTeaBackend::with_runner(Some(repo()), DraftStateRunner::new("Add the thing"));
-        backend.set_draft_state(&details(), true).unwrap();
+        let title = backend.set_draft_state(&details(), true).unwrap();
+        assert_eq!(title.as_deref(), Some("WIP: Add the thing"));
         assert_eq!(backend.runner.patched_title(), "WIP: Add the thing");
         let calls = backend.runner.calls.borrow();
         let (args, _) = calls.last().unwrap();

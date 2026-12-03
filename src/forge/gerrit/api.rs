@@ -726,7 +726,7 @@ impl ForgeBackend for GerritBackend {
     }
 
     /// Gerrit's draft is work in progress (WIP), toggled by `/wip` and `/ready`.
-    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<()> {
+    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<Option<String>> {
         if !self.http.is_authenticated() {
             return Err(TuicrError::Forge(format!(
                 "Changing a Gerrit change's work-in-progress state needs credentials. Set \
@@ -745,7 +745,7 @@ impl ForgeBackend for GerritBackend {
                 )),
                 err => map_http_error(err, &web_base(&pr.repository)),
             })?;
-        Ok(())
+        Ok(None)
     }
 
     fn list_pull_request_commits(&self, pr: &PullRequestDetails) -> Result<Vec<PullRequestCommit>> {

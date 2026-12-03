@@ -606,7 +606,7 @@ where
         true
     }
 
-    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<()> {
+    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<Option<String>> {
         let mut args = vec![
             "pr".to_string(),
             "ready".to_string(),
@@ -620,7 +620,7 @@ where
         self.runner
             .run(&args)
             .map_err(|err| map_set_draft_error(err, &pr.repository.host))?;
-        Ok(())
+        Ok(None)
     }
 }
 

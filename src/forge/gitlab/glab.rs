@@ -881,7 +881,7 @@ where
         true
     }
 
-    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<()> {
+    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<Option<String>> {
         let args = vec![
             "mr".to_string(),
             "update".to_string(),
@@ -891,21 +891,24 @@ where
             Self::repo_arg(&pr.repository),
         ];
         let host = &pr.repository.host;
-        self.runner.run(&args).map(|_| ()).map_err(|err| match err {
-            GlabCommandError::Failed { ref stderr, .. }
-                if looks_like_permission_failure(stderr) =>
-            {
-                TuicrError::Forge(
-                    "Cannot change draft state: you lack write access to this merge request."
-                        .to_string(),
-                )
-            }
-            err => {
-                let suggest_subfolder = !host.eq_ignore_ascii_case(DEFAULT_GITLAB_HOST)
-                    && self.install_subfolder(host).is_none();
-                map_glab_error(err, host, suggest_subfolder)
-            }
-        })
+        self.runner
+            .run(&args)
+            .map(|_| None)
+            .map_err(|err| match err {
+                GlabCommandError::Failed { ref stderr, .. }
+                    if looks_like_permission_failure(stderr) =>
+                {
+                    TuicrError::Forge(
+                        "Cannot change draft state: you lack write access to this merge request."
+                            .to_string(),
+                    )
+                }
+                err => {
+                    let suggest_subfolder = !host.eq_ignore_ascii_case(DEFAULT_GITLAB_HOST)
+                        && self.install_subfolder(host).is_none();
+                    map_glab_error(err, host, suggest_subfolder)
+                }
+            })
     }
 }
 

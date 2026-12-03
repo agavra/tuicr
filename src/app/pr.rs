@@ -1735,7 +1735,7 @@ impl App {
                 if pr.key.repository == repository && pr.key.number == pr_number
         );
         match result {
-            Ok(()) => {
+            Ok(new_title) => {
                 if let crate::forge::selector::PullRequestsTab::Loaded { rows, .. } =
                     &mut self.pr_tab
                 {
@@ -1744,6 +1744,9 @@ impl App {
                         .filter(|row| row.repository == repository && row.number == pr_number)
                     {
                         row.is_draft = draft;
+                        if let Some(title) = &new_title {
+                            row.title.clone_from(title);
+                        }
                     }
                 }
                 if !still_open {
@@ -1751,6 +1754,14 @@ impl App {
                 }
                 if let Some(info) = self.pr_info.as_mut() {
                     info.details.is_draft = draft;
+                    if let Some(title) = &new_title {
+                        info.details.title.clone_from(title);
+                    }
+                }
+                if let (DiffSource::PullRequest(pr), Some(title)) =
+                    (&mut self.diff_source, new_title)
+                {
+                    pr.title = title;
                 }
                 self.rebuild_annotations();
                 self.set_message(if draft {

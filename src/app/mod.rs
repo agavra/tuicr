@@ -1104,7 +1104,8 @@ pub enum PrDraftStateEvent {
         pr_number: u64,
         /// Requested state: `true` for draft, `false` for ready.
         draft: bool,
-        result: std::result::Result<(), String>,
+        /// The resulting title when the forge keeps draft state in it (Gitea).
+        result: std::result::Result<Option<String>, String>,
     },
 }
 

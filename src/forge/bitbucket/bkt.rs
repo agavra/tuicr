@@ -612,7 +612,7 @@ where
         true
     }
 
-    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<()> {
+    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<Option<String>> {
         let path = format!(
             "{}/pullrequests/{}",
             Self::repo_path(&pr.repository),
@@ -636,7 +636,7 @@ where
                 "Bitbucket did not change the pull request's draft state.".to_string(),
             ));
         }
-        Ok(())
+        Ok(None)
     }
 }
 

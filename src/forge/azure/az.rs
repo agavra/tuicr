@@ -954,7 +954,7 @@ impl ForgeBackend for AzureDevOpsBackend {
         true
     }
 
-    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<()> {
+    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<Option<String>> {
         let url = format!(
             "{}/pullRequests/{}",
             git_api_base(&pr.repository),
@@ -972,7 +972,7 @@ impl ForgeBackend for AzureDevOpsBackend {
                 "Azure DevOps did not change the pull request's draft state.".to_string(),
             ));
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -2448,7 +2448,10 @@ mod tests {
 
     // ---- set_draft_state ----
 
-    fn set_draft_with(draft: bool, response_is_draft: bool) -> (Result<()>, SharedHttp) {
+    fn set_draft_with(
+        draft: bool,
+        response_is_draft: bool,
+    ) -> (Result<Option<String>>, SharedHttp) {
         let shared = SharedHttp::new(vec![
             json!({ "pullRequestId": 42, "isDraft": response_is_draft }).to_string(),
         ]);

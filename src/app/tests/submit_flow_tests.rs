@@ -2629,7 +2629,7 @@ fn send_draft_state_result(
     repository: ForgeRepository,
     pr_number: u64,
     draft: bool,
-    result: std::result::Result<(), String>,
+    result: std::result::Result<Option<String>, String>,
 ) {
     let (tx, rx) = std::sync::mpsc::channel();
     app.pr_draft_state_rx = Some(rx);
@@ -2733,7 +2733,7 @@ fn should_clear_draft_marks_once_the_forge_marks_the_pr_ready() {
     // given the forge has marked the open PR ready
     let mut app = app_with_draft_pr(true);
     let repository = ForgeRepository::github("github.com", "agavra", "tuicr");
-    send_draft_state_result(&mut app, repository, 125, false, Ok(()));
+    send_draft_state_result(&mut app, repository, 125, false, Ok(None));
     // when the result is applied
     app.poll_pr_draft_state_events();
     // then the info panel and the PR list no longer show it as a draft
@@ -2746,6 +2746,27 @@ fn should_clear_draft_marks_once_the_forge_marks_the_pr_ready() {
         "{}",
         message.content
     );
+}
+
+#[test]
+fn should_show_the_title_the_forge_rewrote_to_change_draft_state() {
+    // given Gitea-style draft state carried in the title
+    let mut app = app_with_draft_pr(false);
+    let repository = ForgeRepository::github("github.com", "agavra", "tuicr");
+    let title = "WIP: Add the thing".to_string();
+    send_draft_state_result(&mut app, repository, 125, true, Ok(Some(title.clone())));
+    // when the result is applied
+    app.poll_pr_draft_state_events();
+    // then the info panel, status bar source and PR list show the new title
+    assert_eq!(app.pr_info.as_ref().unwrap().details.title, title);
+    let DiffSource::PullRequest(pr) = &app.diff_source else {
+        panic!("expected PR mode");
+    };
+    assert_eq!(pr.title, title);
+    let crate::forge::selector::PullRequestsTab::Loaded { rows, .. } = &app.pr_tab else {
+        panic!("expected a loaded PR list");
+    };
+    assert_eq!(rows[0].title, title);
 }
 
 #[test]
