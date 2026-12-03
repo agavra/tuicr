@@ -1,4 +1,4 @@
-"""Fake `gh`: PR open/list, REST (files, commits, compare, contents, reviews), GraphQL.
+"""Fake `gh`: PR open/list/ready, REST (files, commits, compare, contents, reviews), GraphQL.
 
 Fixtures: data/github/. Knobs (env): E2E_VARIANT / E2E_VARIANT_FILE (overlay dir),
 E2E_LIST_ROWS / E2E_LIST_FAIL_ABOVE (PR list size, failing load-more),
@@ -49,6 +49,8 @@ def handle(f: Fake) -> None:
         return pr_view(f)
     if argv[:2] == ["pr", "diff"]:
         f.serve("pr_diff.patch")
+    if argv[:2] == ["pr", "ready"]:  # :ready / :draft (--undo); gh prints its notice on stderr
+        f.out("")
     if argv[:1] != ["api"]:
         f.unexpected("unsupported gh command")
     if "--jq" in argv:  # tuicr's fork-parent probe: `api repos/o/r --jq {parent:...}`

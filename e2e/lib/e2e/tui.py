@@ -702,7 +702,7 @@ class Tui:
 
     def mutations(self, tool: str | None = None, since: int = 0) -> list[Call]:
         """Every call that changes forge state: an `api` call whose method (any spelling) is not GET, a GraphQL
-        `mutation`, or a `pr approve`/`pr review`/`pr comment`/`pr merge` command."""
+        `mutation`, or a `pr approve`/`pr review`/`pr comment`/`pr merge`/`pr ready` command."""
 
         def mutating(c: Call) -> bool:
             a = c["argv"]
@@ -712,7 +712,7 @@ class Tui:
                 return True
             if any(x.startswith("query=") and x[len("query=") :].lstrip().startswith("mutation") for x in a):
                 return True
-            return a[:1] == ["pr"] and a[1:2] in (["approve"], ["review"], ["comment"], ["merge"])
+            return a[:1] == ["pr"] and a[1:2] in (["approve"], ["review"], ["comment"], ["merge"], ["ready"])
 
         return self.forge_calls(mutating, since)
 
