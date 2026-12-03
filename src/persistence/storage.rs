@@ -17,20 +17,20 @@
 //! walking `sessions/`.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(test))]
 use directories::ProjectDirs;
 
 use crate::error::{Result, TuicrError};
-use crate::forge::traits::PrSessionKey;
+use crate::forge::traits::{ForgeRepository, PrSessionKey};
 use crate::hash::Fnv1aHasher;
 use crate::model::ReviewSession;
 use crate::model::review::SessionDiffSource;
@@ -52,6 +52,28 @@ const ACTIVE_SESSIONS_FILENAME: &str = "active_sessions.json";
 const ACTIVE_SESSION_STALE_AFTER: Duration = Duration::from_secs(12 * 60 * 60);
 
 // ---------- Public API ----------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionCleanupEntry {
+    pub slug: String,
+    pub path: PathBuf,
+    pub updated_at: DateTime<Utc>,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RemoveSessionOutcome {
+    Removed(SessionCleanupEntry),
+    NotEmpty,
+    Active,
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PruneCriterion {
+    Empty,
+    UpdatedBefore(DateTime<Utc>),
+}
 
 /// Save a session to disk and update the manifest. The on-disk path is
 /// derived from the session's slug; the slug is computed from the session's
@@ -172,6 +194,23 @@ pub(crate) fn session_marker_slug(session: &ReviewSession) -> Result<String> {
         Some(key) => Ok(Slug::from(key).to_string()),
         None => Ok(slug_for_session(session)?.to_string()),
     }
+}
+
+/// Return the usable slug for a manifest entry. Legacy PR keys omit the
+/// host, so the file's session key supplies the qualifier when needed.
+pub(crate) fn session_slug_from_manifest(slug: String, kind: &ManifestKind, path: &Path) -> String {
+    if !matches!(kind, ManifestKind::Pr { host: None, .. }) {
+        return slug;
+    }
+    load_session(path)
+        .ok()
+        .and_then(|session| session_marker_slug(&session).ok())
+        .filter(|marker| {
+            marker
+                .strip_prefix(&slug)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('@'))
+        })
+        .unwrap_or(slug)
 }
 
 pub(crate) fn delete_session_if_empty(path: &Path) -> Result<bool> {
@@ -386,6 +425,199 @@ fn remove_session_at(path: &Path, reviews_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn remove_review_session_in_dir(
+    path: &Path,
+    reviews_dir: &Path,
+    if_empty: bool,
+) -> Result<RemoveSessionOutcome> {
+    maybe_migrate(reviews_dir)?;
+    with_reviews_dir_lock(reviews_dir, || {
+        if active_session_paths_unlocked(reviews_dir)?.contains(&normalize_active_path(path)) {
+            return Ok(RemoveSessionOutcome::Active);
+        }
+
+        let mut manifest = manifest_for_update(reviews_dir)?;
+        let registered = manifest_entry_for_path(&manifest, reviews_dir, path);
+        if registered.is_none() && !path.exists() {
+            return Ok(RemoveSessionOutcome::NotFound);
+        }
+
+        let (slug, updated_at) = match registered {
+            Some((slug, entry)) => (
+                session_slug_from_manifest(slug, &entry.kind, path),
+                entry.updated_at,
+            ),
+            None => {
+                let session = load_session(path)?;
+                let slug = session_marker_slug(&session).unwrap_or_else(|_| session.id.clone());
+                (slug, session.updated_at)
+            }
+        };
+        let cleanup_entry = SessionCleanupEntry {
+            slug,
+            path: path.to_path_buf(),
+            updated_at,
+            active: false,
+        };
+
+        if if_empty && path.exists() {
+            let session = load_session(path)?;
+            if session.has_comments() || session.has_reviewed_state() {
+                return Ok(RemoveSessionOutcome::NotEmpty);
+            }
+        }
+
+        let manifest_changed = remove_manifest_entries_for_path(&mut manifest, reviews_dir, path);
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(TuicrError::Io(err)),
+        }
+        if manifest_changed {
+            manifest::save_manifest(reviews_dir, &manifest)?;
+        }
+
+        Ok(RemoveSessionOutcome::Removed(cleanup_entry))
+    })
+}
+
+pub(crate) fn prune_review_sessions_in_dir(
+    reviews_dir: &Path,
+    selector: Option<&Path>,
+    criterion: PruneCriterion,
+    dry_run: bool,
+) -> Result<Vec<SessionCleanupEntry>> {
+    let target = selector.map(PruneRepoSelector::resolve).transpose()?;
+    if dry_run {
+        // A legacy directory would be moved aside by a real prune. A preview
+        // leaves it in place and has no current-layout sessions to report.
+        if !reviews_dir.join(SESSIONS_DIRNAME).exists() {
+            return Ok(Vec::new());
+        }
+    } else {
+        maybe_migrate(reviews_dir)?;
+    }
+    with_reviews_dir_lock(reviews_dir, || {
+        let mut manifest = if dry_run {
+            manifest_for_preview(reviews_dir)?
+        } else {
+            manifest_for_update(reviews_dir)?
+        };
+        // Resolve the entire scope before eligibility or activity can hide ambiguity.
+        let scoped_entries = match target.as_ref() {
+            Some(target) => target.scope(reviews_dir, &manifest, selector.unwrap())?,
+            None => manifest.iter().collect(),
+        };
+        let active_paths = active_session_paths_unlocked(reviews_dir)?;
+        // Capture identities before deleting files; canonicalization may change once they are gone.
+        let normalized_paths: HashMap<_, _> = manifest
+            .iter()
+            .map(|(_, entry)| {
+                (
+                    entry.path.clone(),
+                    normalize_active_path(&reviews_dir.join(&entry.path)),
+                )
+            })
+            .collect();
+
+        let mut candidates = Vec::new();
+        for (slug, entry) in scoped_entries {
+            let path = reviews_dir.join(&entry.path);
+            let normalized_path = &normalized_paths[&entry.path];
+            let active = active_paths.contains(normalized_path);
+            if active {
+                continue;
+            }
+
+            let eligible = match criterion {
+                PruneCriterion::Empty if !path.exists() => true,
+                PruneCriterion::Empty => {
+                    let session = load_session(&path)?;
+                    !session.has_comments() && !session.has_reviewed_state()
+                }
+                PruneCriterion::UpdatedBefore(cutoff) => entry.updated_at < cutoff,
+            };
+            if eligible {
+                candidates.push((
+                    SessionCleanupEntry {
+                        slug: session_slug_from_manifest(slug.clone(), &entry.kind, &path),
+                        path,
+                        updated_at: entry.updated_at,
+                        active,
+                    },
+                    normalized_path.clone(),
+                ));
+            }
+        }
+        candidates.sort_by_key(|(entry, _)| Reverse(entry.updated_at));
+
+        if dry_run {
+            return Ok(candidates.into_iter().map(|(entry, _)| entry).collect());
+        }
+
+        let mut removed = Vec::new();
+        let mut removed_paths = HashSet::new();
+        let mut first_error = None;
+        for (candidate, normalized_path) in candidates {
+            match fs::remove_file(&candidate.path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    first_error = Some(TuicrError::Io(err));
+                    break;
+                }
+            }
+            removed_paths.insert(normalized_path);
+            removed.push(candidate);
+        }
+
+        if !removed_paths.is_empty() {
+            manifest.entries.retain(|_, bucket| {
+                bucket.retain(|entry| !removed_paths.contains(&normalized_paths[&entry.path]));
+                !bucket.is_empty()
+            });
+            manifest::save_manifest(reviews_dir, &manifest)?;
+        }
+
+        match first_error {
+            Some(err) => Err(err),
+            None => Ok(removed),
+        }
+    })
+}
+
+fn manifest_entry_for_path(
+    manifest: &manifest::Manifest,
+    reviews_dir: &Path,
+    path: &Path,
+) -> Option<(String, ManifestEntry)> {
+    manifest
+        .iter()
+        .find(|(_, entry)| manifest_entry_matches_path(reviews_dir, entry, path))
+        .map(|(slug, entry)| (slug.clone(), entry.clone()))
+}
+
+fn remove_manifest_entries_for_path(
+    manifest: &mut manifest::Manifest,
+    reviews_dir: &Path,
+    path: &Path,
+) -> bool {
+    let mut removed = false;
+    manifest.entries.retain(|_, bucket| {
+        bucket.retain(|entry| {
+            let keep = !manifest_entry_matches_path(reviews_dir, entry, path);
+            removed |= !keep;
+            keep
+        });
+        !bucket.is_empty()
+    });
+    removed
+}
+
+fn manifest_entry_matches_path(reviews_dir: &Path, entry: &ManifestEntry, path: &Path) -> bool {
+    normalize_active_path(&reviews_dir.join(&entry.path)) == normalize_active_path(path)
+}
+
 pub(crate) fn mark_session_active(session: &ReviewSession, path: &Path) -> Result<()> {
     let reviews_dir = get_reviews_dir()?;
     mark_session_active_in_dir(session, path, &reviews_dir)
@@ -458,11 +690,14 @@ pub(crate) fn clear_active_session_for_pid_in_dir(reviews_dir: &Path) -> Result<
 
 pub(crate) fn active_session_paths_in_dir(reviews_dir: &Path) -> Result<HashSet<PathBuf>> {
     maybe_migrate(reviews_dir)?;
-    let active = load_active_sessions_unlocked(reviews_dir).unwrap_or_default();
-    Ok(active
+    Ok(active_session_paths_unlocked(reviews_dir).unwrap_or_default())
+}
+
+fn active_session_paths_unlocked(reviews_dir: &Path) -> Result<HashSet<PathBuf>> {
+    Ok(load_active_sessions_unlocked(reviews_dir)?
         .sessions
         .into_iter()
-        .filter(|entry| entry.is_fresh())
+        .filter(ActiveSessionEntry::is_fresh)
         .map(|entry| normalize_active_path(&entry.path))
         .collect())
 }
@@ -725,6 +960,15 @@ fn read_manifest(reviews_dir: &Path) -> Result<manifest::Manifest> {
         Err(TuicrError::CorruptedSession(_)) => {
             with_reviews_dir_lock(reviews_dir, || manifest_for_update(reviews_dir))
         }
+        other => other,
+    }
+}
+
+/// Recover the view used for a cleanup preview without rewriting the index.
+fn manifest_for_preview(reviews_dir: &Path) -> Result<manifest::Manifest> {
+    match manifest::load_manifest(reviews_dir) {
+        Ok(_) if index_missing_with_sessions(reviews_dir) => rebuild_manifest(reviews_dir),
+        Err(TuicrError::CorruptedSession(_)) => rebuild_manifest(reviews_dir),
         other => other,
     }
 }
@@ -1012,6 +1256,249 @@ impl RepoSelector {
         };
         target.matches(&RepoCoordinate::from_slug(&slug))
     }
+}
+
+/// Prune resolves repository identities separately from permissive list discovery.
+struct PruneRepoSelector {
+    discovery: RepoSelector,
+    repository: Option<ForgeRepository>,
+    host: Option<String>,
+}
+
+impl PruneRepoSelector {
+    fn resolve(selector: &Path) -> Result<Self> {
+        let value = selector.to_string_lossy();
+        let value = value.trim();
+        let mut discovery = RepoSelector::resolve(selector);
+        let mut repository = None;
+        let mut host = None;
+        let invalid = || TuicrError::InvalidInput(format!("Invalid repository selector '{value}'"));
+        if discovery.canonical_path.is_some() {
+            repository = origin_repository(selector);
+            // Directory-name fallback is useful for list discovery, but cannot
+            // identify which PR repository a physical checkout belongs to.
+            discovery.coordinate = repository.as_ref().map(repository_coordinate);
+        } else if let Some(path) = value.strip_prefix("forge:") {
+            let (authority, rest) = path.split_once('/').ok_or_else(invalid)?;
+            if authority.is_empty() || !rest.contains('/') || discovery.coordinate.is_none() {
+                return Err(invalid());
+            }
+            // Canonical forge paths keep literal namespaces (including Gerrit's a/).
+            host = Some(normalized_host(authority));
+        } else if value.contains("://")
+            || crate::forge::remote_url::parse_scp_like_remote(value).is_some()
+            || value
+                .trim_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .count()
+                > 2
+        {
+            let parsed = resolve_prune_remote(value)?;
+            discovery.coordinate = Some(repository_coordinate(&parsed));
+            repository = Some(parsed);
+        }
+        Ok(Self {
+            discovery,
+            repository,
+            host,
+        })
+    }
+
+    fn scope<'a>(
+        &self,
+        reviews_dir: &Path,
+        manifest: &'a manifest::Manifest,
+        selector: &Path,
+    ) -> Result<Vec<(&'a String, &'a ManifestEntry)>> {
+        let mut identities = Vec::new();
+        let mut entries = Vec::new();
+        let mut checkout_repositories = HashMap::new();
+        for (slug, entry) in manifest.iter() {
+            if !self.discovery.matches(slug, entry) {
+                continue;
+            }
+            let Some(identity) =
+                prune_repository_identity(reviews_dir, slug, entry, &mut checkout_repositories)?
+            else {
+                continue;
+            };
+            let physical_local = self.discovery.canonical_path.is_some()
+                && matches!(entry.kind, ManifestKind::Local);
+            if !physical_local {
+                match &identity {
+                    PruneRepoIdentity::Remote(repo) => {
+                        let matches = if let Some(query) = &self.repository {
+                            query == repo
+                        } else if let Some(host) = &self.host {
+                            host == &repo.host
+                                && self.discovery.coordinate.as_ref()
+                                    == Some(&repository_coordinate(repo))
+                        } else {
+                            self.discovery
+                                .coordinate
+                                .as_ref()
+                                .is_some_and(|query| query.matches(&repository_coordinate(repo)))
+                        };
+                        if !matches {
+                            continue;
+                        }
+                    }
+                    PruneRepoIdentity::Checkout(_) => {
+                        if self.host.is_some() || self.repository.is_some() {
+                            continue;
+                        }
+                    }
+                }
+            }
+            if !identities.contains(&identity) {
+                identities.push(identity);
+            }
+            entries.push((slug, entry));
+        }
+        if identities.len() > 1 {
+            let mut candidates: Vec<_> = identities
+                .iter()
+                .map(|identity| match identity {
+                    PruneRepoIdentity::Remote(repo) => format!(
+                        "{} forge:{}/{}/{}",
+                        forge_code(repo.kind),
+                        repo.host,
+                        repo.owner,
+                        repo.name
+                    ),
+                    PruneRepoIdentity::Checkout(path) => path.display().to_string(),
+                })
+                .collect();
+            candidates.sort();
+            return Err(TuicrError::InvalidInput(format!(
+                "Repository selector '{}' is ambiguous. It matches: {}. Use a more specific selector to disambiguate.",
+                selector.display(),
+                candidates.join(", ")
+            )));
+        }
+        Ok(entries)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum PruneRepoIdentity {
+    Remote(ForgeRepository),
+    Checkout(PathBuf),
+}
+
+fn normalize_repository(mut repository: ForgeRepository) -> ForgeRepository {
+    repository.host = normalized_host(&repository.host);
+    repository
+}
+
+fn repository_coordinate(repository: &ForgeRepository) -> RepoCoordinate {
+    RepoCoordinate {
+        owner: Some(repository.owner.clone()),
+        repo: repository.name.clone(),
+    }
+}
+
+fn resolve_prune_remote(value: &str) -> Result<ForgeRepository> {
+    let invalid = || TuicrError::InvalidInput(format!("Invalid repository selector '{value}'"));
+    let parsed = crate::forge::parse_any_remote_url(value).ok_or_else(invalid)?;
+    // A remote resolver may drop an SSH transport port. An explicit
+    // HTTP service port must survive resolution to the saved identity.
+    let service_address = if value.starts_with("http://") || value.starts_with("https://") {
+        Some(value.to_string())
+    } else if !value.contains("://")
+        && !value.contains('@')
+        && value
+            .split('/')
+            .next()
+            .is_some_and(|authority| crate::forge::remote_url::strip_port(authority) != authority)
+    {
+        Some(format!("https://{value}"))
+    } else {
+        None
+    };
+    if let Some(address) = service_address {
+        let uri = address.parse::<ureq::http::Uri>().map_err(|_| invalid())?;
+        let authority = uri.authority().ok_or_else(invalid)?;
+        if crate::forge::remote_url::strip_port(authority.as_str()) != authority.as_str() {
+            let port = authority.port().ok_or_else(invalid)?;
+            if !parsed.host.ends_with(&format!(":{port}")) {
+                return Err(TuicrError::InvalidInput(format!(
+                    "Repository selector '{value}' loses its service port during resolution. Use a canonical forge: selector."
+                )));
+            }
+        }
+    }
+    Ok(normalize_repository(parsed))
+}
+
+fn origin_repository(path: &Path) -> Option<ForgeRepository> {
+    let (_, url) = crate::forge::remotes(path)
+        .into_iter()
+        .find(|(name, _)| name == "origin")?;
+    resolve_prune_remote(&url).ok()
+}
+
+fn prune_repository_identity(
+    reviews_dir: &Path,
+    slug: &str,
+    entry: &ManifestEntry,
+    checkout_repositories: &mut HashMap<PathBuf, Option<ForgeRepository>>,
+) -> Result<Option<PruneRepoIdentity>> {
+    let repository = match &entry.kind {
+        ManifestKind::Local => {
+            let Some(path) = entry.canonical_repo_path.as_deref() else {
+                return Ok(None);
+            };
+            let repository = checkout_repositories
+                .entry(path.to_path_buf())
+                .or_insert_with(|| origin_repository(path));
+            return Ok(Some(match repository {
+                Some(repo) => PruneRepoIdentity::Remote(repo.clone()),
+                None => PruneRepoIdentity::Checkout(normalize_active_path(path)),
+            }));
+        }
+        ManifestKind::Pr {
+            number,
+            head_sha,
+            host,
+        } => {
+            let Ok(Slug::Pr(slug)) = slug.parse::<Slug>() else {
+                return Ok(None);
+            };
+            if slug.number != *number {
+                return Ok(None);
+            }
+            if let Some(host) = host {
+                ForgeRepository {
+                    kind: slug.forge,
+                    host: normalized_host(host),
+                    owner: slug.owner,
+                    name: slug.repo,
+                }
+            } else {
+                let Some(key) = read_legacy_holder(&reviews_dir.join(&entry.path))?
+                    .and_then(|session| session.pr_session_key)
+                else {
+                    return Ok(None);
+                };
+                if key.repository.kind != slug.forge
+                    || key.repository.owner != slug.owner
+                    || key.repository.name != slug.repo
+                    || key.number != *number
+                    || key.head_sha != *head_sha
+                    || slug
+                        .host
+                        .as_ref()
+                        .is_some_and(|host| host != &normalized_host(&key.repository.host))
+                {
+                    return Ok(None);
+                }
+                normalize_repository(key.repository)
+            }
+        }
+    };
+    Ok(Some(PruneRepoIdentity::Remote(repository)))
 }
 
 /// List every persisted session (local and PR), newest first. Backs
@@ -1399,12 +1886,12 @@ pub(crate) fn legacy_pr_target(key: &PrSessionKey) -> SessionTarget {
 /// the new file is used. Any other I/O error propagates, so a transient
 /// failure cannot fork the session into a second file.
 fn read_legacy_holder(path: &Path) -> Result<Option<ReviewSession>> {
-    let contents = match fs::read_to_string(path) {
+    let contents = match fs::read(path) {
         Ok(contents) => contents,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(TuicrError::Io(e)),
     };
-    Ok(serde_json::from_str::<ReviewSession>(&contents).ok())
+    Ok(serde_json::from_slice::<ReviewSession>(&contents).ok())
 }
 
 fn path_exists(path: &Path) -> Result<bool> {
@@ -1706,6 +2193,32 @@ mod tests {
     }
 
     #[test]
+    fn should_remove_manifest_entry_after_checkout_is_deleted() {
+        let _g = with_test_reviews_dir();
+        let checkout = make_repo_with_origin("https://github.com/agavra/tuicr");
+        let session = make_local_session(
+            checkout.path().to_path_buf(),
+            "abc1234",
+            Some("main"),
+            SessionDiffSource::WorkingTree,
+            None,
+        );
+        let path = save_session(&session).unwrap();
+        drop(checkout);
+
+        let reviews_dir = get_reviews_dir().unwrap();
+        assert_eq!(
+            delete_inactive_session_in_dir(&path, &reviews_dir).unwrap(),
+            DeleteOutcome::Deleted
+        );
+        let manifest = manifest::load_manifest(&reviews_dir).unwrap();
+        assert!(
+            manifest.is_empty(),
+            "deleting a stale worktree session must not leave an orphaned manifest entry"
+        );
+    }
+
+    #[test]
     fn should_report_false_when_deleting_missing_session() {
         let _g = with_test_reviews_dir();
         let reviews_dir = get_reviews_dir().unwrap();
@@ -1870,6 +2383,27 @@ mod tests {
             active.contains(&normalize_path_for_comparison(&open_path)),
             "deleting a different session must keep the currently open session active"
         );
+    }
+
+    #[test]
+    fn should_not_delete_corrupt_session_through_tui_cleanup_path() {
+        let _g = with_test_reviews_dir();
+        let repo = make_repo();
+        let session = make_local_session(
+            repo,
+            "abc1234",
+            Some("main"),
+            SessionDiffSource::WorkingTree,
+            None,
+        );
+        let path = save_session(&session).unwrap();
+        fs::write(&path, "{ invalid json").unwrap();
+
+        let reviews_dir = get_reviews_dir().unwrap();
+        let err = delete_inactive_session_in_dir(&path, &reviews_dir).unwrap_err();
+
+        assert!(matches!(err, TuicrError::CorruptedSession(_)));
+        assert!(path.exists());
     }
 
     #[test]
