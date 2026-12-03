@@ -754,3 +754,26 @@ fn reviewed_banner_keeps_annotations_aligned_with_rendered_rows() {
         Some(AnnotatedLine::HunkHeader { .. })
     ));
 }
+
+#[test]
+fn jump_to_top_stays_in_current_file_in_single_file_view() {
+    let files = vec![
+        file("alpha.rs", vec![hunk(1, 5)]),
+        file("beta.rs", vec![hunk(1, 40)]),
+    ];
+    let mut app = app_with(files);
+    app.toggle_single_file_view();
+    app.jump_to_file(1);
+    app.jump_to_bottom();
+    assert_eq!(app.diff_state.current_file_idx, 1);
+    assert!(app.diff_state.cursor_line > app.calculate_file_scroll_offset(1));
+
+    app.jump_to_top();
+
+    assert_eq!(app.diff_state.current_file_idx, 1);
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.calculate_file_scroll_offset(1)
+    );
+    assert_eq!(app.diff_state.scroll_offset, 0);
+}
