@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::app::{App, DiffSource, InputMode, PullRequestDiffSource};
+use crate::forge::remote_comments::{RemoteCommentSide, RemoteReviewComment, RemoteReviewThread};
 use crate::forge::traits::{
     ForgeRepository, PrSessionKey, PullRequestCheckStatus, PullRequestDetails, PullRequestInfo,
     PullRequestIssueComment, PullRequestReviewStatus,
@@ -9,6 +10,41 @@ use crate::model::{DiffFile, FileStatus, ReviewSession, SessionDiffSource};
 use crate::theme::Theme;
 use crate::vcs::traits::VcsType;
 use crate::vcs::{PrNoopVcs, VcsInfo};
+
+#[test]
+fn should_export_only_active_remote_threads_on_stdout_write_quit() {
+    use crate::handler::{WriteQuitKey, finish_write_quit};
+
+    for (is_resolved, is_outdated) in [(false, false), (true, false), (false, true)] {
+        let mut app = build_pr_app();
+        app.output_to_stdout = true;
+        app.forge_review_threads.push(RemoteReviewThread {
+            id: "thread".into(),
+            path: "src/lib.rs".into(),
+            line: Some(1),
+            side: RemoteCommentSide::Right,
+            is_resolved,
+            is_outdated,
+            comments: vec![RemoteReviewComment {
+                body: "Please reword this".into(),
+                ..Default::default()
+            }],
+        });
+
+        finish_write_quit(&mut app, WriteQuitKey::Command);
+
+        assert!(app.should_quit);
+        if is_resolved || is_outdated {
+            assert_eq!(app.pending_stdout_output, None);
+        } else {
+            assert!(
+                app.pending_stdout_output
+                    .as_deref()
+                    .is_some_and(|output| output.contains("Please reword this"))
+            );
+        }
+    }
+}
 
 fn sample_pr_info() -> PullRequestInfo {
     PullRequestInfo {

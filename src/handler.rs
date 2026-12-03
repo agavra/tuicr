@@ -18,6 +18,7 @@ use crate::input::{
 use crate::model::{ClearScope, LineSide};
 use crate::output::{
     copy_text_to_clipboard_with, export_to_clipboard_with, export_to_file, generate_export_content,
+    has_exportable_comments,
 };
 use crate::text_edit::{
     delete_char_before, delete_word_before, next_char_boundary, prev_char_boundary,
@@ -1009,7 +1010,12 @@ pub(crate) enum WriteQuitKey {
 /// `copy_on_quit`. Returns `KeepMode` when a confirmation prompt was opened
 /// and the caller must stay in the new mode.
 pub(crate) fn finish_write_quit(app: &mut App, key: WriteQuitKey) -> CommandAfterDispatch {
-    if !app.session.has_comments() {
+    let has_comments = if app.output_to_stdout {
+        has_exportable_comments(&app.session, &app.diff_source, &app.forge_review_threads)
+    } else {
+        app.session.has_comments()
+    };
+    if !has_comments {
         app.should_quit = true;
         return CommandAfterDispatch::ExitCommandMode;
     }

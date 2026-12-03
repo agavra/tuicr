@@ -158,6 +158,16 @@ pub struct ExportDiff<'a> {
     pub single_commit: Option<String>,
 }
 
+pub(crate) fn has_exportable_comments(
+    session: &ReviewSession,
+    diff_source: &DiffSource,
+    remote_threads: &[RemoteReviewThread],
+) -> bool {
+    session.has_comments()
+        || (matches!(diff_source, DiffSource::PullRequest(_))
+            && remote_threads.iter().any(RemoteReviewThread::is_active))
+}
+
 /// Generate markdown content from the review session.
 /// Returns the markdown string or an error if there are no comments.
 pub fn generate_export_content(
@@ -169,12 +179,7 @@ pub fn generate_export_content(
     session_slug: Option<&str>,
     diff: &ExportDiff,
 ) -> Result<String> {
-    // In PR mode it's still useful to export PR identity + remote
-    // discussions even if the user has no local drafts. Outside PR mode
-    // we keep the existing behavior of erroring when nothing is to say.
-    let has_remote = matches!(diff_source, DiffSource::PullRequest(_))
-        && !filter_threads(remote_threads, PrCommentsVisibility::Unresolved).is_empty();
-    if !session.has_comments() && !has_remote {
+    if !has_exportable_comments(session, diff_source, remote_threads) {
         return Err(TuicrError::NoComments);
     }
     Ok(generate_markdown(
