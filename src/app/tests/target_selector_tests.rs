@@ -4962,7 +4962,7 @@ fn should_not_quit_on_zz_when_save_fails() {
     std::fs::write(&blocker, "x").unwrap();
     crate::persistence::storage::set_test_reviews_dir(Some(blocker.join("reviews")));
 
-    crate::handler::handle_write_and_quit(&mut app);
+    crate::handler::dispatch_action(&mut app, crate::input::Action::ExportQuit);
     crate::persistence::storage::set_test_reviews_dir(None);
 
     assert!(!app.should_quit);
@@ -4978,7 +4978,7 @@ fn should_quit_on_zz_when_save_succeeds() {
     app.session
         .add_file(PathBuf::from("a.rs"), FileStatus::Modified, 0);
 
-    crate::handler::handle_write_and_quit(&mut app);
+    crate::handler::dispatch_action(&mut app, crate::input::Action::ExportQuit);
 
     assert!(app.should_quit);
 }
