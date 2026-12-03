@@ -72,8 +72,10 @@ const MAGIC_PREFIX: &str = ")]}'";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GerritHttpError {
-    /// 401/403 — authentication or authorization failure.
+    /// 401 — missing or rejected credentials.
     Auth(String),
+    /// 403 — signed in, but not allowed to do this.
+    Forbidden(String),
     /// Any other non-2xx status or transport error.
     Failed { status: Option<u16>, body: String },
 }
@@ -201,8 +203,10 @@ impl GerritHttp for HttpsGerrit {
 
         if (200..300).contains(&status) {
             Ok(text)
-        } else if status == 401 || status == 403 {
+        } else if status == 401 {
             Err(GerritHttpError::Auth(text))
+        } else if status == 403 {
+            Err(GerritHttpError::Forbidden(text))
         } else {
             Err(GerritHttpError::Failed {
                 status: Some(status),
@@ -738,7 +742,7 @@ impl ForgeBackend for GerritBackend {
         self.http
             .request("POST", &self.url(&pr.repository, &path), Some("{}"))
             .map_err(|err| match err {
-                GerritHttpError::Auth(detail) => TuicrError::Forge(format!(
+                GerritHttpError::Forbidden(detail) => TuicrError::Forge(format!(
                     "Cannot change draft state: Gerrit lets only the change owner (or a user \
                      with the Toggle Work In Progress permission) do this.\n{}",
                     trim_detail(&detail)
@@ -1028,6 +1032,15 @@ fn map_http_error(error: GerritHttpError, server: &str) -> TuicrError {
             };
             TuicrError::Forge(format!("{hint}\n{}", trim_detail(&detail)))
         }
+        // Anonymous callers get 403 for some writes, so only blame
+        // permissions when credentials were sent.
+        GerritHttpError::Forbidden(detail) if credentials_from_env().is_none() => {
+            map_http_error(GerritHttpError::Auth(detail), server)
+        }
+        GerritHttpError::Forbidden(detail) => TuicrError::Forge(format!(
+            "Gerrit denied the request (HTTP 403): your account lacks permission for it.\n{}",
+            trim_detail(&detail)
+        )),
         GerritHttpError::Failed { status, body } => {
             let status = status.map(|s| format!(" (HTTP {s})")).unwrap_or_default();
             TuicrError::Forge(format!(
@@ -2621,7 +2634,7 @@ mod tests {
                 Some("me")
             }
             fn request(&self, _: &str, _: &str, _: Option<&str>) -> GerritHttpResult<String> {
-                Err(GerritHttpError::Auth(
+                Err(GerritHttpError::Forbidden(
                     "not permitted: toggle work in progress state".to_string(),
                 ))
             }
@@ -2631,5 +2644,23 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("only the change owner"), "{msg}");
         assert!(msg.contains("not permitted"), "{msg}");
+    }
+
+    #[test]
+    fn should_blame_credentials_not_ownership_when_gerrit_rejects_them() {
+        struct Unauthorized;
+        impl GerritHttp for Unauthorized {
+            fn username(&self) -> Option<&str> {
+                Some("me")
+            }
+            fn request(&self, _: &str, _: &str, _: Option<&str>) -> GerritHttpResult<String> {
+                Err(GerritHttpError::Auth("Unauthorized".to_string()))
+            }
+        }
+        let backend = GerritBackend::with_transport(Some(gerrit_repo()), Box::new(Unauthorized));
+        let err = backend.set_draft_state(&details(), false).unwrap_err();
+        let msg = err.to_string();
+        assert!(!msg.contains("change owner"), "{msg}");
+        assert!(msg.contains("HTTP Credentials"), "{msg}");
     }
 }
