@@ -2,7 +2,8 @@
 
 Fixtures: data/github/. Knobs (env): E2E_VARIANT / E2E_VARIANT_FILE (overlay dir),
 E2E_LIST_ROWS / E2E_LIST_FAIL_ABOVE (PR list size, failing load-more),
-E2E_HEAD_MODE=once|every (PR head moves while the PR opens), E2E_HOLD_DIR (core).
+E2E_HEAD_MODE=once|every (PR head moves while the PR opens), E2E_HOLD_DIR (core),
+E2E_BASE_OID / E2E_HEAD_OID (PR SHAs that a local repo holds), E2E_DIFF_TOO_LARGE=1 (GitHub refuses the PR diff).
 """
 
 from __future__ import annotations
@@ -48,6 +49,8 @@ def handle(f: Fake) -> None:
     if argv[:2] == ["pr", "view"]:
         return pr_view(f)
     if argv[:2] == ["pr", "diff"]:
+        if os.environ.get("E2E_DIFF_TOO_LARGE"):
+            f.fail("HTTP 406: Sorry, the diff exceeded the maximum number of files (300).")
         f.serve("pr_diff.patch")
     if argv[:1] != ["api"]:
         f.unexpected("unsupported gh command")
@@ -111,6 +114,11 @@ def data_calls_so_far(f: Fake) -> int:
 
 def pr_view(f: Fake) -> None:
     mode = os.environ.get("E2E_HEAD_MODE")
+    oids = {
+        k: os.environ[e] for k, e in (("baseRefOid", "E2E_BASE_OID"), ("headRefOid", "E2E_HEAD_OID")) if e in os.environ
+    }
+    if oids:
+        f.out(json.dumps(f.load_json("pr_view.json") | oids) + "\n")
     if not mode:
         f.serve("pr_view.json")
     # once: head A (2222..) until the first data call, then 4444..;

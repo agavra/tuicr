@@ -69,5 +69,8 @@ fetching PR conversation comments, and `show_pr_checks = true` to show CI check 
   this repository; log in with an account or token that can.
 - **`You already have a pending review on this PR`**: GitHub allows one pending review per user.
   Submit or discard the existing one on GitHub, then retry.
+- **`HTTP 406: Sorry, the diff exceeded the maximum number`** or **`exceeds the 3000-file REST API limit`**:
+  GitHub does not send the diff of a PR this large. Run `tuicr pr` in a checkout that holds the PR's base
+  and head commits (for example, after `git fetch origin pull/<N>/head`). tuicr then reads the diff from git.
 - **`the selected commit is not part of this PR`**: the PR was force-pushed since you opened it.
   Reload with `:e` and submit again.
