@@ -211,6 +211,10 @@ pub enum Action {
     SubmitApprove,
     SubmitRequestChanges,
     SubmitDraft,
+    /// Mark the open PR ready for review (`:ready`), after a confirm.
+    MarkPrReady,
+    /// Convert the open PR back to draft (`:draft`), after a confirm.
+    MarkPrDraft,
     CommentsUnresolved,
     CommentsAll,
     CommentsHide,
@@ -486,6 +490,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::SubmitApprove, "submit-approve", Ignore, "Submit an APPROVE review").cmd(&["submit approve"]),
     spec(A::SubmitRequestChanges, "submit-request-changes", Ignore, "Submit a REQUEST_CHANGES review").cmd(&["submit request-changes"]),
     spec(A::SubmitDraft, "submit-draft", Ignore, "Push a pending (draft) review").cmd(&["submit draft"]),
+    spec(A::MarkPrReady, "mark-ready", Ignore, "Mark the pull request ready for review (PR mode)").cmd(&["ready"]),
+    spec(A::MarkPrDraft, "mark-draft", Ignore, "Convert the pull request back to draft (PR mode)").cmd(&["draft"]),
     spec(A::Summary, "summary", Ignore, "List pending comments").cmd(&["summary"]),
     spec(A::ThemePicker, "theme-picker", Ignore, "Pick a theme").cmd(&["theme"]),
     spec(A::CommentsUnresolved, "comments-unresolved", Ignore, "Show unresolved remote comments (PR mode)").cmd(&["comments unresolved"]),
