@@ -431,6 +431,24 @@ impl App {
         })
     }
 
+    fn merge_external_marks<T: Ord + Clone>(
+        current: &mut std::collections::BTreeSet<T>,
+        base: Option<&std::collections::BTreeSet<T>>,
+        latest: &std::collections::BTreeSet<T>,
+    ) -> usize {
+        let empty = std::collections::BTreeSet::new();
+        let base = base.unwrap_or(&empty);
+        let removed = base
+            .difference(latest)
+            .filter(|key| current.remove(*key))
+            .count();
+        let added = latest
+            .difference(base)
+            .filter(|key| current.insert((*key).clone()))
+            .count();
+        removed + added
+    }
+
     pub(in crate::app) fn merge_external_session_changes(
         current: &mut ReviewSession,
         base: &ReviewSession,
@@ -465,21 +483,11 @@ impl App {
             }
 
             if let Some(current_review) = current.files.get_mut(path) {
-                let empty = std::collections::BTreeSet::new();
-                let base_hunks = base
-                    .files
-                    .get(path)
-                    .map_or(&empty, |review| &review.reviewed_hunks);
-                for key in base_hunks.difference(&latest_review.reviewed_hunks) {
-                    if current_review.reviewed_hunks.remove(key) {
-                        changed += 1;
-                    }
-                }
-                for key in latest_review.reviewed_hunks.difference(base_hunks) {
-                    if current_review.reviewed_hunks.insert(key.clone()) {
-                        changed += 1;
-                    }
-                }
+                changed += Self::merge_external_marks(
+                    &mut current_review.reviewed_hunks,
+                    base.files.get(path).map(|review| &review.reviewed_hunks),
+                    &latest_review.reviewed_hunks,
+                );
             }
         }
 
