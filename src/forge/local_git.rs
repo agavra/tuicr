@@ -32,7 +32,7 @@ where
 /// repositories use 64), so only the alphabet and the git minimum are checked.
 /// This keeps a forge-supplied id from being read as an option or a revision
 /// expression such as `HEAD`.
-fn is_hex_object_id(s: &str) -> bool {
+pub(crate) fn is_hex_object_id(s: &str) -> bool {
     (4..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

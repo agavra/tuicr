@@ -124,14 +124,95 @@ pub(crate) fn local_merge_base(repo_root: &Path, base_sha: &str, head_sha: &str)
 
 /// Return `Some(diff)` for `git diff <start>..<end>` when both SHAs exist in
 /// the checkout at `repo_root`; `None` lets callers fall back to the forge.
+///
+/// When the range holds a merge of the base branch into the PR branch, the old
+/// side is `start` plus what that merge brought in, so the diff shows only what
+/// the PR side changed, as the forge does. `base_sha` is the PR's merge base
+/// (or base tip): a merge counts as a base merge only when its second parent
+/// is reachable from it.
 pub(crate) fn local_range_diff(
     repo_root: &Path,
+    base_sha: &str,
     start_sha: &str,
     end_sha: &str,
 ) -> Option<Vec<crate::model::FilePatch>> {
     local_has_commits(repo_root, start_sha, end_sha)?;
+    let diff = match merged_in_old_side(repo_root, base_sha, start_sha, end_sha) {
+        Some(old_tree) => {
+            crate::vcs::git::raw::run_git_diff(repo_root, &[old_tree.as_str(), end_sha])
+        }
+        None => {
+            let range = format!("{start_sha}..{end_sha}");
+            crate::vcs::git::raw::run_git_diff(repo_root, &[range.as_str()])
+        }
+    };
+    diff.ok()
+}
+
+/// The tree of `start` merged with the second parent of the newest merge
+/// commit on the first-parent line of `start..end`, or `None` when there is no
+/// such merge, its second parent is not on the base side (a `git pull` merge of
+/// two PR lines), or git cannot merge (git older than 2.38 has no
+/// `merge-tree --write-tree`). Callers then use the plain range diff.
+///
+/// A conflicted merge still yields a tree (with conflict markers), so the
+/// resolution shows up in the diff, like `git show --remerge-diff`.
+/// shortcut: only the newest merge's second parent is folded in, and octopus
+/// merges use their second parent only, so an earlier merge of another base
+/// side still shows; fold in every merge if that matters.
+fn merged_in_old_side(
+    repo_root: &Path,
+    base_sha: &str,
+    start_sha: &str,
+    end_sha: &str,
+) -> Option<String> {
     let range = format!("{start_sha}..{end_sha}");
-    crate::vcs::git::raw::run_git_diff(repo_root, &[range.as_str()]).ok()
+    let merge = local_git::run_git_probe(
+        repo_root,
+        [
+            "rev-list",
+            "--first-parent",
+            "--merges",
+            "--max-count=1",
+            range.as_str(),
+        ],
+    )
+    .ok()?;
+    let merge = merge.trim();
+    if merge.is_empty() {
+        return None;
+    }
+    let second_parent = format!("{merge}^2");
+    // Exit 1 (not an ancestor) is an error here, which is the "no" answer.
+    local_git::run_git_probe(
+        repo_root,
+        [
+            "merge-base",
+            "--is-ancestor",
+            second_parent.as_str(),
+            base_sha,
+        ],
+    )
+    .ok()?;
+    let merged = local_git::run_git_probe(
+        repo_root,
+        [
+            "merge-tree",
+            "--write-tree",
+            "--no-messages",
+            start_sha,
+            second_parent.as_str(),
+        ],
+    );
+    // Exit 1 is a conflicted merge; its output still starts with the tree id.
+    // `--no-messages` keeps stderr empty, so the combined output is stdout.
+    let output = match merged {
+        Ok(out) => out,
+        Err(err) if err.status == Some(1) => err.stderr,
+        Err(_) => return None,
+    };
+    let tree = output.lines().next()?;
+    local_git::is_hex_object_id(tree).then(|| tree.to_string())
 }
 
 /// Return `Some(diff)` for `git diff <base>...<head>`, the PR diff a forge
@@ -421,13 +502,109 @@ mod tests {
         git(&["commit", "-qam", "two"]);
         let second = git(&["rev-parse", "HEAD"]);
 
-        let patches = local_range_diff(dir.path(), &first, &second).expect("both shas exist");
+        let patches =
+            local_range_diff(dir.path(), &first, &first, &second).expect("both shas exist");
         assert_eq!(patches.len(), 1);
         let missing = "0".repeat(40);
-        assert!(local_range_diff(dir.path(), &first, &missing).is_none());
+        assert!(local_range_diff(dir.path(), &first, &first, &missing).is_none());
         // An empty endpoint would make `git diff` default it to HEAD and succeed.
-        assert!(local_range_diff(dir.path(), "", &second).is_none());
-        assert!(local_range_diff(dir.path(), &first, "").is_none());
+        assert!(local_range_diff(dir.path(), &first, "", &second).is_none());
+        assert!(local_range_diff(dir.path(), &first, &first, "").is_none());
+    }
+
+    #[test]
+    fn local_range_diff_leaves_out_what_a_base_merge_brought_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let write = |name: &str, body: &str| std::fs::write(dir.path().join(name), body).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        write("a.txt", "a\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        git(&["checkout", "-qb", "feature"]);
+        write("feature.txt", "one\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "feature 1"]);
+        let feature_1 = git(&["rev-parse", "HEAD"]);
+        write("feature.txt", "two\n");
+        git(&["commit", "-qam", "feature 2"]);
+        let feature_2 = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "main"]);
+        write("main.txt", "main\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "main moves on"]);
+        let main_tip = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "feature"]);
+        git(&["merge", "-q", "--no-edit", "main"]);
+        let merge = git(&["rev-parse", "HEAD"]);
+
+        let paths = |start: &str, end: &str| -> Vec<String> {
+            let patches = local_range_diff(dir.path(), &main_tip, start, end).expect("shas exist");
+            patches
+                .iter()
+                .map(|p| p.display_path().unwrap().display().to_string())
+                .collect()
+        };
+        // Last PR commit plus the merge: only the commit's own file.
+        assert_eq!(paths(&feature_1, &merge), ["feature.txt"]);
+        // The merge alone changed nothing on the PR side.
+        assert!(paths(&feature_2, &merge).is_empty());
+        // Without a merge in the range the plain range diff is unchanged.
+        assert_eq!(paths(&feature_1, &feature_2), ["feature.txt"]);
+    }
+
+    #[test]
+    fn local_range_diff_keeps_both_lines_of_a_pull_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let write = |name: &str, body: &str| std::fs::write(dir.path().join(name), body).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        write("a.txt", "a\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        // Two lines of PR work that a `git pull` on the PR branch merged.
+        git(&["checkout", "-qb", "remote-work"]);
+        write("remote.txt", "remote\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "remote work"]);
+        git(&["checkout", "-qb", "feature", &base]);
+        write("local.txt", "local\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "local work"]);
+        git(&["merge", "-q", "--no-edit", "remote-work"]);
+        let merge = git(&["rev-parse", "HEAD"]);
+
+        let patches = local_range_diff(dir.path(), &base, &base, &merge).expect("shas exist");
+        let mut paths: Vec<_> = patches
+            .iter()
+            .map(|p| p.display_path().unwrap().display().to_string())
+            .collect();
+        paths.sort();
+        // The merged-in line is PR work, not the base branch: keep it.
+        assert_eq!(paths, ["local.txt", "remote.txt"]);
     }
 
     #[test]
