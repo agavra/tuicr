@@ -421,7 +421,20 @@ fn parse_diff(
             }
         };
 
-        let content_hash = DiffFile::compute_content_hash(&hunks);
+        let path_bytes = |path: &Option<PathBuf>| {
+            path.as_ref()
+                .map(|path| path.to_string_lossy().into_owned().into_bytes())
+                .unwrap_or_default()
+        };
+        let content_hash = DiffFile::compute_identity_hash(
+            &hunks,
+            &[
+                delta.old_file().id().as_bytes(),
+                delta.new_file().id().as_bytes(),
+                &path_bytes(&old_path),
+                &path_bytes(&new_path),
+            ],
+        );
         files.push(DiffFile {
             old_path,
             new_path,
@@ -1372,6 +1385,38 @@ mod tests {
                 "{label}: strict subset should only include keep.txt"
             );
             assert_has_hunks(&files, "keep.txt", &format!("{label} subset"));
+        }
+    }
+
+    /// Binary diffs have no hunks, so the content hash must come from what
+    /// the change is: two commits changing the same binary file differently
+    /// must not share a hash, or a review mark on one covers the other.
+    #[test]
+    fn should_tell_apart_two_changes_to_the_same_binary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        git_init_commit(dir.path(), &[("img.bin", b"\0one")]);
+        let mut ids = Vec::new();
+        for content in [b"\0two", b"\0six"] {
+            fs::write(dir.path().join("img.bin"), content).unwrap();
+            run_git(dir.path(), &["commit", "-qam", "change"]);
+            ids.push(run_git_rev_parse(dir.path()));
+        }
+        for (label, backend) in mixed_backends(dir.path(), auto_mode()) {
+            let hashes: Vec<_> = ids
+                .iter()
+                .map(|id| {
+                    let range = ResolvedRevisionRange::from_owned_commit_ids(
+                        vec![id.clone()],
+                        crate::vcs::RevisionDiffTarget::CommitList,
+                    );
+                    let files = backend
+                        .get_commit_range_diff(&range, &SyntaxHighlighter::default())
+                        .unwrap_or_else(|e| panic!("{label}: diff failed: {e}"));
+                    assert!(files[0].is_binary, "{label}: img.bin should be binary");
+                    files[0].content_hash
+                })
+                .collect();
+            assert_ne!(hashes[0], hashes[1], "{label}: binary changes share a hash");
         }
     }
 
