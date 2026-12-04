@@ -483,11 +483,18 @@ impl App {
             }
 
             if let Some(current_review) = current.files.get_mut(path) {
+                let base_review = base.files.get(path);
                 changed += Self::merge_external_marks(
                     &mut current_review.reviewed_hunks,
-                    base.files.get(path).map(|review| &review.reviewed_hunks),
+                    base_review.map(|review| &review.reviewed_hunks),
                     &latest_review.reviewed_hunks,
                 );
+                changed += Self::merge_external_marks(
+                    &mut current_review.reviewed_diffs,
+                    base_review.map(|review| &review.reviewed_diffs),
+                    &latest_review.reviewed_diffs,
+                );
+                current_review.derive_reviewed_from_diffs();
             }
         }
 
@@ -936,7 +943,8 @@ impl App {
         (
             path,
             FileReview {
-                reviewed: unchanged_file && previous_review.reviewed,
+                reviewed: previous_review.is_diff_reviewed(file.content_hash),
+                reviewed_diffs: previous_review.reviewed_diffs.clone(),
                 reviewed_hunks,
                 file_comments,
                 line_comments,
