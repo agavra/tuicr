@@ -994,7 +994,7 @@ where
         // a round trip. The forge stays the source of truth — it just produces
         // the same bytes for the same two commits.
         if let Some(root) = self.local_checkout.as_deref()
-            && let Some(diff) = local_range_diff(root, start_sha, end_sha)
+            && let Some(diff) = local_range_diff(root, &pr.base_sha, start_sha, end_sha)
         {
             return Ok(diff);
         }
@@ -1007,7 +1007,7 @@ where
             .as_deref()
             .ok_or_else(missing_checkout)?;
         fetch_pull_head(root, pr);
-        local_range_diff(root, start_sha, end_sha).ok_or_else(|| {
+        local_range_diff(root, &pr.base_sha, start_sha, end_sha).ok_or_else(|| {
             TuicrError::Forge(format!(
                 "Commits {start_sha}..{end_sha} are not in the local clone, even after fetching \
                  refs/pull/{}/head. Fetch them and retry.",
