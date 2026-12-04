@@ -31,24 +31,24 @@ impl App {
             return;
         }
         let reviewed_paths: Vec<_> = self
-            .session
-            .files
+            .diff_files
             .iter()
-            .filter(|(_, review)| review.reviewed)
-            .map(|(path, _)| path.clone())
+            .filter(|file| self.session.is_diff_reviewed(file))
+            .map(|file| {
+                let path = file.display_path().clone();
+                let old_path = file
+                    .old_path
+                    .clone()
+                    .filter(|old_path| file.status == FileStatus::Renamed && *old_path != path);
+                (path, old_path)
+            })
             .collect();
         if reviewed_paths.is_empty() {
             self.set_warning("No reviewed files to stage");
             return;
         }
         let mut staged = 0;
-        for path in &reviewed_paths {
-            let old_path = self
-                .diff_files
-                .iter()
-                .find(|file| file.display_path() == path && file.status == FileStatus::Renamed)
-                .and_then(|file| file.old_path.clone())
-                .filter(|old_path| old_path != path);
+        for (path, old_path) in &reviewed_paths {
             for stage_path in std::iter::once(path).chain(old_path.as_ref()) {
                 if let Err(e) = self.vcs.stage_file(stage_path) {
                     self.set_error(format!("Failed to stage {}: {e}", stage_path.display()));
@@ -499,7 +499,7 @@ impl App {
         {
             return entry.collapsed;
         }
-        self.session.is_file_reviewed(path)
+        self.session.is_diff_reviewed(file)
             || (self.collapse_generated && self.generated_files.contains(path))
     }
 
@@ -700,10 +700,7 @@ impl App {
         // the count.
         self.diff_files
             .iter()
-            .filter(|file| {
-                self.file_matches_patterns(file)
-                    && self.session.is_file_reviewed(file.display_path())
-            })
+            .filter(|file| self.file_matches_patterns(file) && self.session.is_diff_reviewed(file))
             .count()
     }
 

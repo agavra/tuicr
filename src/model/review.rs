@@ -452,6 +452,11 @@ impl ReviewSession {
         self.files.get(path).map(|r| r.reviewed).unwrap_or(false)
     }
 
+    /// Whether `file`, the diff on screen, is marked reviewed.
+    pub fn is_diff_reviewed(&self, file: &DiffFile) -> bool {
+        self.is_file_reviewed(file.display_path())
+    }
+
     pub fn is_hunk_reviewed(&self, path: &PathBuf, key: &str) -> bool {
         self.files
             .get(path)
