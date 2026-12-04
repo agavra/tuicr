@@ -458,9 +458,10 @@ When a pull request opens with a narrowed range, the message appears once the se
 loaded. When the PR's diff base or its known commit list changes, a reload resets the selection to
 all commits.
 
-Reviewed marks belong to the whole review, not to the selected commits: pressing `r` on a file
-while narrowed to one commit marks the entire cumulative file, and the mark stays when you
-widen or change the selection.
+A reviewed mark belongs to the diff it was made on: pressing `r` on a file while narrowed to one
+commit marks that commit's change to the file only. Another selection showing a different diff of
+the file shows it unreviewed, and the mark comes back when a selection shows the same diff again.
+Only a mark made on the whole review's diff counts toward `tuicr review list`'s `reviewed_count`.
 
 | Key | Action |
 |-----|--------|
