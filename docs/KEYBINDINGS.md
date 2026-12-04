@@ -461,7 +461,9 @@ all commits.
 A reviewed mark belongs to the diff it was made on: pressing `r` on a file while narrowed to one
 commit marks that commit's change to the file only. Another selection showing a different diff of
 the file shows it unreviewed, and the mark comes back when a selection shows the same diff again.
-Only a mark made on the whole review's diff counts toward `tuicr review list`'s `reviewed_count`.
+A file reviewed in every commit that changes it is reviewed for the whole review too, and
+unreviewing it in one of those commits unreviews it for the whole review. Only the whole review's
+mark counts toward `tuicr review list`'s `reviewed_count`.
 
 | Key | Action |
 |-----|--------|

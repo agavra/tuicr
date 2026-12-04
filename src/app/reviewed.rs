@@ -344,6 +344,39 @@ impl App {
         self.ensure_cursor_visible();
     }
 
+    /// Reviewing a file in every commit that changes it reviews it in total,
+    /// which is what `tuicr review list` and the exit summary count; taking the
+    /// mark off one of those commits takes it off the total.
+    fn sync_whole_review_mark(&mut self, path: &PathBuf, reviewed: bool) {
+        if !Self::is_strict_commit_selection(self.commit_selection_range, self.review_commits.len())
+        {
+            return;
+        }
+        if reviewed {
+            self.load_single_commit_diffs();
+        }
+        let last = self.review_commits.len() - 1;
+        let commit_hashes = self.commit_diff_hashes(path, 0, last);
+        let Some(review) = self.session.get_file_mut(path) else {
+            return;
+        };
+        let Some(whole) = review.content_hash else {
+            return;
+        };
+        if !reviewed {
+            review.reviewed_diffs.remove(&whole);
+            review.reviewed = false;
+        } else if commit_hashes.is_some_and(|hashes| {
+            !hashes.is_empty()
+                && hashes
+                    .iter()
+                    .all(|hash| review.reviewed_diffs.contains(hash))
+        }) {
+            review.reviewed_diffs.insert(whole);
+            review.reviewed = true;
+        }
+    }
+
     pub fn toggle_reviewed_for_file_idx(&mut self, file_idx: usize, adjust_cursor: bool) {
         let Some((path, content_hash)) = self
             .diff_files
@@ -358,8 +391,9 @@ impl App {
         // so a `Space` override from before must not keep it open or shut.
         self.collapse_override.remove(&path);
         if let Some(review) = self.session.get_file_mut(&path) {
-            review.toggle_diff_reviewed(content_hash);
+            let reviewed = review.toggle_diff_reviewed(content_hash);
             self.dirty = true;
+            self.sync_whole_review_mark(&path, reviewed);
 
             // Update current_file_idx before rebuilding annotations:
             // single-file view filters annotations against it.
