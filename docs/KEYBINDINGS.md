@@ -462,8 +462,9 @@ A reviewed mark belongs to the diff it was made on: pressing `r` on a file while
 commit marks that commit's change to the file only. Another selection showing a different diff of
 the file shows it unreviewed, and the mark comes back when a selection shows the same diff again.
 A file reviewed in every commit that changes it is reviewed for the whole review too, and
-unreviewing it in one of those commits unreviews it for the whole review. Only the whole review's
-mark counts toward `tuicr review list`'s `reviewed_count`.
+unreviewing it in one of those commits unreviews it for the whole review. With several commits
+selected, a file reviewed in some of them but not all shows `◩` in the file tree and its header.
+Only the whole review's mark counts toward `tuicr review list`'s `reviewed_count`.
 
 | Key | Action |
 |-----|--------|

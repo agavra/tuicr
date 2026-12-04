@@ -37,8 +37,13 @@ pub(super) const REVIEWED_BANNER_TEXT: &str = "  Marked reviewed -- r to re-open
 /// single width computation (`row_height`).
 pub(super) fn file_header_prefix_text(app: &App, file_idx: usize, file: &DiffFile) -> String {
     let path = file.display_path();
-    let is_reviewed = app.session.is_diff_reviewed(file);
-    let review_mark = if is_reviewed { "✓ " } else { "" };
+    let review_mark = if app.session.is_diff_reviewed(file) {
+        "✓ "
+    } else if app.is_diff_partly_reviewed(file) {
+        "◩ "
+    } else {
+        ""
+    };
     // Shown whether or not the body is collapsed: once a generated file is
     // expanded the label is the only thing left saying why it was hidden.
     let generated_mark = if app.is_generated_file(path) {

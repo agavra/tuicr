@@ -482,6 +482,30 @@ impl App {
         })
     }
 
+    /// Some of the selected commits that change `file` have their own diff of
+    /// it marked, but the diff shown is not reviewed: the reviewer has seen
+    /// part of it.
+    pub fn is_diff_partly_reviewed(&self, file: &DiffFile) -> bool {
+        let Some((start, end)) = self.commit_selection_range else {
+            return false;
+        };
+        if start == end || self.session.is_diff_reviewed(file) {
+            return false;
+        }
+        let path = file.display_path();
+        let Some(review) = self.session.files.get(path) else {
+            return false;
+        };
+        (start..=end)
+            .filter_map(|row| self.commit_diff_cache.get(&(row, row)))
+            .filter_map(|files| {
+                files
+                    .iter()
+                    .find(|commit_file| commit_file.display_path() == path)
+            })
+            .any(|commit_file| review.reviewed_diffs.contains(&commit_file.content_hash))
+    }
+
     pub fn is_hunk_reviewed(&self, file_idx: usize, hunk_idx: usize) -> bool {
         // Skip key computation (which hashes every hunk in the file) when this
         // file has no reviewed hunks — the common case for users not using `R`.

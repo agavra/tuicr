@@ -1446,3 +1446,43 @@ fn should_unreview_a_file_in_total_when_one_of_its_commits_is_unreviewed() {
             .is_diff_reviewed(&app.diff_files[loaded_file_idx(&app, &path)])
     );
 }
+
+#[test]
+fn should_show_a_file_partly_reviewed_when_some_selected_commits_review_it() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    mark_on_commit(&mut app, 2, &path);
+
+    show_every_commit(&mut app);
+
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(app.is_diff_partly_reviewed(file));
+    assert!(!app.session.is_diff_reviewed(file));
+}
+
+#[test]
+fn should_not_show_a_file_partly_reviewed_outside_the_commits_that_review_it() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    mark_on_commit(&mut app, 2, &path);
+    let c_and_b = DiffFile {
+        content_hash: 50,
+        ..commit_only_file(&path, vec![one_line_hunk()])
+    };
+    app.commit_diff_cache.insert((0, 1), vec![c_and_b]);
+
+    app.commit_selection_range = Some((0, 1));
+    app.reload_inline_selection().unwrap();
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(
+        !app.is_diff_partly_reviewed(file),
+        "a and its mark are not selected"
+    );
+
+    mark_on_commit(&mut app, 1, &path);
+    mark_on_commit(&mut app, 0, &path);
+    show_every_commit(&mut app);
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(
+        !app.is_diff_partly_reviewed(file),
+        "a file reviewed in total is not partly reviewed"
+    );
+}

@@ -1225,6 +1225,20 @@ impl App {
         }
     }
 
+    /// Partial marks need every commit's own diff. Until some commit holds a
+    /// mark of its own there is nothing to show, so skip the requests.
+    pub(in crate::app) fn load_single_commit_diffs_for_partial_marks(&mut self) {
+        let has_commit_marks = self.session.files.values().any(|review| {
+            review
+                .reviewed_diffs
+                .iter()
+                .any(|hash| Some(*hash) != review.content_hash)
+        });
+        if has_commit_marks {
+            self.load_single_commit_diffs();
+        }
+    }
+
     /// Hash of each of rows `start..=end`'s own diff of `path`, skipping the
     /// commits that leave it alone. `None` while a commit's diff is unloaded.
     pub(in crate::app) fn commit_diff_hashes(
@@ -1321,6 +1335,7 @@ impl App {
         self.file_list_state = FileListState::default();
         self.expanded_top.clear();
         self.expanded_bottom.clear();
+        self.load_single_commit_diffs_for_partial_marks();
         self.insert_commit_message_if_single();
         self.sort_files_by_directory(true);
         self.expand_all_dirs();
