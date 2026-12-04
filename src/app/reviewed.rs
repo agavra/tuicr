@@ -351,10 +351,10 @@ impl App {
     }
 
     fn toggle_file_mark(&mut self, file_idx: usize, adjust_cursor: bool) {
-        let Some(path) = self
+        let Some((path, content_hash)) = self
             .diff_files
             .get(file_idx)
-            .map(|file| file.display_path().clone())
+            .map(|file| (file.display_path().clone(), file.content_hash))
         else {
             return;
         };
@@ -364,8 +364,7 @@ impl App {
         // so a `Space` override from before must not keep it open or shut.
         self.collapse_override.remove(&path);
         if let Some(review) = self.session.get_file_mut(&path) {
-            review.reviewed = !review.reviewed;
-            let reviewed = review.reviewed;
+            let reviewed = review.toggle_diff_reviewed(content_hash);
             self.dirty = true;
 
             // Update current_file_idx before rebuilding annotations:
