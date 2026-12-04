@@ -1096,6 +1096,9 @@ fn should_scope_a_mark_made_while_narrowed_to_the_narrowed_diff() {
     let mut subset = commit_only_file(&path, vec![one_line_hunk()]);
     subset.content_hash = 99;
     app.commit_diff_cache.insert((0, 0), vec![subset]);
+    let mut c1_diff = commit_only_file(&path, vec![one_line_hunk()]);
+    c1_diff.content_hash = 98;
+    app.commit_diff_cache.insert((1, 1), vec![c1_diff]);
     app.commit_selection_range = Some((0, 0));
     app.reload_inline_selection().unwrap();
 
@@ -1352,4 +1355,94 @@ fn should_not_carry_a_mark_made_on_one_commit_to_another_commits_diff() {
         "b's diff of my_file was never reviewed"
     );
     assert_eq!(app.reviewed_count(), 0);
+}
+
+/// a -> b -> c. `file` maps each commit row (newest first: c, b, a) to the
+/// hash of its diff of my_file.txt, `None` when the commit leaves it alone.
+fn three_commit_app_with_file_diffs(file: [Option<u64>; 3]) -> (App, PathBuf) {
+    let mut app = build_app(vec![
+        normal_commit("c"),
+        normal_commit("b"),
+        normal_commit("a"),
+    ]);
+    app.review_commits = app.commit_list.clone();
+    app.diff_source = DiffSource::CommitRange(vec!["a".into(), "b".into(), "c".into()]);
+    let path = PathBuf::from("my_file.txt");
+    let with_hash = |path: &Path, hash| DiffFile {
+        content_hash: hash,
+        ..commit_only_file(path, vec![one_line_hunk()])
+    };
+    let full = with_hash(&path, 1);
+    app.session.add_diff_file(&full);
+    app.range_diff_files = Some(vec![full]);
+    for (row, hash) in file.into_iter().enumerate() {
+        let files = match hash {
+            Some(hash) => vec![with_hash(&path, hash)],
+            None => vec![with_hash(Path::new("other.txt"), 99)],
+        };
+        app.commit_diff_cache.insert((row, row), files);
+    }
+    (app, path)
+}
+
+fn mark_on_commit(app: &mut App, row: usize, path: &Path) {
+    app.commit_selection_range = Some((row, row));
+    app.reload_inline_selection().unwrap();
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(app, path), true);
+}
+
+fn show_every_commit(app: &mut App) {
+    app.commit_selection_range = Some((0, app.review_commits.len() - 1));
+    app.reload_inline_selection().unwrap();
+}
+
+#[test]
+fn should_review_a_file_in_total_once_each_of_its_commits_is_reviewed() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+
+    for row in [2, 1, 0] {
+        mark_on_commit(&mut app, row, &path);
+    }
+
+    assert!(
+        app.session.is_file_reviewed(&path),
+        "review list and the exit summary must count the file reviewed"
+    );
+    show_every_commit(&mut app);
+    assert!(
+        app.session
+            .is_diff_reviewed(&app.diff_files[loaded_file_idx(&app, &path)])
+    );
+    assert_eq!(app.reviewed_count(), 1);
+}
+
+#[test]
+fn should_review_a_file_in_total_from_only_the_commits_that_touch_it() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), None, Some(10)]);
+
+    mark_on_commit(&mut app, 2, &path);
+    assert!(
+        !app.session.is_file_reviewed(&path),
+        "c's change is still unreviewed"
+    );
+    mark_on_commit(&mut app, 0, &path);
+
+    assert!(app.session.is_file_reviewed(&path));
+}
+
+#[test]
+fn should_unreview_a_file_in_total_when_one_of_its_commits_is_unreviewed() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    for row in [2, 1, 0] {
+        mark_on_commit(&mut app, row, &path);
+    }
+
+    mark_on_commit(&mut app, 1, &path);
+
+    assert!(!app.session.is_file_reviewed(&path));
+    show_every_commit(&mut app);
+    assert!(
+        !app.session
+            .is_diff_reviewed(&app.diff_files[loaded_file_idx(&app, &path)])
+    );
 }
