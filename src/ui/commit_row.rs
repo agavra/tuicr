@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use crate::app::{STAGED_SELECTION_ID, UNSTAGED_SELECTION_ID};
+use crate::app::{CommitReviewMark, STAGED_SELECTION_ID, UNSTAGED_SELECTION_ID};
 use crate::theme::Theme;
 use crate::ui::styles;
 use crate::ui::text_utils::{prefix_within_width, truncate_or_pad, truncate_str};
@@ -22,6 +22,7 @@ pub const SELECTED_BOX_GLYPH: &str = "\u{25a3}"; // ▣
 pub const UNSELECTED_BOX_GLYPH: &str = "\u{25a2}"; // ▢
 pub const REVIEWED_GLYPH: &str = "\u{2713}"; // ✓
 pub const REVIEWED_LABEL: &str = "✓ ";
+pub const PARTLY_REVIEWED_LABEL: &str = "◩ ";
 
 // Baseline column widths preserve the compact layout. Narrow rows shrink both
 // columns proportionally; wider rows give one third of their surplus to the
@@ -39,7 +40,7 @@ pub struct CommitRowSpec<'a> {
     pub available_width: u16,
     pub is_cursor: bool,
     pub is_selected: bool,
-    pub is_reviewed: bool,
+    pub review_mark: CommitReviewMark,
     /// A "Staged changes" or "Unstaged changes" row whose side is empty. Git
     /// lists both rows anyway, so an empty one is dimmed and hinted.
     pub is_empty: bool,
@@ -89,18 +90,18 @@ pub fn render_commit_row<'a>(spec: &CommitRowSpec<'a>) -> Line<'a> {
             styles::pending_style(theme)
         },
     ));
-    spans.push(Span::styled(
-        if spec.is_reviewed {
-            REVIEWED_LABEL.to_string()
-        } else {
-            " ".repeat(REVIEWED_LABEL.chars().count())
-        },
-        if spec.is_reviewed {
-            styles::reviewed_style(theme)
-        } else {
-            row_text_style
-        },
-    ));
+    spans.push(match spec.review_mark {
+        CommitReviewMark::Reviewed => {
+            Span::styled(REVIEWED_LABEL.to_string(), styles::reviewed_style(theme))
+        }
+        CommitReviewMark::PartlyReviewed => Span::styled(
+            PARTLY_REVIEWED_LABEL.to_string(),
+            styles::partly_reviewed_style(theme),
+        ),
+        CommitReviewMark::Unreviewed => {
+            Span::styled(" ".repeat(REVIEWED_LABEL.chars().count()), row_text_style)
+        }
+    });
 
     if spec.commit.id == STAGED_SELECTION_ID || spec.commit.id == UNSTAGED_SELECTION_ID {
         let tag = if spec.commit.id == STAGED_SELECTION_ID {
@@ -272,7 +273,7 @@ mod tests {
                 available_width: 107,
                 is_cursor: false,
                 is_selected: false,
-                is_reviewed: false,
+                review_mark: CommitReviewMark::Unreviewed,
                 is_empty: false,
                 theme: &theme,
             }));
@@ -293,7 +294,7 @@ mod tests {
             available_width: 107,
             is_cursor: true,
             is_selected: false,
-            is_reviewed: false,
+            review_mark: CommitReviewMark::Unreviewed,
             is_empty: false,
             theme: &theme,
         });
@@ -313,7 +314,7 @@ mod tests {
             available_width: 107,
             is_cursor: false,
             is_selected: true,
-            is_reviewed: false,
+            review_mark: CommitReviewMark::Unreviewed,
             is_empty: false,
             theme: &theme,
         });
@@ -334,7 +335,7 @@ mod tests {
             available_width: 107,
             is_cursor: false,
             is_selected: false,
-            is_reviewed: false,
+            review_mark: CommitReviewMark::Unreviewed,
             is_empty: false,
             theme: &theme,
         });
@@ -355,13 +356,44 @@ mod tests {
             available_width: 107,
             is_cursor: false,
             is_selected: false,
-            is_reviewed: true,
+            review_mark: CommitReviewMark::Reviewed,
             is_empty: false,
             theme: &theme,
         });
         // then
         let text = line_text(&line);
         assert!(text.contains(REVIEWED_LABEL), "got: {text:?}");
+    }
+
+    #[test]
+    fn should_render_partly_reviewed_marker_when_some_of_the_commit_is_reviewed() {
+        let theme = Theme::dark();
+        let c = commit("abc1234", "Add feature", None);
+        let line = render_commit_row(&CommitRowSpec {
+            commit: &c,
+            available_width: 107,
+            is_cursor: false,
+            is_selected: false,
+            review_mark: CommitReviewMark::PartlyReviewed,
+            is_empty: false,
+            theme: &theme,
+        });
+        let text = line_text(&line);
+        assert!(text.contains(PARTLY_REVIEWED_LABEL), "got: {text:?}");
+        assert_eq!(
+            text.width(),
+            line_text(&render_commit_row(&CommitRowSpec {
+                commit: &c,
+                available_width: 107,
+                is_cursor: false,
+                is_selected: false,
+                review_mark: CommitReviewMark::Unreviewed,
+                is_empty: false,
+                theme: &theme,
+            }))
+            .width(),
+            "the marker must not shift the columns"
+        );
     }
 
     #[test]
@@ -375,7 +407,7 @@ mod tests {
             available_width: 107,
             is_cursor: false,
             is_selected: false,
-            is_reviewed: false,
+            review_mark: CommitReviewMark::Unreviewed,
             is_empty: false,
             theme: &theme,
         });
@@ -397,7 +429,7 @@ mod tests {
             available_width: 107,
             is_cursor: false,
             is_selected: false,
-            is_reviewed: false,
+            review_mark: CommitReviewMark::Unreviewed,
             is_empty: false,
             theme: &theme,
         });
@@ -425,7 +457,7 @@ mod tests {
                         available_width: width,
                         is_cursor: false,
                         is_selected: false,
-                        is_reviewed: false,
+                        review_mark: CommitReviewMark::Unreviewed,
                         is_empty: false,
                         theme: &theme,
                     }))
@@ -454,7 +486,7 @@ mod tests {
             available_width: 107,
             is_cursor: true,
             is_selected: true,
-            is_reviewed: true,
+            review_mark: CommitReviewMark::Reviewed,
             is_empty: false,
             theme: &theme,
         }));
@@ -494,7 +526,7 @@ mod tests {
             available_width: 160,
             is_cursor: false,
             is_selected: false,
-            is_reviewed: false,
+            review_mark: CommitReviewMark::Unreviewed,
             is_empty: false,
             theme: &theme,
         }));
@@ -503,7 +535,7 @@ mod tests {
             available_width: 160,
             is_cursor: false,
             is_selected: false,
-            is_reviewed: false,
+            review_mark: CommitReviewMark::Unreviewed,
             is_empty: false,
             theme: &theme,
         }));
@@ -527,7 +559,7 @@ mod tests {
             available_width: 120,
             is_cursor: false,
             is_selected: false,
-            is_reviewed: false,
+            review_mark: CommitReviewMark::Unreviewed,
             is_empty: false,
             theme: &theme,
         }));
@@ -536,7 +568,7 @@ mod tests {
             available_width: 120,
             is_cursor: false,
             is_selected: false,
-            is_reviewed: false,
+            review_mark: CommitReviewMark::Unreviewed,
             is_empty: false,
             theme: &theme,
         }));
@@ -558,7 +590,7 @@ mod tests {
             available_width: 8,
             is_cursor: false,
             is_selected: false,
-            is_reviewed: false,
+            review_mark: CommitReviewMark::Unreviewed,
             is_empty: false,
             theme: &theme,
         });
@@ -581,7 +613,7 @@ mod tests {
                 available_width: 20,
                 is_cursor: false,
                 is_selected: false,
-                is_reviewed: false,
+                review_mark: CommitReviewMark::Unreviewed,
                 is_empty: false,
                 theme: &theme,
             }));
@@ -590,7 +622,7 @@ mod tests {
                 available_width: 160,
                 is_cursor: false,
                 is_selected: false,
-                is_reviewed: false,
+                review_mark: CommitReviewMark::Unreviewed,
                 is_empty: false,
                 theme: &theme,
             }));

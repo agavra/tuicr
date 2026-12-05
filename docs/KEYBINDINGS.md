@@ -458,9 +458,15 @@ When a pull request opens with a narrowed range, the message appears once the se
 loaded. When the PR's diff base or its known commit list changes, a reload resets the selection to
 all commits.
 
-Reviewed marks belong to the whole review, not to the selected commits: pressing `r` on a file
-while narrowed to one commit marks the entire cumulative file, and the mark stays when you
-widen or change the selection.
+A reviewed mark belongs to the diff it was made on: pressing `r` on a file while narrowed to one
+commit marks that commit's change to the file only. Another selection showing a different diff of
+the file shows it unreviewed, and the mark comes back when a selection shows the same diff again.
+A file reviewed in every commit that changes it is reviewed for the whole review too, and
+unreviewing it in one of those commits unreviews it for the whole review. With several commits
+selected, a file reviewed in some of them but not all shows `◩` in the file tree and its header.
+In the commit list, a commit shows `✓` once its own changes to every file and its message are
+reviewed (what its single-commit view counts), and `◩` when only some are.
+Only the whole review's mark counts toward `tuicr review list`'s `reviewed_count`.
 
 | Key | Action |
 |-----|--------|

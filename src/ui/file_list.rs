@@ -15,6 +15,7 @@ const EXPANDED_GLYPH: &str = "\u{25bc}"; // ▼
 const COLLAPSED_GLYPH: &str = "\u{25b6}"; // ▶
 const REVIEWED_BOX: &str = "\u{25a3}"; // ▣
 const UNREVIEWED_BOX: &str = "\u{25a2}"; // ▢
+const PARTLY_REVIEWED_BOX: &str = "\u{25e9}"; // ◩
 
 pub(super) fn render_file_list(
     frame: &mut Frame,
@@ -126,16 +127,15 @@ pub(super) fn file_tree_lines(app: &App, visible_items: &[FileTreeItem]) -> Vec<
                 FileTreeItem::File { file_idx, depth } => {
                     let file = &app.diff_files[*file_idx];
                     let path = file.display_path();
-                    let is_reviewed = app.session.is_file_reviewed(path);
-                    let checkbox = if is_reviewed {
-                        REVIEWED_BOX
+                    let (checkbox, checkbox_style) = if app.session.is_diff_reviewed(file) {
+                        (REVIEWED_BOX, styles::reviewed_style(&app.theme))
+                    } else if app.is_diff_partly_reviewed(file) {
+                        (
+                            PARTLY_REVIEWED_BOX,
+                            styles::partly_reviewed_style(&app.theme),
+                        )
                     } else {
-                        UNREVIEWED_BOX
-                    };
-                    let checkbox_style = if is_reviewed {
-                        styles::reviewed_style(&app.theme)
-                    } else {
-                        styles::pending_style(&app.theme)
+                        (UNREVIEWED_BOX, styles::pending_style(&app.theme))
                     };
                     if file.is_commit_message {
                         Line::from(vec![

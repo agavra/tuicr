@@ -109,6 +109,10 @@ pub fn reviewed_style(theme: &Theme) -> Style {
     Style::default().fg(theme.reviewed)
 }
 
+pub fn partly_reviewed_style(theme: &Theme) -> Style {
+    Style::default().fg(theme.file_modified)
+}
+
 pub fn pending_style(theme: &Theme) -> Style {
     Style::default().fg(theme.pending)
 }

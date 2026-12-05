@@ -608,6 +608,7 @@ impl App {
         {
             self.reload_inline_selection()?;
         } else {
+            self.load_single_commit_diffs_for_partial_marks();
             self.insert_commit_message_if_single();
             self.sort_files_by_directory(true);
             self.expand_all_dirs();
