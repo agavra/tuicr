@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# Covers #912: a reviewed mark made on the whole range must survive narrowing to one commit and widening again.
-# Baseline re-registered the file with the subset's content hash, which invalidated the mark (Files x/N fell back to 0).
+# Replaces #912's narrow-and-widen scenario: a reviewed mark belongs to the diff it was made on.
+# A mark made on the whole range must not show on one commit's different diff of the file, and must
+# still be there after widening back. Baseline kept the whole-range mark on the narrowed diff.
 from e2e import Scenario, repos, scenario
 
 
@@ -22,8 +23,8 @@ def main(s: Scenario) -> None:
     tui.cursor_on("three").keys("{").settle()
     tui.keys("r").wait_for("Files · 1/2")
     tui.keys(")").wait_for(r"Commit Message \(").settle()
-    # c2 alone: its commit message, a.txt and b.txt; the mark is lost after narrowing otherwise
-    tui.expect("Files · 1/3").expect(r"▣ M a\.txt")
+    # c2 alone: its commit message, a.txt and b.txt; c2's diff of a.txt was never reviewed
+    tui.expect("Files · 0/3").reject(r"▣ M a\.txt")
     tui.keys(")").wait_gone(r"Commit Message \(").settle()
-    tui.expect("Files · 1/2")  # reviewed mark lost after widening back otherwise
+    tui.expect("Files · 1/2")  # the whole-range mark is lost after widening back otherwise
     tui.quit()
