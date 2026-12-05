@@ -1486,3 +1486,40 @@ fn should_not_show_a_file_partly_reviewed_outside_the_commits_that_review_it() {
         "a file reviewed in total is not partly reviewed"
     );
 }
+
+/// A commit row reads its marks the way its single-commit view counts them:
+/// every file it changes, and its message.
+#[test]
+fn should_mark_a_commit_row_reviewed_once_its_files_and_message_are() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+
+    mark_on_commit(&mut app, 2, &path);
+    assert_eq!(app.commit_review_mark(2), CommitReviewMark::PartlyReviewed);
+
+    let message_idx = app
+        .diff_files
+        .iter()
+        .position(|file| file.is_commit_message)
+        .expect("a single commit shows its message");
+    app.toggle_reviewed_for_file_idx(message_idx, true);
+
+    assert_eq!(app.commit_review_mark(2), CommitReviewMark::Reviewed);
+    assert_eq!(app.commit_review_mark(1), CommitReviewMark::Unreviewed);
+}
+
+#[test]
+fn should_mark_a_commit_row_partly_reviewed_from_its_message_alone() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    app.commit_selection_range = Some((1, 1));
+    app.reload_inline_selection().unwrap();
+    let message_idx = app
+        .diff_files
+        .iter()
+        .position(|file| file.is_commit_message)
+        .unwrap();
+
+    app.toggle_reviewed_for_file_idx(message_idx, true);
+
+    assert_eq!(app.commit_review_mark(1), CommitReviewMark::PartlyReviewed);
+    assert!(!app.session.is_file_reviewed(&path));
+}

@@ -981,6 +981,37 @@ impl App {
         }
     }
 
+    /// Marks on commit row `index`, counted the way its single-commit view
+    /// counts them: its own diff of every file it changes, and its message.
+    /// A row whose diff is not loaded yet reads as unreviewed.
+    pub fn commit_review_mark(&self, index: usize) -> CommitReviewMark {
+        if self.is_commit_reviewed_by_viewer(index) {
+            return CommitReviewMark::Reviewed;
+        }
+        let (Some(commit), Some(files)) = (
+            self.review_commits.get(index),
+            self.commit_diff_cache.get(&(index, index)),
+        ) else {
+            return CommitReviewMark::Unreviewed;
+        };
+        if Self::is_special_commit(commit) {
+            return CommitReviewMark::Unreviewed;
+        }
+        let message_reviewed = self
+            .session
+            .is_file_reviewed(&DiffFile::commit_message_path(&commit.short_id));
+        let reviewed = files
+            .iter()
+            .filter(|file| self.session.is_diff_reviewed(file))
+            .count()
+            + usize::from(message_reviewed);
+        match reviewed {
+            0 => CommitReviewMark::Unreviewed,
+            reviewed if reviewed == files.len() + 1 => CommitReviewMark::Reviewed,
+            _ => CommitReviewMark::PartlyReviewed,
+        }
+    }
+
     /// Check if a PR commit is covered by the viewer's latest submitted review.
     pub fn is_commit_reviewed_by_viewer(&self, index: usize) -> bool {
         matches!(&self.diff_source, DiffSource::PullRequest(_))
@@ -1225,14 +1256,18 @@ impl App {
         }
     }
 
-    /// Partial marks need every commit's own diff. Until some commit holds a
-    /// mark of its own there is nothing to show, so skip the requests.
+    /// Partial marks and commit rows need every commit's own diff. Until some
+    /// commit holds a mark of its own (a file diff or its message) there is
+    /// nothing to show, so skip the requests.
     pub(in crate::app) fn load_single_commit_diffs_for_partial_marks(&mut self) {
         let has_commit_marks = self.session.files.values().any(|review| {
             review
                 .reviewed_diffs
                 .iter()
                 .any(|hash| Some(*hash) != review.content_hash)
+        }) || self.review_commits.iter().any(|commit| {
+            self.session
+                .is_file_reviewed(&DiffFile::commit_message_path(&commit.short_id))
         });
         if has_commit_marks {
             self.load_single_commit_diffs();

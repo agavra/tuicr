@@ -464,6 +464,8 @@ the file shows it unreviewed, and the mark comes back when a selection shows the
 A file reviewed in every commit that changes it is reviewed for the whole review too, and
 unreviewing it in one of those commits unreviews it for the whole review. With several commits
 selected, a file reviewed in some of them but not all shows `◩` in the file tree and its header.
+In the commit list, a commit shows `✓` once its own changes to every file and its message are
+reviewed (what its single-commit view counts), and `◩` when only some are.
 Only the whole review's mark counts toward `tuicr review list`'s `reviewed_count`.
 
 | Key | Action |
