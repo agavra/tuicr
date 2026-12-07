@@ -20,7 +20,8 @@ use crate::output::{
     has_exportable_comments,
 };
 use crate::text_edit::{
-    delete_char_before, delete_word_before, next_char_boundary, prev_char_boundary,
+    delete_char_before, delete_word_after, delete_word_before, next_char_boundary,
+    prev_char_boundary,
 };
 
 /// Columns scrolled per horizontal mouse wheel tick. Matches the default
@@ -955,6 +956,17 @@ fn comment_line_end(buffer: &str, cursor: usize) -> usize {
     }
 }
 
+/// Where `Ctrl-k` stops deleting: the end of the line, or past the newline
+/// when the cursor is already at the end of a line, so lines join as in readline.
+fn comment_kill_end(buffer: &str, cursor: usize) -> usize {
+    let end = comment_line_end(buffer, cursor);
+    if end == cursor && end < buffer.len() {
+        end + 1
+    } else {
+        end
+    }
+}
+
 fn comment_word_left(buffer: &str, cursor: usize) -> usize {
     let cursor = cursor.min(buffer.len());
     if cursor == 0 {
@@ -1581,7 +1593,10 @@ pub fn handle_comment_action(app: &mut App, action: Action) {
         Action::InsertChar(_)
             | Action::Paste(_)
             | Action::DeleteChar
+            | Action::DeleteCharForward
             | Action::DeleteWord
+            | Action::DeleteWordForward
+            | Action::KillToLineEnd
             | Action::ClearLine
             | Action::TextCursorLeft
             | Action::TextCursorRight
@@ -1639,6 +1654,19 @@ pub fn handle_comment_action(app: &mut App, action: Action) {
         }
         Action::DeleteWord => {
             app.comment_cursor = delete_word_before(&mut app.comment_buffer, app.comment_cursor);
+        }
+        Action::DeleteCharForward => {
+            let end = next_char_boundary(&app.comment_buffer, app.comment_cursor);
+            app.comment_buffer
+                .replace_range(app.comment_cursor..end, "");
+        }
+        Action::DeleteWordForward => {
+            delete_word_after(&mut app.comment_buffer, app.comment_cursor);
+        }
+        Action::KillToLineEnd => {
+            let end = comment_kill_end(&app.comment_buffer, app.comment_cursor);
+            app.comment_buffer
+                .replace_range(app.comment_cursor..end, "");
         }
         Action::ClearLine => {
             app.comment_buffer.clear();

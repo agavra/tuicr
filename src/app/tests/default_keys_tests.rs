@@ -20,7 +20,7 @@
 use std::path::Path;
 
 use crossterm::event::KeyCode::{
-    BackTab, Backspace, Down, End, Enter, Esc, Home, Left, PageDown, PageUp, Right, Tab, Up,
+    BackTab, Backspace, Delete, Down, End, Enter, Esc, Home, Left, PageDown, PageUp, Right, Tab, Up,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
@@ -77,7 +77,8 @@ fn every_modifier(code: KeyCode) -> [KeyEvent; 5] {
 /// printable ASCII, Ctrl and Alt with each letter, and the named keys under each modifier.
 fn every_key() -> Vec<KeyEvent> {
     let named = [
-        Enter, Esc, Tab, BackTab, Backspace, Up, Down, Left, Right, Home, End, PageUp, PageDown,
+        Enter, Esc, Tab, BackTab, Backspace, Delete, Up, Down, Left, Right, Home, End, PageUp,
+        PageDown,
     ];
     let mut keys: Vec<KeyEvent> = (' '..='~').map(ch).collect();
     keys.extend(('a'..='z').flat_map(|c| [ctrl(c), alt(c)]));
@@ -508,16 +509,16 @@ fn comment_box() -> Vec<Row> {
         bind([code(Esc)], A::ExitMode),
         bind([code(Enter), with(CTRL, Enter), ctrl('s')], A::SubmitInput),
         bind(
-            [with(SHIFT, Enter), with(ALT, Enter), ctrl('j'), ctrl('k')],
+            [with(SHIFT, Enter), with(ALT, Enter), ctrl('j')],
             A::InsertChar('\n'),
         ),
         bind(every_modifier(Tab), A::CycleCommentType),
         bind([ch('\t')], A::CycleCommentType),
         bind(every_modifier(BackTab), A::CycleCommentTypeReverse),
-        bind([code(Up)], A::TextCursorUp),
-        bind([code(Down)], A::TextCursorDown),
-        bind([code(Left)], A::TextCursorLeft),
-        bind([code(Right)], A::TextCursorRight),
+        bind([code(Up), ctrl('p')], A::TextCursorUp),
+        bind([code(Down), ctrl('n')], A::TextCursorDown),
+        bind([code(Left), ctrl('b')], A::TextCursorLeft),
+        bind([code(Right), ctrl('f')], A::TextCursorRight),
         bind(
             [with(ALT, Left), with(CTRL, Left), alt('b')],
             A::TextCursorWordLeft,
@@ -530,11 +531,14 @@ fn comment_box() -> Vec<Row> {
         bind(every_modifier(Home), A::TextCursorLineStart),
         bind([ctrl('e'), with(SUPER, Right)], A::TextCursorLineEnd),
         bind(every_modifier(End), A::TextCursorLineEnd),
-        bind([code(Backspace)], A::DeleteChar),
+        bind([code(Backspace), ctrl('h')], A::DeleteChar),
+        bind([code(Delete), ctrl('d')], A::DeleteCharForward),
         bind(
             [ctrl('w'), with(ALT, Backspace), with(SUPER, Backspace)],
             A::DeleteWord,
         ),
+        bind([alt('d')], A::DeleteWordForward),
+        bind([ctrl('k')], A::KillToLineEnd),
         bind([ctrl('u')], A::ClearLine),
     ]
 }
