@@ -6,6 +6,7 @@
 //! char-col), both UTF-8 aware.
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use edtui::actions::{DeleteChar, Execute};
 use edtui::{EditorEventHandler, EditorMode, EditorState, Index2, Lines};
 
 /// Key codes edtui can convert; anything else makes it panic.
@@ -128,9 +129,8 @@ impl CommentVimEditor {
                 }
             }
         }
-        let new_text = format!("{}{}", &text[..start], &text[cursor..]);
-        self.state.lines = Lines::from(new_text.as_str());
-        self.state.cursor = byte_to_index2(&new_text, start);
+        // Delete the whole range as one undoable edit.
+        DeleteChar(text[start..cursor].chars().count()).execute(&mut self.state);
     }
 
     /// Feed a bracketed-paste payload, returning the synced `(text, byte_cursor)`.
@@ -240,6 +240,23 @@ mod tests {
         let ctrl_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
         assert_eq!(editor.feed_key(ctrl_w), ("hello ".to_string(), 6));
         assert_eq!(editor.label(), "INSERT");
+    }
+
+    #[test]
+    fn one_undo_restores_the_ctrl_w_deletion() {
+        let ctrl_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
+        for (original, cursor, expected) in [
+            ("keepme éclair", "keepme éclair".len(), ("keepme ", 7)),
+            ("first\nsecond", "first\n".len(), ("firstsecond", 5)),
+        ] {
+            let mut editor = CommentVimEditor::from_buffer(original, cursor);
+            assert_eq!(
+                editor.feed_key(ctrl_w),
+                (expected.0.to_string(), expected.1)
+            );
+            editor.feed_key(special(KeyCode::Esc));
+            assert_eq!(editor.feed_key(key('u')).0, original);
+        }
     }
 
     #[test]
