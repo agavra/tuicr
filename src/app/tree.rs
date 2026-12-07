@@ -228,6 +228,45 @@ impl App {
         self.ensure_valid_tree_selection();
     }
 
+    /// Collapsed folders that a PR reload should leave collapsed: those whose
+    /// part of the whole-PR diff is the same in `new_files`. Call it before
+    /// the reload replaces `diff_files`.
+    pub(in crate::app) fn unchanged_collapsed_dirs(&self, new_files: &[DiffFile]) -> Vec<String> {
+        use std::path::Path;
+
+        // A narrowed commit selection shows only part of the PR.
+        let old_files = self.range_diff_files.as_ref().unwrap_or(&self.diff_files);
+        let subtree = |files: &[DiffFile], dir: &str| {
+            files
+                .iter()
+                .filter(|f| !f.is_commit_message && f.display_path().starts_with(dir))
+                .map(|f| {
+                    let state = (f.old_path.clone(), f.status, f.content_hash);
+                    (f.display_path().clone(), state)
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let collapsed: HashSet<String> = self
+            .diff_files
+            .iter()
+            .flat_map(|f| f.display_path().ancestors().skip(1))
+            .filter(|dir| *dir != Path::new(""))
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .filter(|dir| !self.expanded_dirs.contains(dir))
+            .collect();
+        collapsed
+            .into_iter()
+            .filter(|dir| subtree(old_files, dir) == subtree(new_files, dir))
+            .collect()
+    }
+
+    pub(in crate::app) fn collapse_dirs(&mut self, dirs: &[String]) {
+        for dir in dirs {
+            self.expanded_dirs.remove(dir);
+        }
+        self.ensure_valid_tree_selection();
+    }
+
     pub fn collapse_all_dirs(&mut self) {
         self.expanded_dirs.clear();
         self.ensure_valid_tree_selection();
