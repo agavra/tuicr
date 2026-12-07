@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -68,7 +68,7 @@ def grep(pattern: str, text: str) -> bool:
 
 
 @contextlib.contextmanager
-def because(message: str) -> Iterator[None]:
+def because(message: str) -> Generator[None]:
     """Run a wait/check; if it fails, report `message` (the scenario's own words) with the same evidence. A missing pane
     keeps its own error: it is never reworded into a product failure."""
     try:
@@ -600,7 +600,7 @@ def scenario(fn: Callable[[Scenario], None]) -> None:
         if rc == 0 and s.deaths:  # a TUI that died unobserved: its crash must not read as a pass
             sys.stderr.write(
                 "e2e: a TUI exited without a wait_exit accepting its status:\n"
-                f"  at {_rel(str(s.script))}:{fn.__code__.co_firstlineno}: "  # ty: ignore[unresolved-attribute]
+                f"  at {_rel(str(s.script))}:{fn.__code__.co_firstlineno}: "  # ty: ignore[missing-attribute]
                 f"{getattr(fn, '__name__', fn)}()\n" + "\n".join(s.deaths) + "\n"
             )
             rc = 1
@@ -614,7 +614,7 @@ def scenario(fn: Callable[[Scenario], None]) -> None:
         if rc == 0 and bad:
             sys.stderr.write(
                 "e2e: fake forge saw an unexpected call:\n"
-                f"  at {_rel(str(s.script))}:{fn.__code__.co_firstlineno}: "  # ty: ignore[unresolved-attribute]
+                f"  at {_rel(str(s.script))}:{fn.__code__.co_firstlineno}: "  # ty: ignore[missing-attribute]
                 f"{getattr(fn, '__name__', fn)}() finished with it unreported\n" + "\n".join(bad) + "\n"
             )
             rc = 1

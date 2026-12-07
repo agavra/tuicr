@@ -1,6 +1,6 @@
 # e2e coverage
 
-Workflow areas (`e2e/scenarios/<area>/<behaviour>.py`; each file's header comment says what it checks and the PR/issue it covers). The scenarios themselves are not listed here: run `uv run --python 3.12 e2e/run.py --list` for the current set. `e2e/run.py` fails if a scenario directory has no row below.
+Workflow areas (`e2e/scenarios/<area>/<behaviour>.py`; each file's header comment says what it checks and the PR/issue it covers). The scenarios themselves are not listed here: run `uv run --python 3.14 e2e/run.py --list` for the current set. `e2e/run.py` fails if a scenario directory has no row below.
 
 | Area | Workflow |
 |---|---|

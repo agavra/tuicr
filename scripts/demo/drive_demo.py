@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TextIO
 
 try:
-    import pexpect  # ty: ignore[unresolved-import] - only needed to record the demo, not installed in CI
+    import pexpect  # ty: ignore[import-not-found] - only needed to record the demo, not installed in CI
 except ImportError as exc:  # pragma: no cover - exercised by shell checks
     raise SystemExit("error: missing Python module 'pexpect'. Install it with: python3 -m pip install pexpect") from exc
 
@@ -97,7 +97,7 @@ def drain_output(child: pexpect.spawn) -> None:
     try:
         while True:
             child.read_nonblocking(size=16384, timeout=0)
-    except (pexpect.TIMEOUT, pexpect.EOF):
+    except pexpect.TIMEOUT, pexpect.EOF:
         pass
 
 
@@ -193,7 +193,7 @@ def read_pasteboard() -> str:
             text=True,
             capture_output=True,
         )
-    except (FileNotFoundError, subprocess.CalledProcessError):
+    except FileNotFoundError, subprocess.CalledProcessError:
         return ""
     return result.stdout
 
@@ -212,7 +212,7 @@ def copy_to_pasteboard(content: str) -> bool:
             input=content,
             capture_output=True,
         )
-    except (FileNotFoundError, subprocess.CalledProcessError):
+    except FileNotFoundError, subprocess.CalledProcessError:
         return False
     return True
 
