@@ -434,19 +434,18 @@ impl App {
             .copied()
     }
 
-    /// The first unreviewed hunk drawn after `(file_idx, hunk_idx)`.
+    /// The first unreviewed hunk on screen after `(file_idx, hunk_idx)`.
+    ///
+    /// Walks `diff_files` rather than `line_annotations`: single-file view
+    /// only annotates the current file, so the next file's hunks are not there.
     fn next_unreviewed_hunk(&self, file_idx: usize, hunk_idx: usize) -> Option<(usize, usize)> {
-        self.line_annotations.iter().find_map(|line| match line {
-            AnnotatedLine::HunkHeader {
-                file_idx: next_file,
-                hunk_idx: next_hunk,
-            } if (*next_file, *next_hunk) > (file_idx, hunk_idx)
-                && !self.is_hunk_reviewed(*next_file, *next_hunk) =>
-            {
-                Some((*next_file, *next_hunk))
-            }
-            _ => None,
-        })
+        self.filtered_file_indices()
+            .into_iter()
+            .filter(|&idx| idx >= file_idx && !self.should_collapse_file(idx))
+            .flat_map(|idx| (0..self.diff_files[idx].hunks.len()).map(move |hunk| (idx, hunk)))
+            .find(|&(idx, hunk)| {
+                (idx, hunk) > (file_idx, hunk_idx) && !self.is_hunk_reviewed(idx, hunk)
+            })
     }
 
     fn hunk_at_cursor(&self) -> Option<(usize, usize)> {
@@ -695,7 +694,12 @@ impl App {
         } else {
             (file_idx, hunk_idx)
         };
+        let switched_file = file_idx != self.diff_state.current_file_idx;
         self.diff_state.current_file_idx = file_idx;
+        if switched_file && self.is_single_file_view {
+            // Single-file view only annotates the current file.
+            self.rebuild_annotations();
+        }
         if let Some(tree_idx) = self.file_idx_to_tree_idx(file_idx) {
             self.file_list_state.select(tree_idx);
         }

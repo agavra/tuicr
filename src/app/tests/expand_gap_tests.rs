@@ -2240,3 +2240,70 @@ fn should_stay_on_hunk_after_marking_reviewed_by_default() {
         app.hunk_header_line(0, 0).unwrap()
     );
 }
+
+#[test]
+fn should_stay_on_last_hunk_at_end_of_review() {
+    let mut app = advance_app(&["a.rs", "b.rs"], 1);
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
+    app.toggle_hunk_reviewed();
+    app.diff_state.cursor_line = app.hunk_header_line(1, 0).expect("missing hunk header");
+
+    app.toggle_hunk_reviewed();
+
+    assert_eq!(app.diff_state.current_file_idx, 1);
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.hunk_header_line(1, 0).unwrap()
+    );
+}
+
+fn single_file_advance_app(paths: &[&str], hunks_per_file: usize) -> App {
+    let mut app = advance_app(paths, hunks_per_file);
+    app.is_single_file_view = true;
+    app.jump_to_file(0);
+    app
+}
+
+#[test]
+fn should_advance_into_next_file_after_last_hunk_reviewed_in_single_file_view() {
+    let mut app = single_file_advance_app(&["a.rs", "b.rs"], 2);
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
+    app.toggle_hunk_reviewed();
+    app.diff_state.cursor_line = app.hunk_header_line(0, 1).expect("missing hunk header");
+
+    app.toggle_hunk_reviewed();
+
+    assert_eq!(app.diff_state.current_file_idx, 1);
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.hunk_header_line(1, 0)
+            .expect("next file's hunks are not drawn")
+    );
+}
+
+#[test]
+fn should_advance_to_next_file_after_marking_reviewed_in_single_file_view() {
+    let mut app = single_file_advance_app(&["a.rs", "b.rs"], 1);
+
+    app.toggle_reviewed();
+
+    assert_eq!(app.diff_state.current_file_idx, 1);
+    assert!(app.hunk_header_line(1, 0).is_some());
+    assert!(app.hunk_header_line(0, 0).is_none());
+}
+
+#[test]
+fn should_stay_on_last_hunk_at_end_of_review_in_single_file_view() {
+    let mut app = single_file_advance_app(&["a.rs", "b.rs"], 1);
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
+    app.toggle_hunk_reviewed();
+    app.diff_state.cursor_line = app.hunk_header_line(1, 0).expect("missing hunk header");
+
+    app.toggle_hunk_reviewed();
+
+    assert_eq!(app.diff_state.current_file_idx, 1);
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.hunk_header_line(1, 0).unwrap()
+    );
+}
