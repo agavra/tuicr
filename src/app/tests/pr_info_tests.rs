@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::app::{App, DiffSource, InputMode, PullRequestDiffSource};
+use crate::forge::remote_comments::{RemoteCommentSide, RemoteReviewComment, RemoteReviewThread};
 use crate::forge::traits::{
     ForgeRepository, PrSessionKey, PullRequestCheckStatus, PullRequestDetails, PullRequestInfo,
     PullRequestIssueComment, PullRequestReviewStatus,
@@ -9,6 +10,41 @@ use crate::model::{DiffFile, FileStatus, ReviewSession, SessionDiffSource};
 use crate::theme::Theme;
 use crate::vcs::traits::VcsType;
 use crate::vcs::{PrNoopVcs, VcsInfo};
+
+#[test]
+fn should_export_only_active_remote_threads_on_stdout_write_quit() {
+    use crate::handler::{WriteQuitKey, finish_write_quit};
+
+    for (is_resolved, is_outdated) in [(false, false), (true, false), (false, true)] {
+        let mut app = build_pr_app();
+        app.output_to_stdout = true;
+        app.forge_review_threads.push(RemoteReviewThread {
+            id: "thread".into(),
+            path: "src/lib.rs".into(),
+            line: Some(1),
+            side: RemoteCommentSide::Right,
+            is_resolved,
+            is_outdated,
+            comments: vec![RemoteReviewComment {
+                body: "Please reword this".into(),
+                ..Default::default()
+            }],
+        });
+
+        finish_write_quit(&mut app, WriteQuitKey::Command);
+
+        assert!(app.should_quit);
+        if is_resolved || is_outdated {
+            assert_eq!(app.pending_stdout_output, None);
+        } else {
+            assert!(
+                app.pending_stdout_output
+                    .as_deref()
+                    .is_some_and(|output| output.contains("Please reword this"))
+            );
+        }
+    }
+}
 
 fn sample_pr_info() -> PullRequestInfo {
     PullRequestInfo {
@@ -120,10 +156,25 @@ fn should_not_add_pr_info_to_file_tree() {
             .iter()
             .any(|line| matches!(line, crate::app::AnnotatedLine::PrInfoLine { .. }))
     );
-    assert!(app.build_visible_items().iter().all(|item| matches!(
-        item,
-        crate::app::FileTreeItem::Directory { .. } | crate::app::FileTreeItem::File { .. }
-    )));
+    let items = app.build_visible_items();
+    assert_eq!(
+        items.len(),
+        2,
+        "tree should only contain src/ and src/lib.rs"
+    );
+    assert!(matches!(
+        &items[0],
+        crate::app::FileTreeItem::Directory { path, .. } if path == "src"
+    ));
+    assert!(matches!(
+        &items[1],
+        crate::app::FileTreeItem::File { file_idx: 0, .. }
+    ));
+    assert_eq!(app.diff_files.len(), 1);
+    assert_eq!(
+        app.diff_files[0].display_path(),
+        std::path::Path::new("src/lib.rs")
+    );
 }
 
 #[test]
@@ -173,6 +224,52 @@ fn should_start_overview_at_top_of_main_view() {
 }
 
 #[test]
+fn should_keep_overview_at_top_when_hiding_reviewed_files_at_startup() {
+    // `show_reviewed = false` used to jump past the PR description to the
+    // first file, at a row offset measured before the first frame knew the
+    // real width, so a PR review opened scrolled to the bottom.
+    for stale_width in [0, 8, 120] {
+        let mut app = build_pr_app();
+        app.diff_state.viewport_width = stale_width;
+        app.rebuild_annotations();
+
+        app.init_show_reviewed(false);
+
+        assert_eq!(app.diff_state.cursor_line, 0, "stale width {stale_width}");
+        assert_eq!(app.diff_state.scroll_offset, 0, "stale width {stale_width}");
+        assert!(crate::ui::pr_info_panel::is_cursor_in_pr_info(&app));
+    }
+}
+
+#[test]
+fn should_select_first_visible_file_when_hiding_reviewed_files_at_startup() {
+    let mut app = build_pr_app();
+    app.diff_files.push(DiffFile {
+        old_path: None,
+        new_path: Some("src/main.rs".into()),
+        status: FileStatus::Modified,
+        hunks: vec![],
+        is_binary: false,
+        is_too_large: false,
+        is_commit_message: false,
+        content_hash: 0,
+    });
+    let files = app.diff_files.clone();
+    App::register_diff_files(&mut app.session, &files, false);
+    app.session
+        .files
+        .get_mut(&PathBuf::from("src/lib.rs"))
+        .expect("registered file")
+        .reviewed = true;
+    app.rebuild_annotations();
+
+    app.init_show_reviewed(false);
+
+    assert_eq!(app.diff_state.cursor_line, 0);
+    assert_eq!(app.diff_state.current_file_idx, 1);
+}
+
+#[test]
 fn should_walk_from_overview_to_first_file_with_next_file() {
     let mut app = build_pr_app();
     app.diff_state.cursor_line = 0;
@@ -185,7 +282,24 @@ fn should_walk_from_overview_to_first_file_with_next_file() {
 fn should_build_pr_info_panel_lines() {
     let lines =
         crate::ui::pr_info_panel::build_pr_info_lines(&sample_pr_info(), 80, &Theme::dark());
-    assert!(lines.len() > 5);
+    let rendered: String = lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("Add panel"), "missing title:\n{rendered}");
+    assert!(rendered.contains("alice"), "missing author:\n{rendered}");
+    assert!(
+        rendered.contains("feature") && rendered.contains("main"),
+        "missing branch refs:\n{rendered}"
+    );
+    assert!(rendered.contains("OPEN"), "missing state:\n{rendered}");
+    assert!(rendered.contains("Ship it"), "missing body:\n{rendered}");
 }
 
 #[test]
@@ -219,6 +333,61 @@ fn should_keep_pr_info_annotations_in_sync_with_rendered_lines_at_wrap_boundary(
         lines.len(),
         "PrInfoLine annotation count must equal the rendered PR-info line count"
     );
+}
+
+#[test]
+fn minimal_ui_lands_on_the_first_file_after_the_first_render_of_a_pr_with_a_description() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut app = build_pr_app();
+    let info = app.pr_info.as_mut().expect("pr info");
+    info.details.body = (1..=12)
+        .map(|n| format!("Paragraph {n} of the description, long enough to wrap."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    app.rebuild_annotations();
+
+    // `tuicr pr <n>` and the PR selector both reach this before any render,
+    // with the viewport unmeasured (the selector path resets `DiffState`).
+    assert_eq!(app.diff_state.viewport_width, 0);
+    app.minimal_ui = true;
+    app.apply_minimal_ui_start();
+
+    // Positioning now would wrap the description at one column and push the
+    // cursor past the end of the document, so the landing waits.
+    assert!(app.pending_minimal_ui_start);
+    assert!(app.diff_state.cursor_line <= app.max_cursor_line());
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+    terminal
+        .draw(|frame| crate::ui::render(frame, &mut app))
+        .expect("draw frame");
+    assert!(app.diff_state.viewport_width > 0);
+    assert!(app.apply_pending_minimal_ui_start());
+    assert!(!app.pending_minimal_ui_start);
+    assert!(!app.apply_pending_minimal_ui_start());
+
+    assert!(app.diff_state.cursor_line <= app.max_cursor_line());
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.review_comments_render_height()
+    );
+    assert_eq!(app.diff_state.scroll_offset, app.diff_state.cursor_line);
+    assert!(matches!(
+        app.line_annotations.get(app.diff_state.cursor_line),
+        Some(crate::app::AnnotatedLine::FileHeader { file_idx: 0 })
+    ));
+
+    let buffer = terminal
+        .draw(|frame| crate::ui::render(frame, &mut app))
+        .expect("draw frame")
+        .buffer
+        .clone();
+    let text: String = (0..buffer.area.height)
+        .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+        .map(|(x, y)| buffer[(x, y)].symbol().to_string())
+        .collect();
+    assert!(text.contains("src/lib.rs"), "{text}");
 }
 
 fn pr_info_annotation_count(app: &App) -> usize {

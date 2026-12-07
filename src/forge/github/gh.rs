@@ -16,13 +16,13 @@ use crate::forge::traits::{
     PullRequestListQuery, PullRequestListScope, PullRequestTarget,
 };
 use crate::forge::{forge_path, percent_encode_component, percent_encode_path};
-use crate::forge::{local_merge_base, local_range_diff};
+use crate::forge::{local_merge_base, local_pr_diff, local_range_diff};
 use crate::model::FilePatch;
 use crate::process::{
     CommandOutputError, CommandOutputErrorKind, run_command_output, run_command_output_with_stdin,
 };
 use crate::vcs::git::raw::{FileMetadata, pair_metadata_with_patch};
-use crate::vcs::git::read_git_objects;
+use crate::vcs::git::read_git_objects_without_lazy_fetch;
 
 use super::models::{GhCompare, GhPrCommit, GhPullRequestFile, GhPullRequestSummary};
 use super::review_summaries::{
@@ -247,7 +247,12 @@ where
         ];
         let search = match query.scope {
             PullRequestListScope::Open => None,
-            PullRequestListScope::ReviewRequested => Some("review-requested:@me"),
+            // A configured `pr_search` replaces the default review query; a
+            // blank value keeps it.
+            PullRequestListScope::ReviewRequested => match query.search.as_deref().map(str::trim) {
+                Some(search) if !search.is_empty() => Some(search),
+                _ => Some("review-requested:@me"),
+            },
             // Leaves out PRs that reach the user only through a team request.
             PullRequestListScope::PersonallyRequested => Some("user-review-requested:@me"),
         };
@@ -317,6 +322,14 @@ where
         // returns the single cumulative diff. Hard-won lesson; see the
         // duplicate-files-in-list bug.
         //
+        // A local checkout goes first: GitHub refuses the diff of a PR above
+        // 300 files or 20,000 lines, and caps the file list at 3,000 files.
+        if let Some(root) = self.local_checkout.as_deref()
+            && let Some(diff) = local_pr_diff(root, &pr.base_sha, &pr.head_sha)
+        {
+            return Ok(diff);
+        }
+
         // The file list and the patch text are independent requests, so they
         // run concurrently. A file-list error still wins over a patch error,
         // as it did when the file list was fetched first.
@@ -532,7 +545,10 @@ where
             .collect();
         let mut counts = vec![None; requests.len()];
         if let Some(root) = self.local_checkout.as_deref()
-            && let Ok(blobs) = read_git_objects(root, specs.iter().cloned().enumerate().collect())
+            && let Ok(blobs) = read_git_objects_without_lazy_fetch(
+                root,
+                specs.iter().cloned().enumerate().collect(),
+            )
         {
             for (i, content) in blobs {
                 counts[i] = Some(content.lines().count() as u32);
@@ -814,7 +830,7 @@ pub fn parse_github_remote_url(remote_url: &str) -> Option<ForgeRepository> {
         .map(|(_, rest)| rest)
         .unwrap_or(without_scheme);
     let (host, path) = without_user.split_once('/')?;
-    repository_from_path(strip_port(host), path)
+    repository_from_path(normalize_ssh_transport_host(strip_port(host)), path)
 }
 
 fn parse_numeric_target(target: &str) -> Option<PullRequestTarget> {
@@ -1430,11 +1446,6 @@ index 1111111..2222222 100644
     }
 
     #[test]
-    fn constructs_system_runner_backend() {
-        let _backend = GitHubGhBackend::new(Some(repo()));
-    }
-
-    #[test]
     fn parses_numeric_pull_request_target() {
         let target = parse_pull_request_target("125").unwrap();
         assert_eq!(target.number, 125);
@@ -1712,6 +1723,15 @@ Match host github-work
     }
 
     #[test]
+    fn parses_ssh_scheme_url_with_ssh_over_443_transport_host() {
+        let repo =
+            parse_github_remote_url("ssh://git@ssh.github.com:443/agavra/tuicr.git").unwrap();
+        assert_eq!(repo.host, "github.com");
+        assert_eq!(repo.owner, "agavra");
+        assert_eq!(repo.name, "tuicr");
+    }
+
+    #[test]
     fn parse_scp_url_with_ssh_alias_resolves_via_config() {
         // End-to-end check on the SCP-style path: alias in the URL gets
         // swapped for the configured HostName before repository construction.
@@ -1822,6 +1842,148 @@ Match host github-work
     }
 
     #[test]
+    fn list_pull_requests_pr_search_replaces_review_requested_query() {
+        let runner = FakeGhRunner::default();
+        let backend = GitHubGhBackend::with_runner(None, runner);
+        let mut query = PullRequestListQuery::first_page_with_scope(
+            repo(),
+            1,
+            PullRequestListScope::ReviewRequested,
+        );
+        query.search = Some("review-requested:@me draft:false status:success".to_string());
+        backend.list_pull_requests(query).unwrap();
+
+        let calls = backend.runner.calls.lock().unwrap();
+        assert_eq!(
+            calls[0],
+            vec![
+                "pr",
+                "list",
+                "--repo",
+                "agavra/tuicr",
+                "--state",
+                "open",
+                "--limit",
+                "2",
+                "--json",
+                PR_LIST_JSON_FIELDS,
+                "--search",
+                "review-requested:@me draft:false status:success",
+            ]
+        );
+    }
+
+    #[test]
+    fn list_pull_requests_pr_search_applies_to_later_pages() {
+        let runner = FakeGhRunner::default();
+        let backend = GitHubGhBackend::with_runner(None, runner);
+        backend
+            .list_pull_requests(PullRequestListQuery {
+                repository: repo(),
+                already_loaded: 1,
+                page_size: 1,
+                scope: PullRequestListScope::ReviewRequested,
+                search: Some("review-requested:@me draft:false".to_string()),
+            })
+            .unwrap();
+
+        let calls = backend.runner.calls.lock().unwrap();
+        assert_eq!(
+            calls[0],
+            vec![
+                "pr",
+                "list",
+                "--repo",
+                "agavra/tuicr",
+                "--state",
+                "open",
+                "--limit",
+                "3",
+                "--json",
+                PR_LIST_JSON_FIELDS,
+                "--search",
+                "review-requested:@me draft:false",
+            ]
+        );
+    }
+
+    #[test]
+    fn list_pull_requests_pr_search_does_not_apply_to_personally_requested() {
+        let runner = FakeGhRunner::default();
+        let backend = GitHubGhBackend::with_runner(None, runner);
+        let mut query = PullRequestListQuery::first_page_with_scope(
+            repo(),
+            1,
+            PullRequestListScope::PersonallyRequested,
+        );
+        query.search = Some("review-requested:@me draft:false".to_string());
+        backend.list_pull_requests(query).unwrap();
+
+        let calls = backend.runner.calls.lock().unwrap();
+        assert_eq!(calls[0].last().unwrap(), "user-review-requested:@me");
+    }
+
+    #[test]
+    fn list_pull_requests_pr_search_blank_uses_review_requested() {
+        for search in [Some("   ".to_string()), Some(String::new())] {
+            let runner = FakeGhRunner::default();
+            let backend = GitHubGhBackend::with_runner(None, runner);
+            let mut query = PullRequestListQuery::first_page_with_scope(
+                repo(),
+                1,
+                PullRequestListScope::ReviewRequested,
+            );
+            query.search = search;
+            backend.list_pull_requests(query).unwrap();
+
+            let calls = backend.runner.calls.lock().unwrap();
+            assert_eq!(
+                calls[0],
+                vec![
+                    "pr",
+                    "list",
+                    "--repo",
+                    "agavra/tuicr",
+                    "--state",
+                    "open",
+                    "--limit",
+                    "2",
+                    "--json",
+                    PR_LIST_JSON_FIELDS,
+                    "--search",
+                    "review-requested:@me",
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn list_pull_requests_pr_search_does_not_apply_to_open_scope() {
+        let runner = FakeGhRunner::default();
+        let backend = GitHubGhBackend::with_runner(None, runner);
+        let mut query = PullRequestListQuery::first_page(repo(), 1);
+        query.search = Some("review-requested:@me draft:false status:success".to_string());
+        backend.list_pull_requests(query).unwrap();
+
+        let calls = backend.runner.calls.lock().unwrap();
+        assert_eq!(
+            calls[0],
+            vec![
+                "pr",
+                "list",
+                "--repo",
+                "agavra/tuicr",
+                "--state",
+                "open",
+                "--limit",
+                "2",
+                "--json",
+                PR_LIST_JSON_FIELDS,
+            ]
+        );
+    }
+
+    #[test]
     fn list_pull_requests_can_load_next_slice() {
         let runner = FakeGhRunner::default();
         let backend = GitHubGhBackend::with_runner(None, runner);
@@ -1831,6 +1993,7 @@ Match host github-work
                 already_loaded: 1,
                 page_size: 1,
                 scope: PullRequestListScope::Open,
+                search: None,
             })
             .unwrap();
 
@@ -1903,6 +2066,7 @@ Match host github-work
                 already_loaded: 1,
                 page_size: 1,
                 scope: PullRequestListScope::ReviewRequested,
+                search: None,
             })
             .unwrap();
 
@@ -2082,13 +2246,52 @@ Match host github-work
         );
     }
 
-    /// Wraps `FakeGhRunner`, sleeping on every call and optionally failing
-    /// the file-list or `gh pr diff` request, to exercise the concurrent
-    /// fetch in `get_pull_request_diff`.
+    /// Deterministic barrier with a timeout so a regression to sequential
+    /// execution fails with a panic instead of deadlocking the test runner.
+    struct Rendezvous {
+        expected: usize,
+        arrived: std::sync::Mutex<usize>,
+        cvar: std::sync::Condvar,
+    }
+
+    impl Rendezvous {
+        fn new(expected: usize) -> Self {
+            Self {
+                expected,
+                arrived: std::sync::Mutex::new(0),
+                cvar: std::sync::Condvar::new(),
+            }
+        }
+
+        fn wait(&self) {
+            let mut count = self.arrived.lock().unwrap();
+            *count += 1;
+            if *count >= self.expected {
+                self.cvar.notify_all();
+                return;
+            }
+            let (guard, timeout) = self
+                .cvar
+                .wait_timeout_while(count, std::time::Duration::from_secs(5), |c| {
+                    *c < self.expected
+                })
+                .unwrap();
+            assert!(
+                !timeout.timed_out(),
+                "expected {} concurrent requests, only {} arrived",
+                self.expected,
+                *guard
+            );
+        }
+    }
+
+    /// Wraps `FakeGhRunner`, optionally synchronizing the file-list and
+    /// `gh pr diff` requests at a rendezvous or failing either call, to
+    /// exercise the concurrent fetch in `get_pull_request_diff`.
     #[derive(Default)]
     struct SlowGhRunner {
         inner: FakeGhRunner,
-        delay_ms: u64,
+        rendezvous: Option<Rendezvous>,
         fail_files: bool,
         fail_diff: bool,
         in_flight: std::sync::atomic::AtomicUsize,
@@ -2098,15 +2301,19 @@ Match host github-work
     impl GhCommandRunner for SlowGhRunner {
         fn run(&self, args: &[String]) -> GhCommandResult<String> {
             use std::sync::atomic::Ordering::SeqCst;
-            let now = self.in_flight.fetch_add(1, SeqCst) + 1;
-            self.peak_in_flight.fetch_max(now, SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(self.delay_ms));
-            self.in_flight.fetch_sub(1, SeqCst);
             let is_files = args
                 .iter()
                 .any(|a| a.contains("/pulls/") && a.contains("/files"));
             let is_diff = args.first().map(String::as_str) == Some("pr")
                 && args.get(1).map(String::as_str) == Some("diff");
+            let now = self.in_flight.fetch_add(1, SeqCst) + 1;
+            self.peak_in_flight.fetch_max(now, SeqCst);
+            if (is_files || is_diff)
+                && let Some(rendezvous) = &self.rendezvous
+            {
+                rendezvous.wait();
+            }
+            self.in_flight.fetch_sub(1, SeqCst);
             if (self.fail_files && is_files) || (self.fail_diff && is_diff) {
                 return Err(GhCommandError::Failed {
                     status: Some(1),
@@ -2124,9 +2331,9 @@ Match host github-work
 
     #[test]
     fn should_fetch_pr_file_list_and_patch_concurrently() {
-        // given — every gh call takes 150ms.
+        // given — both diff requests must meet at the rendezvous to proceed.
         let runner = SlowGhRunner {
-            delay_ms: 150,
+            rendezvous: Some(Rendezvous::new(2)),
             ..Default::default()
         };
         let backend = GitHubGhBackend::with_runner(Some(repo()), runner);
@@ -2134,10 +2341,8 @@ Match host github-work
             .get_pull_request(parse_pull_request_target("125").unwrap())
             .unwrap();
         // when
-        let started = std::time::Instant::now();
         let patches = backend.get_pull_request_diff(&details).unwrap();
-        let elapsed = started.elapsed();
-        // then — both requests overlapped, so the pair costs one round trip.
+        // then — both requests overlapped deterministically.
         assert_eq!(patches.len(), 1);
         assert_eq!(
             backend
@@ -2145,10 +2350,6 @@ Match host github-work
                 .peak_in_flight
                 .load(std::sync::atomic::Ordering::SeqCst),
             2
-        );
-        assert!(
-            elapsed < std::time::Duration::from_millis(300),
-            "expected ~150ms, took {elapsed:?}"
         );
     }
 
@@ -2401,6 +2602,70 @@ Match host github-work
         git(root, &["add", "."]);
         git(root, &["commit", "-m", name, "--no-gpg-sign"]);
         git(root, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn should_read_pr_diff_from_local_checkout_without_calling_github() {
+        // given — a checkout that holds the PR's base and head.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet"]);
+        git(root, &["config", "user.email", "test@example.com"]);
+        git(root, &["config", "user.name", "Test"]);
+        let base = commit(root, "a");
+        let head = commit(root, "b");
+
+        let mut backend = GitHubGhBackend::with_runner(Some(repo()), FakeGhRunner::default());
+        backend.set_local_checkout(Some(root.to_path_buf()));
+        let mut details = backend
+            .get_pull_request(parse_pull_request_target("125").unwrap())
+            .unwrap();
+        details.base_sha = base;
+        details.head_sha = head;
+        let calls_before = backend.runner.calls.lock().unwrap().len();
+
+        // when
+        let patches = backend.get_pull_request_diff(&details).unwrap();
+
+        // then — the local diff, with no `gh pr diff` or file-list call,
+        // so GitHub's diff size limits do not apply.
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].new_path.as_deref(), Some(Path::new("b")));
+        assert_eq!(backend.runner.calls.lock().unwrap().len(), calls_before);
+    }
+
+    #[test]
+    fn should_fall_back_to_gh_when_local_checkout_lacks_the_pr_head() {
+        // given — a checkout that holds the base but not the head.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet"]);
+        git(root, &["config", "user.email", "test@example.com"]);
+        git(root, &["config", "user.name", "Test"]);
+        let base = commit(root, "a");
+
+        let mut backend = GitHubGhBackend::with_runner(Some(repo()), FakeGhRunner::default());
+        backend.set_local_checkout(Some(root.to_path_buf()));
+        let mut details = backend
+            .get_pull_request(parse_pull_request_target("125").unwrap())
+            .unwrap();
+        details.base_sha = base;
+        details.head_sha = "0".repeat(40);
+
+        // when
+        let patches = backend.get_pull_request_diff(&details).unwrap();
+
+        // then — the diff comes from `gh pr diff`.
+        assert_eq!(
+            patches[0].new_path.as_deref(),
+            Some(Path::new("src/lib.rs"))
+        );
+        let calls = backend.runner.calls.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .any(|args| args.starts_with(&["pr".into(), "diff".into()]))
+        );
     }
 
     #[test]

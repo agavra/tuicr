@@ -67,15 +67,20 @@ fn unified_row_height(
 pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focused_panel == FocusedPanel::Diff;
 
-    // When the diff is the only pane, drop the frame entirely — including its
-    // title row. The file name and stats are folded into the top header line
-    // instead (see status_bar::render_header) so there's a single header line.
-    let sole = app.is_diff_sole_pane();
+    // When the diff is the only pane, or minimal mode is on, drop the frame
+    // entirely — including its title row. File names stay on the in-diff
+    // file headers. A sole pane also folds the name into the top header
+    // (see status_bar::render_header); minimal mode hides that header too.
+    let frameless = app.hide_diff_frame();
     let mut block = Block::default()
-        .borders(if sole { Borders::NONE } else { Borders::ALL })
+        .borders(if frameless {
+            Borders::NONE
+        } else {
+            Borders::ALL
+        })
         .style(styles::panel_style(&app.theme))
         .border_style(styles::border_style(&app.theme, focused));
-    if !sole {
+    if !frameless {
         block = block
             .title(crate::ui::diff_view::diff_title(app, area.width))
             .title_top(diff_stat_title(app).right_aligned());
@@ -210,7 +215,8 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                 }
 
                 // Diff lines
-                for diff_line in &hunk.lines {
+                let word_ranges = app.hunk_word_ranges(file_idx, hunk_idx);
+                for (line_in_hunk, diff_line) in hunk.lines.iter().enumerate() {
                     // Hot path: skip span/style allocation entirely for diff
                     // lines outside the viewport. Comment handling below still
                     // runs so `line_idx` stays exact and any comment box that
@@ -227,13 +233,16 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                         let style = base_style;
                         // A commit message is prose, not code: render it without
                         // line numbers, matching the side-by-side view.
-                        let line_num_str = crate::ui::diff_view::unified_line_number_field(
-                            diff_line,
+                        let line_num_str = crate::ui::diff_view::line_number_cell(
+                            crate::ui::diff_view::unified_display_lineno(
+                                diff_line,
+                                app.relative_line_numbers,
+                                line_idx,
+                                current_line_idx,
+                                file.is_commit_message,
+                            ),
                             lw,
-                            app.relative_line_numbers,
-                            line_idx,
-                            current_line_idx,
-                            file.is_commit_message,
+                            crate::ui::diff_view::stage_cell(diff_line),
                         );
                         let prefix = crate::ui::diff_view::unified_line_origin_marker(diff_line);
 
@@ -297,6 +306,25 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             // Zero-width marker span carrying the background style.
                             Span::styled(String::new(), eol_style)
                         });
+
+                        // After the EOL marker, which copies the last span's
+                        // style: a changed last word must not tint the row fill.
+                        if let Some(changed) = word_ranges
+                            .as_deref()
+                            .and_then(|ranges| ranges.get(line_in_hunk))
+                            .and_then(Option::as_ref)
+                        {
+                            let content_spans = line_spans.split_off(content_start);
+                            line_spans.extend(crate::ui::text_utils::apply_word_emphasis_spans(
+                                content_spans,
+                                changed,
+                                styles::word_emphasis_style(
+                                    &app.theme,
+                                    diff_line.origin,
+                                    diff_line.highlighted_spans.is_some(),
+                                ),
+                            ));
+                        }
 
                         if let Some(needle) = app.search_paint_at(line_idx) {
                             let content_spans = line_spans.split_off(content_start);
@@ -722,9 +750,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
         // mode) where the indicator is already pulling its weight.
         let indicator = cursor_indicator(line_idx, current_line_idx);
         let next_hint_path = if app.is_single_file_view {
-            app.diff_files
-                .get(app.diff_state.current_file_idx + 1)
-                .map(|f| f.display_path().display().to_string())
+            crate::ui::diff_view::next_visible_file_path(app)
         } else {
             None
         };
@@ -1081,7 +1107,7 @@ mod remote_comments_snapshot_tests {
     use crate::forge::traits::{ForgeRepository, PrSessionKey};
     use crate::model::{
         DiffFile, DiffHunk, DiffLine, FileStatus, LineOrigin, LineSide, ReviewSession,
-        SessionDiffSource,
+        SessionDiffSource, StageState,
     };
     use crate::syntax::SyntaxHighlighter;
     use crate::theme::Theme;
@@ -1148,6 +1174,7 @@ mod remote_comments_snapshot_tests {
                 new_lineno: Some(1),
                 raw_content: None,
                 highlighted_spans: None,
+                stage: None,
             },
             DiffLine {
                 origin: LineOrigin::Addition,
@@ -1156,6 +1183,7 @@ mod remote_comments_snapshot_tests {
                 new_lineno: Some(2),
                 raw_content: None,
                 highlighted_spans: None,
+                stage: None,
             },
         ];
         let hunk = DiffHunk {
@@ -1347,6 +1375,7 @@ mod remote_comments_snapshot_tests {
                 new_lineno: Some(i as u32 + 1),
                 raw_content: None,
                 highlighted_spans: None,
+                stage: None,
             })
             .collect();
         let new_count = lines.len() as u32;
@@ -1380,6 +1409,7 @@ mod remote_comments_snapshot_tests {
                 new_lineno: Some(i),
                 raw_content: None,
                 highlighted_spans: None,
+                stage: None,
             })
             .collect();
         let hunks = vec![DiffHunk {
@@ -1971,6 +2001,117 @@ mod remote_comments_snapshot_tests {
     }
 
     #[test]
+    fn should_skip_filtered_out_file_in_single_file_next_hint() {
+        let mut app = single_file_view_on_first_of(&[
+            "a.rs",
+            "very_long_filtered_out_path_that_would_wrap.rs",
+            "c.rs",
+        ]);
+        app.supports_keyboard_enhancement = false;
+        app.begin_file_tree_prompt(crate::app::FileTreePrompt::Exclude);
+        app.file_tree_prompt_insert_str("filtered_out");
+        app.commit_file_tree_prompt();
+        app.diff_state.wrap_lines = true;
+        app.diff_state.viewport_width = 20;
+
+        let body = body_text(&draw_unified_diff(&mut app));
+        assert!(
+            body.contains("}  c.rs"),
+            "expected next-file hint to skip filtered file and name c.rs in:\n{body}"
+        );
+        assert!(
+            !body.contains("filtered_out"),
+            "expected filtered-out file not to appear in next-file hint:\n{body}"
+        );
+        let spacing_idx = app
+            .line_annotations
+            .iter()
+            .position(|a| matches!(a, AnnotatedLine::Spacing))
+            .expect("spacing annotation");
+        assert_eq!(
+            crate::ui::row_height::annotation_row_height(&app, spacing_idx),
+            1,
+            "row_height should measure the visible c.rs hint, not the long filtered-out path"
+        );
+    }
+
+    #[test]
+    fn should_omit_single_file_next_hint_when_remaining_files_are_filtered_out() {
+        let mut app = single_file_view_on_first_of(&[
+            "a.rs",
+            "very_long_filtered_out_path_that_would_wrap.rs",
+        ]);
+        app.supports_keyboard_enhancement = false;
+        app.begin_file_tree_prompt(crate::app::FileTreePrompt::Exclude);
+        app.file_tree_prompt_insert_str("filtered_out");
+        app.commit_file_tree_prompt();
+        app.diff_state.wrap_lines = true;
+        app.diff_state.viewport_width = 20;
+
+        let body = body_text(&draw_unified_diff(&mut app));
+        assert!(
+            !body.contains("filtered_out"),
+            "expected no next-file hint when all later files are filtered out:\n{body}"
+        );
+        assert!(
+            !body.contains("}  "),
+            "expected no next-file key hint on the last visible file:\n{body}"
+        );
+        let spacing_idx = app
+            .line_annotations
+            .iter()
+            .position(|a| matches!(a, AnnotatedLine::Spacing))
+            .expect("spacing annotation");
+        assert_eq!(
+            crate::ui::row_height::annotation_row_height(&app, spacing_idx),
+            1,
+            "row_height should measure a blank indicator when no later file passes the filter"
+        );
+    }
+
+    #[test]
+    fn empty_review_placeholder_does_not_overwrite_review_comments_or_comment_editor() {
+        let mut app = make_revision_app(Vec::new());
+        app.diff_source = DiffSource::Staged;
+        app.rebuild_annotations();
+
+        // Truly empty staged review renders the placeholder.
+        let empty = body_text(&draw(&mut app));
+        assert!(
+            empty.contains("No staged changes"),
+            "expected placeholder on empty staged review:\n{empty}"
+        );
+
+        // Opening the review-level comment editor suppresses the placeholder.
+        app.input_mode = InputMode::Comment;
+        app.comment_is_review_level = true;
+        let editing = body_text(&draw(&mut app));
+        assert!(
+            !editing.contains("No staged changes"),
+            "placeholder should not overwrite open comment editor:\n{editing}"
+        );
+
+        // Persisted review-level comments suppress the placeholder even in Normal mode.
+        app.input_mode = InputMode::Normal;
+        app.comment_is_review_level = false;
+        app.session.review_comments.push(crate::model::Comment::new(
+            "overall note".to_string(),
+            crate::model::CommentType::None,
+            None,
+        ));
+        app.rebuild_annotations();
+        let with_comment = body_text(&draw(&mut app));
+        assert!(
+            with_comment.contains("overall note"),
+            "expected review-level comment to remain visible:\n{with_comment}"
+        );
+        assert!(
+            !with_comment.contains("No staged changes"),
+            "placeholder should not overwrite review-level comments:\n{with_comment}"
+        );
+    }
+
+    #[test]
     fn should_render_resolved_remote_comment_only_under_comments_all() {
         // given a PR app with one resolved remote thread
         let mut app = make_pr_app();
@@ -2097,16 +2238,18 @@ mod remote_comments_snapshot_tests {
 
     #[test]
     fn should_wrap_long_line_in_unified_view_when_wrap_enabled() {
-        let long: String = "x".repeat(200);
+        let marker = "TAIL_MARKER_END";
+        let long = format!("{}{}", "x".repeat(180), marker);
         let hunk = DiffHunk {
             header: "@@ -0,0 +1,1 @@".to_string(),
             lines: vec![DiffLine {
                 origin: LineOrigin::Addition,
-                content: long.clone(),
+                content: long,
                 old_lineno: None,
                 new_lineno: Some(1),
                 raw_content: None,
                 highlighted_spans: None,
+                stage: None,
             }],
             old_start: 0,
             old_count: 0,
@@ -2126,28 +2269,42 @@ mod remote_comments_snapshot_tests {
             content_hash,
         };
         let mut app = make_revision_app(vec![file]);
-        app.set_diff_wrap(true);
-        app.rebuild_annotations();
 
-        let backend = TestBackend::new(80, 20);
-        let mut terminal = Terminal::new(backend).unwrap();
+        // With wrap disabled, the tail marker past column 80 is clipped off.
+        app.set_diff_wrap(false);
+        app.rebuild_annotations();
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
         terminal
             .draw(|frame| super::render_unified_diff(frame, &mut app, Rect::new(0, 0, 80, 20)))
-            .expect("draw");
-        let body = body_text(terminal.backend().buffer());
-
-        let tail: String = long.chars().rev().take(20).collect::<String>();
-        let tail: String = tail.chars().rev().collect();
+            .expect("draw without wrap");
+        let unwrapped_body = body_text(terminal.backend().buffer());
         assert!(
-            body.contains(&tail),
-            "tail of wrapped long line should appear in body:\n{body}"
+            !unwrapped_body.contains(marker),
+            "tail marker should be clipped when wrap is disabled:\n{unwrapped_body}"
         );
 
+        // With wrap enabled, the long line wraps across multiple rows and the
+        // distinct tail marker becomes visible.
+        app.set_diff_wrap(true);
+        app.rebuild_annotations();
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal
+            .draw(|frame| super::render_unified_diff(frame, &mut app, Rect::new(0, 0, 80, 20)))
+            .expect("draw with wrap");
+        let wrapped_body = body_text(terminal.backend().buffer());
         assert!(
-            app.diff_state.visible_line_count > 0 && app.diff_state.visible_line_count < 20,
-            "expected logical visible_line_count 1..20, got {}",
-            app.diff_state.visible_line_count
+            wrapped_body.contains(marker),
+            "tail marker of wrapped long line should appear in body:\n{wrapped_body}"
         );
+        let content_rows = wrapped_body
+            .lines()
+            .filter(|row| row.contains("xxxx") || row.contains(marker))
+            .count();
+        assert!(
+            content_rows >= 3,
+            "195-char line in 80-col viewport should wrap onto at least 3 rows, got {content_rows}:\n{wrapped_body}"
+        );
+        assert_eq!(app.diff_state.visible_line_count, 4);
     }
 
     /// Comment boxes outside the viewport are replaced with blank placeholder
@@ -2170,6 +2327,7 @@ mod remote_comments_snapshot_tests {
                 new_lineno: Some(n),
                 raw_content: None,
                 highlighted_spans: None,
+                stage: None,
             })
             .collect();
         let hunks = vec![DiffHunk {
@@ -2250,6 +2408,7 @@ mod remote_comments_snapshot_tests {
                 new_lineno: Some(i + 1),
                 raw_content: None,
                 highlighted_spans: None,
+                stage: None,
             })
             .collect();
         lines.push(DiffLine {
@@ -2259,6 +2418,7 @@ mod remote_comments_snapshot_tests {
             new_lineno: Some(31),
             raw_content: None,
             highlighted_spans: None,
+            stage: None,
         });
         let hunk = DiffHunk {
             header: "@@ -0,0 +1,31 @@".to_string(),
@@ -2328,6 +2488,7 @@ mod remote_comments_snapshot_tests {
                 new_lineno: Some(1),
                 raw_content: None,
                 highlighted_spans: None,
+                stage: None,
             }],
             old_start: 0,
             old_count: 0,
@@ -2443,6 +2604,7 @@ mod remote_comments_snapshot_tests {
                 Style::default().fg(Color::White).bg(marker_bg),
                 "added".to_string(),
             )]),
+            stage: None,
         }];
         let hunk = DiffHunk {
             header: "@@ -0,0 +1,1 @@".to_string(),
@@ -2493,6 +2655,7 @@ mod remote_comments_snapshot_tests {
             new_lineno,
             raw_content: None,
             highlighted_spans: None,
+            stage: None,
         };
         let lines = vec![
             line(LineOrigin::Context, "alpha", Some(40), Some(50)),
@@ -2522,6 +2685,46 @@ mod remote_comments_snapshot_tests {
         }
     }
 
+    fn screen_rows(buffer: &Buffer) -> Vec<String> {
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn should_draw_stage_markers_beside_line_numbers() {
+        let mut file = relative_numbering_file();
+        for line in &mut file.hunks[0].lines {
+            line.stage = match line.origin {
+                LineOrigin::Deletion => Some(StageState::Staged),
+                LineOrigin::Addition => Some(StageState::Unstaged),
+                LineOrigin::Context => None,
+            };
+        }
+        let mut app = make_revision_app(vec![file]);
+        let rows = screen_rows(&draw_unified_diff(&mut app));
+        let row = |word: &str| rows.iter().find(|r| r.contains(word)).unwrap().clone();
+        assert!(
+            row("charlie").contains("42●▌ charlie"),
+            "{:?}",
+            row("charlie")
+        );
+        assert!(row("delta").contains("52○▌ delta"), "{:?}", row("delta"));
+        assert!(row("alpha").contains("50   alpha"), "{:?}", row("alpha"));
+    }
+
+    #[test]
+    fn should_leave_the_stage_cell_blank_without_marks() {
+        let mut app = make_revision_app(vec![relative_numbering_file()]);
+        let rows = screen_rows(&draw_unified_diff(&mut app));
+        let row = rows.iter().find(|r| r.contains("charlie")).unwrap();
+        assert!(row.contains("42 ▌ charlie"), "{row:?}");
+    }
+
     /// Numbers printed on the screen row of `annotation`. Content words in
     /// `relative_numbering_file` have no digits, so these are the gutters.
     fn gutter_numbers(app: &App, buffer: &Buffer, annotation: usize) -> Vec<u32> {
@@ -2537,6 +2740,144 @@ mod remote_comments_snapshot_tests {
         text.split_whitespace()
             .filter_map(|token| token.parse().ok())
             .collect()
+    }
+
+    fn row_text(buffer: &Buffer, y: u16) -> String {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn minimal_ui_drops_chrome_and_keeps_the_diff() {
+        use ratatui::style::{Color, Style};
+
+        let mut app = make_revision_app(vec![sample_diff_file()]);
+        let highlight = Color::Rgb(9, 8, 7);
+        app.diff_files[0].hunks[0].lines[1].highlighted_spans =
+            Some(vec![(Style::default().fg(highlight), "second".to_string())]);
+        let path = app.diff_files[0].display_path().clone();
+        app.session.review_comments.push(crate::model::Comment::new(
+            "review note stays".to_string(),
+            crate::model::CommentType::from_id("note"),
+            None,
+        ));
+        app.session
+            .files
+            .get_mut(&path)
+            .expect("file is registered")
+            .line_comments
+            .entry(2)
+            .or_default()
+            .push(crate::model::Comment::new(
+                "line note stays".to_string(),
+                crate::model::CommentType::from_id("note"),
+                Some(LineSide::New),
+            ));
+        app.rebuild_annotations();
+
+        let buffer = draw(&mut app);
+        assert!(row_text(&buffer, 0).contains("tuicr"));
+        assert!(row_text(&buffer, buffer.area.height - 1).contains("NORMAL"));
+        let diff = app.diff_area.unwrap();
+        let inner = app.diff_inner_area.unwrap();
+        assert_eq!(inner.y, diff.y + 1, "the diff frame should inset the body");
+
+        app.minimal_ui = true;
+        app.apply_minimal_ui_start();
+        app.rebuild_annotations();
+        assert!(!app.is_cursor_in_overview());
+        assert_eq!(app.current_file_path(), Some(&path));
+
+        let buffer = draw(&mut app);
+        let text = body_text(&buffer);
+        assert!(
+            !row_text(&buffer, 0).contains("tuicr"),
+            "minimal mode has no brand header:\n{text}"
+        );
+        assert!(
+            !row_text(&buffer, buffer.area.height - 1).contains("NORMAL"),
+            "idle minimal mode has no footer:\n{text}"
+        );
+        assert!(!text.contains("Overview"), "{text}");
+        assert!(text.contains("src/lib.rs"), "{text}");
+        assert!(text.contains("@@"), "{text}");
+        assert!(text.contains("line note stays"), "{text}");
+        assert!(text.contains("Files"), "{text}");
+        assert_eq!(app.diff_inner_area, app.diff_area);
+        let (x, y) = (0..buffer.area.height)
+            .find_map(|y| {
+                (0..buffer.area.width).find_map(|x| {
+                    let matches = "second".chars().enumerate().all(|(offset, ch)| {
+                        buffer[(x + offset as u16, y)].symbol() == ch.to_string()
+                    });
+                    matches.then_some((x, y))
+                })
+            })
+            .expect("highlighted addition");
+        assert_eq!(buffer[(x, y)].fg, highlight);
+
+        // Review-level rows are still rendered; the opening scroll just
+        // starts below them.
+        app.diff_state.scroll_offset = 0;
+        let text = body_text(&draw(&mut app));
+        assert!(text.contains("review note stays"), "{text}");
+
+        app.show_file_list = false;
+        let text = body_text(&draw(&mut app));
+        assert!(!text.contains("Files"), "{text}");
+        assert!(text.contains("src/lib.rs"), "{text}");
+
+        app.show_file_list = true;
+        draw(&mut app);
+        let idle_diff_area = app.diff_area;
+        app.set_error("reload failed");
+        let text = body_text(&draw(&mut app));
+        assert!(text.contains("reload failed"), "{text}");
+        assert_eq!(
+            app.diff_area, idle_diff_area,
+            "a message must not shift the diff by a footer row"
+        );
+        app.message = None;
+        app.dirty = true;
+        draw(&mut app);
+        assert_eq!(app.diff_area, idle_diff_area);
+        app.dirty = false;
+
+        app.message = None;
+        app.input_mode = InputMode::Command;
+        app.command_buffer = "w".to_string();
+        let text = body_text(&draw(&mut app));
+        assert!(text.contains(":w"), "{text}");
+
+        app.input_mode = InputMode::Search;
+        app.search_buffer = "fn".to_string();
+        let text = body_text(&draw(&mut app));
+        assert!(text.contains("/fn"), "{text}");
+
+        app.input_mode = InputMode::Comment;
+        let text = body_text(&draw(&mut app));
+        assert!(text.contains("COMMENT"), "{text}");
+
+        app.input_mode = InputMode::Confirm;
+        app.pending_confirm = Some(crate::app::ConfirmAction::CopyAndQuit);
+        let text = body_text(&draw(&mut app));
+        assert!(text.contains("CONFIRM"), "{text}");
+
+        app.input_mode = InputMode::Help;
+        app.pending_confirm = None;
+        let text = body_text(&draw(&mut app));
+        assert!(text.contains("HELP"), "{text}");
+
+        app.input_mode = InputMode::Normal;
+        app.dirty = true;
+        let text = body_text(&draw(&mut app));
+        assert!(text.contains("modified"), "{text}");
+
+        app.dirty = false;
+        app.forge_review_threads_loading = true;
+        let text = body_text(&draw(&mut app));
+        assert!(text.contains("loading remote comments"), "{text}");
     }
 
     #[test]
@@ -2601,6 +2942,7 @@ mod remote_comments_snapshot_tests {
                 old_lineno: None,
                 new_lineno: Some(1),
                 highlighted_spans: None,
+                stage: None,
             }],
             old_start: 0,
             old_count: 0,
@@ -2641,5 +2983,115 @@ mod remote_comments_snapshot_tests {
                 buffer[(x, y)].symbol()
             );
         }
+    }
+
+    /// Top-left cell of the first occurrence of `needle` on screen.
+    fn find_cell(buffer: &Buffer, needle: &str) -> (u16, u16) {
+        let width = buffer.area.width;
+        for y in 0..buffer.area.height {
+            let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+            if let Some(byte_idx) = row.find(needle) {
+                return (row[..byte_idx].chars().count() as u16, y);
+            }
+        }
+        panic!("could not find {needle:?} in rendered buffer");
+    }
+
+    /// The background a changed word of `line` is expected to have.
+    fn word_emphasis_bg(app: &App, line: &DiffLine) -> Option<ratatui::style::Color> {
+        crate::ui::styles::word_emphasis_style(
+            &app.theme,
+            line.origin,
+            line.highlighted_spans.is_some(),
+        )
+        .bg
+    }
+
+    fn changed_number_file() -> DiffFile {
+        let lines = vec![
+            DiffLine {
+                origin: LineOrigin::Deletion,
+                content: "let total = 17;".to_string(),
+                raw_content: None,
+                old_lineno: Some(1),
+                new_lineno: None,
+                highlighted_spans: None,
+                stage: None,
+            },
+            DiffLine {
+                origin: LineOrigin::Addition,
+                content: "let total = 14;".to_string(),
+                raw_content: None,
+                old_lineno: None,
+                new_lineno: Some(1),
+                highlighted_spans: None,
+                stage: None,
+            },
+        ];
+        let hunks = vec![DiffHunk {
+            header: "@@ -1,1 +1,1 @@".to_string(),
+            lines,
+            old_start: 1,
+            old_count: 1,
+            new_start: 1,
+            new_count: 1,
+        }];
+        let content_hash = DiffFile::compute_content_hash(&hunks);
+        DiffFile {
+            old_path: Some(PathBuf::from("src/lib.rs")),
+            new_path: Some(PathBuf::from("src/lib.rs")),
+            status: FileStatus::Modified,
+            hunks,
+            is_binary: false,
+            is_too_large: false,
+            is_commit_message: false,
+            content_hash,
+        }
+    }
+
+    #[test]
+    fn should_emphasize_only_the_changed_word_of_a_paired_line_in_unified() {
+        let mut app = make_revision_app(vec![changed_number_file()]);
+        app.rebuild_annotations();
+        app.color_visible_hunks(12);
+
+        let buffer = draw_diff(&mut app);
+
+        for (idx, needle) in [(0, "= 17;"), (1, "= 14;")] {
+            let line = &app.diff_files[0].hunks[0].lines[idx];
+            let emphasis = word_emphasis_bg(&app, line).expect("rgb theme blends");
+            let (x, y) = find_cell(&buffer, needle);
+            assert_ne!(buffer[(x, y)].bg, emphasis, "{needle}: `=` is unchanged");
+            assert_eq!(
+                buffer[(x + 2, y)].bg,
+                emphasis,
+                "{needle}: the number changed"
+            );
+            assert_eq!(
+                buffer[(x + 3, y)].bg,
+                emphasis,
+                "{needle}: the number changed"
+            );
+            assert_ne!(
+                buffer[(x + 4, y)].bg,
+                emphasis,
+                "{needle}: `;` is unchanged"
+            );
+        }
+    }
+
+    #[test]
+    fn should_not_emphasize_words_when_word_diff_is_off() {
+        let mut app = make_revision_app(vec![changed_number_file()]);
+        app.rebuild_annotations();
+        app.color_visible_hunks(12);
+        app.set_word_diff(false);
+
+        let buffer = draw_diff(&mut app);
+
+        let line = &app.diff_files[0].hunks[0].lines[1];
+        let emphasis = word_emphasis_bg(&app, line).expect("rgb theme blends");
+        let (x, y) = find_cell(&buffer, "= 14;");
+        assert_ne!(buffer[(x + 2, y)].bg, emphasis);
     }
 }

@@ -18,8 +18,9 @@ impl App {
         self.primed_walk_prev = false;
         if self.is_single_file_view && self.supports_keyboard_enhancement && target > max_line {
             if self.primed_walk_next && self.down_released_since_arm {
-                let next_idx = self.diff_state.current_file_idx + 1;
-                if next_idx < self.diff_files.len() {
+                let next_idx = ((self.diff_state.current_file_idx + 1)..self.diff_files.len())
+                    .find(|&idx| self.file_idx_passes_filter(idx));
+                if let Some(next_idx) = next_idx {
                     let overflow = target - max_line;
                     self.primed_walk_next = false;
                     self.down_released_since_arm = false;
@@ -63,12 +64,14 @@ impl App {
         self.primed_walk_next = false;
         if self.is_single_file_view && self.supports_keyboard_enhancement {
             let file_top = self.calculate_file_scroll_offset(self.diff_state.current_file_idx);
+            let prev_idx = (0..self.diff_state.current_file_idx)
+                .rev()
+                .find(|&idx| self.file_idx_passes_filter(idx));
             if self.diff_state.cursor_line < file_top + lines
-                && self.diff_state.current_file_idx > 0
+                && let Some(prev_idx) = prev_idx
             {
                 if self.primed_walk_prev && self.up_released_since_arm {
                     let underflow = (file_top + lines) - self.diff_state.cursor_line;
-                    let prev_idx = self.diff_state.current_file_idx - 1;
                     self.primed_walk_prev = false;
                     self.up_released_since_arm = false;
                     self.jump_to_file(prev_idx);
@@ -307,6 +310,26 @@ impl App {
         self.focused_panel = FocusedPanel::Diff;
     }
 
+    /// `<leader>k` — move focus up: comments → file list, otherwise to the
+    /// inline commit selector when it is shown.
+    pub fn focus_pane_up(&mut self) {
+        if self.focused_panel == FocusedPanel::Comments {
+            self.focused_panel = FocusedPanel::FileList;
+        } else if self.has_inline_commit_selector() {
+            self.focused_panel = FocusedPanel::CommitSelector;
+        }
+    }
+
+    /// `<leader>j` — move focus down: file list → comments when the navigator
+    /// has rows, otherwise to the diff.
+    pub fn focus_pane_down(&mut self) {
+        if self.focused_panel == FocusedPanel::FileList && self.has_comment_navigator_items() {
+            self.focused_panel = FocusedPanel::Comments;
+        } else {
+            self.focused_panel = FocusedPanel::Diff;
+        }
+    }
+
     /// Set the side the cursor targets in side-by-side view (drives the caret
     /// and which side a new comment attaches to).
     pub fn set_cursor_side(&mut self, side: LineSide) {
@@ -376,6 +399,27 @@ impl App {
         {
             self.diff_state.scroll_offset =
                 (self.diff_state.cursor_line + bottom_margin - visible_lines + 1).min(max_scroll);
+        }
+    }
+
+    /// Position the viewport after a deliberate `]`/`[` hunk jump, according
+    /// to `hunk_jump_align`. `Top` and `Center` reuse the existing `zt`/`zz`
+    /// helpers, so both honour the `scroll_offset` margin and the end-of-diff
+    /// clamping.
+    fn align_after_jump(&mut self) {
+        match self.hunk_jump_align {
+            HunkJumpAlign::Visible => self.ensure_cursor_visible(),
+            HunkJumpAlign::Top => self.cursor_to_top(),
+            HunkJumpAlign::Center => self.center_cursor(),
+        }
+    }
+
+    /// `jump_to_file` already puts the new file's header at the top, so
+    /// `visible` keeps that placement instead of letting `scroll_offset` push
+    /// the header down. `top`/`center` re-align from there.
+    fn align_after_file_jump(&mut self) {
+        if self.hunk_jump_align != HunkJumpAlign::Visible {
+            self.align_after_jump();
         }
     }
 
@@ -486,12 +530,29 @@ impl App {
         let Some(line) = self.pending_start_line.take() else {
             return false;
         };
+        if let Some(path) = self.revision_draft_paths().first()
+            && let Some(idx) = self
+                .diff_files
+                .iter()
+                .position(|file| file.display_path() == path)
+        {
+            self.jump_to_file(idx);
+        }
         self.go_to_source_line(line, LineSide::New);
         true
     }
 
     pub fn go_to_source_line(&mut self, target_lineno: u32, side: LineSide) {
         let current_file = self.diff_state.current_file_idx;
+        // A collapsed file has no line rows to land on, so open it first,
+        // the way a summary jump does. Reviewed files stay shut.
+        let reviewed = self
+            .diff_files
+            .get(current_file)
+            .is_some_and(|file| self.session.is_file_reviewed(file.display_path()));
+        if !reviewed && self.reveal_file_if_collapsed(current_file) {
+            self.rebuild_annotations();
+        }
         let mut result = self.find_source_line_in_diff(target_lineno, side);
         let side_label = match side {
             LineSide::New => "",
@@ -628,8 +689,8 @@ impl App {
         }
     }
 
-    /// In SBS, picks Old or New per `side`, falling back to the other pane
-    /// if the requested one is empty. Unified diff rows ignore `side`.
+    /// In SBS, picks Old or New per `side`; `None` when that pane is empty on
+    /// the row. Unified diff rows ignore `side`.
     pub fn content_for_side(&self, ann_idx: usize, side: LineSide) -> Option<&str> {
         self.diff_line_for_side(ann_idx, side)
             .map(|line| line.content.as_str())
@@ -668,8 +729,8 @@ impl App {
                 let add = add_line_idx.and_then(|i| hunk.lines.get(i));
                 let del = del_line_idx.and_then(|i| hunk.lines.get(i));
                 match side {
-                    LineSide::New => add.or(del),
-                    LineSide::Old => del.or(add),
+                    LineSide::New => add,
+                    LineSide::Old => del,
                 }
             }
             AnnotatedLine::ExpandedContext { gap_id, line_idx } => {
@@ -906,10 +967,31 @@ impl App {
         self.update_current_file_from_cursor();
     }
 
+    fn first_visible_file_idx(&self) -> Option<usize> {
+        (0..self.diff_files.len()).find(|&idx| self.file_idx_passes_filter(idx))
+    }
+
+    pub fn jump_to_top(&mut self) {
+        if self.is_single_file_view {
+            let idx = self.diff_state.current_file_idx;
+            if idx < self.diff_files.len() && self.file_idx_passes_filter(idx) {
+                self.jump_to_file(idx);
+                return;
+            }
+        }
+        if let Some(first_idx) = self.first_visible_file_idx() {
+            self.jump_to_file(first_idx);
+        } else {
+            self.diff_state.cursor_line = 0;
+            self.diff_state.scroll_offset = 0;
+        }
+    }
+
     pub fn next_file(&mut self) {
         if self.diff_state.cursor_line < self.review_comments_render_height() {
-            if !self.diff_files.is_empty() {
-                self.jump_to_file(0);
+            if let Some(first_idx) = self.first_visible_file_idx() {
+                self.jump_to_file(first_idx);
+                self.align_after_file_jump();
             }
             return;
         }
@@ -921,6 +1003,7 @@ impl App {
                 && *file_idx > current_file_idx
             {
                 self.jump_to_file(*file_idx);
+                self.align_after_file_jump();
                 return;
             }
         }
@@ -935,6 +1018,7 @@ impl App {
                 && *file_idx < current_file_idx
             {
                 self.jump_to_file(*file_idx);
+                self.align_after_file_jump();
                 return;
             }
         }
@@ -976,7 +1060,7 @@ impl App {
         for pos in self.hunk_positions() {
             if pos > self.diff_state.cursor_line {
                 self.diff_state.cursor_line = pos;
-                self.ensure_cursor_visible();
+                self.align_after_jump();
                 self.update_current_file_from_cursor();
                 return;
             }
@@ -993,7 +1077,7 @@ impl App {
                 self.jump_to_file(next_idx);
                 if let Some(&first) = self.hunk_positions().first() {
                     self.diff_state.cursor_line = first;
-                    self.ensure_cursor_visible();
+                    self.align_after_jump();
                     self.update_current_file_from_cursor();
                 }
             }
@@ -1009,7 +1093,7 @@ impl App {
         for &pos in positions.iter().rev() {
             if pos < self.diff_state.cursor_line {
                 self.diff_state.cursor_line = pos;
-                self.ensure_cursor_visible();
+                self.align_after_jump();
                 self.update_current_file_from_cursor();
                 return;
             }
@@ -1025,13 +1109,13 @@ impl App {
             self.jump_to_file(prev_idx);
             if let Some(&last) = self.hunk_positions().last() {
                 self.diff_state.cursor_line = last;
-                self.ensure_cursor_visible();
+                self.align_after_jump();
                 self.update_current_file_from_cursor();
                 return;
             }
         }
         self.diff_state.cursor_line = 0;
-        self.ensure_cursor_visible();
+        self.align_after_jump();
         self.update_current_file_from_cursor();
     }
 

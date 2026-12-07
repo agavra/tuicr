@@ -53,7 +53,10 @@ impl App {
         self.commit_list_scroll_offset = 0;
         self.visible_commit_count = mapped.len();
         self.has_more_commit = false;
-        self.show_commit_selector = true;
+        self.show_commit_selector = self.show_commits_on_open;
+        if !self.show_commit_selector && self.focused_panel == FocusedPanel::CommitSelector {
+            self.focused_panel = FocusedPanel::Diff;
+        }
 
         let mut range = (0, mapped.len() - 1);
         let mut auto_scoped_since_last_review = false;
@@ -175,6 +178,13 @@ impl App {
     }
 
     fn enter_target_selector_inner(&mut self, initial_tab: TargetTab) -> Result<()> {
+        let opened_from_selector = self.input_mode == InputMode::CommitSelect
+            || (self.input_mode == InputMode::Command
+                && self.command_return_mode == InputMode::CommitSelect);
+        if !opened_from_selector {
+            self.selector_opened_from_review = true;
+        }
+
         // Save inline selection state if we have review commits
         if !self.review_commits.is_empty() {
             self.saved_inline_selection = self.commit_selection_range;
@@ -203,13 +213,15 @@ impl App {
         // Check if there might be more commits
         self.has_more_commit = commits.len() >= VISIBLE_COMMIT_COUNT;
         self.commit_list = commits;
-        if has_staged_changes {
+        let rows = Self::worktree_row_status(self.vcs_info.vcs_type, change_status);
+        if rows.staged {
             self.commit_list.insert(0, Self::staged_commit_entry());
         }
-        if has_unstaged_changes {
+        if rows.unstaged {
             self.commit_list.insert(0, Self::unstaged_commit_entry());
         }
-        self.commit_list_cursor = 0;
+        self.commit_list_cursor = Self::initial_selector_cursor(&self.commit_list, change_status);
+        self.worktree_status = Some(change_status);
         self.commit_list_scroll_offset = 0;
         self.commit_selection_range = None;
         self.visible_commit_count = self.commit_list.len();
@@ -236,6 +248,7 @@ impl App {
 
     pub fn exit_commit_select_mode(&mut self) -> Result<()> {
         self.input_mode = InputMode::Normal;
+        self.selector_opened_from_review = false;
 
         // If we have review commits, restore the inline selector state
         if !self.review_commits.is_empty() {
@@ -264,11 +277,12 @@ impl App {
                 self.vcs.as_ref(),
                 &self.vcs_info.root_path,
                 highlighter,
-                self.path_filter.as_deref(),
+                self.diff_load_options(),
             ) {
                 Ok(diff_files) => {
                     self.diff_files = diff_files;
                     self.diff_source = DiffSource::StagedAndUnstaged;
+                    self.revision_review = None;
 
                     // Update session for new files
                     for file in &self.diff_files {
@@ -443,8 +457,15 @@ impl App {
         let session_ref = summary.session_ref.clone();
         let slug = summary.slug.clone();
         // The store re-checks whether another tuicr has the session open at
-        // delete time; the row's `active` flag dates from the listing.
-        let outcome = match crate::review_store::ReviewStore::new().delete_review(&session_ref) {
+        // delete time; the row's `active` flag dates from the listing. This
+        // process may hold the session itself, so ask for a delete that
+        // ignores its own registration, then drop the in-memory review.
+        let deleting_current = self.session_path.as_deref().is_some_and(|tracked| {
+            crate::persistence::storage::normalize_path_for_comparison(tracked)
+                == crate::persistence::storage::normalize_path_for_comparison(session_ref.path())
+        });
+        let outcome = match crate::review_store::ReviewStore::new().delete_open_review(&session_ref)
+        {
             Ok(outcome) => outcome,
             Err(e) => {
                 self.set_error(format!("Failed to delete review: {e}"));
@@ -458,10 +479,19 @@ impl App {
                 self.set_message("That review is open in another tuicr — close it first");
                 return;
             }
-            DeleteOutcome::Deleted => self.set_message(format!("Deleted review {slug}")),
+            DeleteOutcome::Deleted => {
+                if deleting_current {
+                    self.forget_deleted_session(session_ref.path());
+                }
+                self.set_message(format!("Deleted review {slug}"));
+            }
             // Already gone on disk: the store pruned its manifest entry, so
             // just drop the stale row rather than report an error.
-            DeleteOutcome::Missing => {}
+            DeleteOutcome::Missing => {
+                if deleting_current {
+                    self.forget_deleted_session(session_ref.path());
+                }
+            }
         }
         self.sessions_tab.remove_row(index);
         self.sessions_tab
@@ -511,9 +541,9 @@ impl App {
                 self.load_commit_range_selection(ordered_ids, commits)
             }
             SessionDiffSource::WorkingTree => self.load_working_tree_selection(),
-            SessionDiffSource::Unstaged => self.load_unstaged_selection(),
-            SessionDiffSource::Staged => self.load_staged_selection(),
-            SessionDiffSource::StagedAndUnstaged => self.load_staged_and_unstaged_selection(),
+            SessionDiffSource::Unstaged => self.load_unstaged_selection(false),
+            SessionDiffSource::Staged => self.load_staged_selection(false),
+            SessionDiffSource::StagedAndUnstaged => self.load_staged_and_unstaged_selection(false),
             SessionDiffSource::WorkingTreeAndCommits
             | SessionDiffSource::StagedUnstagedAndCommits => {
                 let Some(commits) = self.session_range_commits(&session)? else {
@@ -530,10 +560,12 @@ impl App {
                     highlighter,
                     self.path_filter.as_deref(),
                 )?;
-                if change_status.staged {
+                self.worktree_status = Some(change_status);
+                let rows = Self::worktree_row_status(self.vcs_info.vcs_type, change_status);
+                if rows.staged {
                     commits.push(Self::staged_commit_entry());
                 }
-                if change_status.unstaged {
+                if rows.unstaged {
                     commits.push(Self::unstaged_commit_entry());
                 }
                 self.load_staged_unstaged_and_commits_selection(ordered_ids, commits)
@@ -629,10 +661,25 @@ impl App {
         self.review_commits.len() > 1 && !matches!(&self.diff_source, DiffSource::WorkingTree)
     }
 
+    /// Apply config `show_commits`: remember it for every review opened later
+    /// and hide the pane of the review already loaded at startup.
+    pub fn apply_show_commits_config(&mut self, show: bool) {
+        self.show_commits_on_open = show;
+        if !show {
+            self.show_commit_selector = false;
+            if self.focused_panel == FocusedPanel::CommitSelector {
+                self.focused_panel = FocusedPanel::Diff;
+            }
+        }
+    }
+
     /// Toggle the inline commit selector's visibility. When hiding it while it
     /// is focused, move focus back to the diff so input keeps flowing.
     pub fn toggle_commit_selector(&mut self) {
-        let visible = !self.show_commit_selector;
+        self.set_commit_selector_visible(!self.show_commit_selector);
+    }
+
+    pub fn set_commit_selector_visible(&mut self, visible: bool) {
         self.show_commit_selector = visible;
         if !visible && self.focused_panel == FocusedPanel::CommitSelector {
             self.focused_panel = FocusedPanel::Diff;
@@ -837,6 +884,19 @@ impl App {
         Some(set)
     }
 
+    /// The loaded diff and the commit scope it shows, for
+    /// `[export] code_context`.
+    pub fn export_diff(&self) -> crate::output::ExportDiff<'_> {
+        crate::output::ExportDiff {
+            files: &self.diff_files,
+            subset_loaded: Self::is_strict_commit_selection(
+                self.commit_selection_range,
+                self.review_commits.len(),
+            ),
+            single_commit: self.commit_id_for_new_comment(),
+        }
+    }
+
     /// Whether a comment should be visible given the current commit
     /// selection. A comment with `commit_id == None` (legacy or made
     /// against the full cumulative diff) is always visible. Otherwise it
@@ -878,6 +938,21 @@ impl App {
             .get(start)
             .filter(|c| !Self::is_special_commit(c))
             .map(|c| c.id.clone())
+    }
+
+    /// Commit to stamp on a new comment anchored to `path`.
+    ///
+    /// Draft files stay visible across every commit selection, so their
+    /// comments must not be scoped to the commit narrowed at the time.
+    pub(in crate::app) fn commit_id_for_new_comment_on(&self, path: &Path) -> Option<String> {
+        if self
+            .revision_draft_paths()
+            .iter()
+            .any(|draft| draft == path)
+        {
+            return None;
+        }
+        self.commit_id_for_new_comment()
     }
 
     pub(in crate::app) fn set_pr_last_reviewed_commit_from_metadata(
@@ -1036,15 +1111,15 @@ impl App {
         }
 
         if selected_staged && selected_unstaged {
-            return self.load_staged_and_unstaged_selection().map(|_| ());
+            return self.load_staged_and_unstaged_selection(true).map(|_| ());
         }
 
         if selected_staged {
-            return self.load_staged_selection().map(|_| ());
+            return self.load_staged_selection(true).map(|_| ());
         }
 
         if selected_unstaged {
-            return self.load_unstaged_selection().map(|_| ());
+            return self.load_unstaged_selection(true).map(|_| ());
         }
 
         self.load_commit_range_selection(selected_ids, selected_commits)
@@ -1087,7 +1162,11 @@ impl App {
 
         // Update app state
         self.diff_files = diff_files;
+        if !self.revision_draft_paths().is_empty() {
+            self.diff_watch_reload = None;
+        }
         self.diff_source = DiffSource::CommitRange(selected_ids);
+        self.revision_review = None;
         self.input_mode = InputMode::Normal;
 
         // Reset navigation state
@@ -1123,10 +1202,18 @@ impl App {
             return Ok(());
         };
 
+        let fetch_source = Self::source_for_commit_subrange(&self.review_commits, start, end);
+        // Only pure commit ranges are immutable; selections touching staged or
+        // unstaged rows can change externally without altering the row list.
+        let cacheable = matches!(fetch_source, DiffSource::CommitRange(_));
+
         // Each branch decides only where the files come from. The install runs
         // once, below, so no branch can forget a step of it. Session
         // registration went missing that way.
-        let diff_files = match self.cached_selection_diff(start, end) {
+        let diff_files = match cacheable
+            .then(|| self.cached_selection_diff(start, end))
+            .flatten()
+        {
             Some(files) => files,
             // Load diff for selected subrange. `source_for_commit_subrange`
             // holds the one copy of "which diff does this selection mean",
@@ -1134,26 +1221,32 @@ impl App {
             // can never disagree about it. An empty result is not an error
             // here: a subrange can legitimately contain no changes.
             None => {
-                let fetch_source =
-                    Self::source_for_commit_subrange(&self.review_commits, start, end);
                 let highlighter = self.theme.syntax_highlighter();
                 let fetched = match Self::fetch_diff_files_for_source(
                     self.vcs.as_ref(),
                     &self.vcs_info.root_path,
                     &fetch_source,
+                    self.revision_review.as_ref().map(|review| &review.range),
                     highlighter,
-                    self.path_filter.as_deref(),
+                    self.diff_load_options(),
                 ) {
                     Ok(files) => files,
                     Err(TuicrError::NoChanges) => Vec::new(),
                     Err(e) => return Err(e),
                 };
-                self.commit_diff_cache.insert((start, end), fetched.clone());
+                if cacheable {
+                    self.commit_diff_cache.insert((start, end), fetched.clone());
+                }
                 fetched
             }
         };
 
-        self.diff_files = diff_files;
+        self.diff_files = Self::append_revision_drafts(
+            Ok(diff_files),
+            &self.vcs_info.root_path,
+            self.revision_draft_paths(),
+            self.theme.syntax_highlighter(),
+        )?;
 
         // Register the files in the session. `r`, `R` and the comment path all
         // look a file up here, so a file reachable only through a narrowed

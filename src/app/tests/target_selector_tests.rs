@@ -361,6 +361,8 @@ struct FakeForgeBackend {
     commits: Vec<crate::forge::traits::PullRequestCommit>,
     review_metadata: PullRequestReviewMetadata,
     range_patch: Option<String>,
+    file_lines_requests:
+        std::sync::Arc<std::sync::Mutex<Vec<crate::forge::traits::ForgeFileLinesRequest>>>,
     line_count_requests: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
 }
 
@@ -372,6 +374,7 @@ impl FakeForgeBackend {
             commits: Vec::new(),
             review_metadata: PullRequestReviewMetadata::default(),
             range_patch: None,
+            file_lines_requests: Default::default(),
             line_count_requests: Default::default(),
         }
     }
@@ -398,9 +401,19 @@ impl crate::forge::traits::ForgeBackend for FakeForgeBackend {
     }
     fn fetch_file_lines(
         &self,
-        _request: crate::forge::traits::ForgeFileLinesRequest,
+        request: crate::forge::traits::ForgeFileLinesRequest,
     ) -> Result<Vec<crate::model::DiffLine>> {
-        Ok(Vec::new())
+        let start = request.start_line;
+        self.file_lines_requests.lock().unwrap().push(request);
+        Ok(vec![DiffLine {
+            origin: LineOrigin::Context,
+            content: "from-forge".to_string(),
+            old_lineno: Some(start),
+            new_lineno: Some(start),
+            raw_content: None,
+            highlighted_spans: None,
+            stage: None,
+        }])
     }
     fn file_line_count(&self, request: crate::forge::traits::ForgeFileLinesRequest) -> Result<u32> {
         self.line_count_requests.lock().unwrap().push(request.path);
@@ -471,6 +484,7 @@ fn should_default_to_local_tab_after_build() {
 #[test]
 fn should_cycle_between_local_and_pull_requests_on_tab_keypress() {
     // given
+    let _no_spawn = crate::app::pr::SuppressPrBackgroundSpawns::new();
     let mut app = build_app();
     app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
@@ -487,6 +501,7 @@ fn should_cycle_between_local_and_pull_requests_on_tab_keypress() {
 #[test]
 fn should_transition_pr_tab_to_loading_on_first_visit() {
     // given
+    let _no_spawn = crate::app::pr::SuppressPrBackgroundSpawns::new();
     let mut app = build_app();
     app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
@@ -495,9 +510,6 @@ fn should_transition_pr_tab_to_loading_on_first_visit() {
     // then — a background fetch is in flight
     assert!(app.pr_tab.is_loading());
     assert!(app.pr_load_rx.is_some());
-    // The spawned thread holds a backend that may fail without a real
-    // `gh` binary; cancel by dropping the receiver to avoid touching it.
-    app.pr_load_rx = None;
 }
 
 #[test]
@@ -744,6 +756,26 @@ fn should_preserve_persisted_commit_range_over_since_last_review_default() {
     assert_eq!(app.pr_last_reviewed_commit_index, Some(1));
     assert!(message.is_none());
     assert_eq!(app.focused_panel, FocusedPanel::Diff);
+}
+
+#[test]
+fn should_keep_the_pr_commit_pane_hidden_when_show_commits_is_false() {
+    // given `show_commits = false`
+    let mut app = build_app();
+    app.apply_show_commits_config(false);
+    let commits = vec![
+        sample_pr_commit("c3", "third"),
+        sample_pr_commit("c2", "second"),
+        sample_pr_commit("c1", "first"),
+    ];
+
+    // when a multi-commit PR installs its selector
+    app.apply_pr_commit_selector(commits, PullRequestReviewMetadata::default());
+
+    // then the pane stays hidden but the commits are still cyclable
+    assert!(!app.show_commit_selector);
+    assert_eq!(app.review_commits.len(), 3);
+    assert_eq!(app.commit_selection_range, Some((0, 2)));
 }
 
 #[test]
@@ -1398,42 +1430,76 @@ fn should_warn_when_opening_closed_pr() {
 
 #[test]
 fn should_surface_pr_open_error_into_selector_state() {
-    // given a backend that fails at get_pull_request
+    // given a selector with a loaded PR list and an in-flight async open
+    // whose backend fails at get_pull_request
     let mut app = build_app();
-    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
+    let repo = ForgeRepository::github("github.com", "agavra", "tuicr");
+    app.forge_repository = Some(repo.clone());
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     let summary = sample_pr(42, "boom");
     app.pr_tab
         .apply_initial_load(Ok((vec![summary.clone()], false)));
     app.target_tab = TargetTab::PullRequests;
-    let backend = Box::new(FailingForgeBackend);
-    // when
-    let result = app.open_pr_with_backend(&summary, backend, None);
-    // then
-    assert!(result.is_err());
-    // diff source did not switch
+
+    let request = crate::app::PrOpenRequest {
+        repository: repo.clone(),
+        pr_number: summary.number,
+        started_at: std::time::Instant::now(),
+    };
+    app.pr_open_state = Some(request.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.pr_open_rx = Some(rx);
+
+    let target = crate::forge::traits::PullRequestTarget::with_repository(
+        repo,
+        summary.number,
+        summary.number.to_string(),
+    );
+    let outcome = crate::forge::pr_open::fetch_pr_data(&FailingForgeBackend, target)
+        .map_err(|e| e.to_string());
+    tx.send(crate::app::PrOpenEvent::Done {
+        request,
+        result: outcome,
+    })
+    .unwrap();
+
+    // when the main loop polls the failed open event
+    app.poll_pr_open_events();
+
+    // then — diff source did not switch, in-flight state cleared, selector list
+    // stays loaded, and the backend error is surfaced in the message bar
     assert!(matches!(app.diff_source, DiffSource::WorkingTree));
+    assert!(app.pr_open_state.is_none());
+    assert!(app.pr_open_rx.is_none());
+    assert!(matches!(app.pr_tab, PullRequestsTab::Loaded { .. }));
+    let msg = app
+        .message
+        .as_ref()
+        .expect("expected error message after failed PR open");
+    assert!(matches!(msg.message_type, MessageType::Error));
+    assert!(
+        msg.content.contains("PR #42") && msg.content.contains("simulated network failure"),
+        "unexpected error message: {msg:?}"
+    );
 }
 
 #[test]
 fn should_route_context_expansion_to_forge_provider_in_pr_mode() {
-    // given an app in PR mode with a counting fake backend
+    // given an app in PR mode with a recording fake forge backend
     let mut app = build_app();
     let summary = sample_pr(7, "ctx");
+    let details = test_pr_details(7, "ctx");
+    let expected_head_sha = details.head_sha.clone();
     let backend = Box::new(FakeForgeBackend::open_pr_details(
-        test_pr_details(7, "ctx"),
+        details,
         crate::forge::github::gh::tests_fixture::SIMPLE_PATCH.to_string(),
     ));
+    let recorded = std::sync::Arc::clone(&backend.file_lines_requests);
     app.open_pr_with_backend(&summary, backend, None).unwrap();
-    // when we ask for a context provider
-    // (we can't easily trigger a real gap expansion without setting up
-    //  the full diff state, so instead we assert by construction)
+
+    // when we ask for a context provider and fetch lines for a Modified file
     let provider = app.context_provider();
-    // then — explicitly: the provider is the forge variant. We probe by
-    // calling fetch with a Modified file and asserting the forge backend
-    // recorded a head-side request via its trait method. The
-    // FakeForgeBackend just returns empty; we're verifying routing.
     let res = provider
         .fetch_context_lines(
             None,
@@ -1443,11 +1509,16 @@ fn should_route_context_expansion_to_forge_provider_in_pr_mode() {
             3,
         )
         .unwrap();
-    // The fake forge returns empty by default — the *call* succeeded
-    // (no error from a VCS backend would have meant VCS routing). The
-    // key signal: this didn't go through the VCS backend (DummyVcs
-    // doesn't implement fetch_context_lines and would have panicked).
-    assert!(res.is_empty());
+
+    // then — the request actually hit FakeForgeBackend (not DummyVcs/PrNoopVcs)
+    // and returned the forge-provided lines
+    assert_eq!(res.len(), 1);
+    assert_eq!(res[0].content, "from-forge");
+    let requests = recorded.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, PathBuf::from("src/lib.rs"));
+    assert_eq!(requests[0].head_sha, expected_head_sha);
+    assert_eq!((requests[0].start_line, requests[0].end_line), (1, 3));
 }
 
 #[test]
@@ -2644,8 +2715,58 @@ fn should_block_q_when_unsaved_comments_exist() {
 }
 
 #[test]
+fn should_stay_open_on_clipq_when_nothing_to_copy() {
+    // given: a session without comments
+    let mut app = build_app();
+    app.command_buffer = "clipq".to_string();
+
+    // when
+    crate::handler::handle_command_action(&mut app, crate::input::Action::SubmitInput);
+
+    // then
+    assert!(!app.should_quit);
+    assert_eq!(
+        app.message.as_ref().map(|m| m.message_type.clone()),
+        Some(MessageType::Warning)
+    );
+}
+
+#[test]
+fn should_export_and_quit_on_clipq_with_unsaved_changes() {
+    // given: a comment and an unsaved change; `--stdout` keeps the test off the
+    // system clipboard
+    let mut app = build_app();
+    let path = PathBuf::from("src/main.rs");
+    app.session.add_file(path.clone(), FileStatus::Modified, 0);
+    app.session
+        .get_file_mut(&path)
+        .unwrap()
+        .add_file_comment(crate::model::Comment::new(
+            "needs work".to_string(),
+            crate::model::CommentType::from_id("note"),
+            None,
+        ));
+    app.dirty = true;
+    app.output_to_stdout = true;
+    app.command_buffer = "clipq".to_string();
+
+    // when
+    crate::handler::handle_command_action(&mut app, crate::input::Action::SubmitInput);
+
+    // then: exported and quitting, with the change still unsaved
+    assert!(app.should_quit);
+    assert!(
+        app.pending_stdout_output
+            .as_ref()
+            .is_some_and(|out| out.contains("needs work"))
+    );
+    assert!(app.dirty);
+}
+
+#[test]
 fn should_open_pr_selector_on_prs_command() {
     // given
+    let _no_spawn = crate::app::pr::SuppressPrBackgroundSpawns::new();
     let mut app = build_app();
     app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
@@ -2655,8 +2776,7 @@ fn should_open_pr_selector_on_prs_command() {
     // then
     assert_eq!(app.target_tab, TargetTab::PullRequests);
     assert_eq!(app.input_mode, InputMode::CommitSelect);
-    // Cancel the background fetch handle to avoid surprising real `gh` calls.
-    app.pr_load_rx = None;
+    assert!(app.pr_load_rx.is_some());
 }
 
 #[test]
@@ -2823,6 +2943,7 @@ fn loaded_pr_tab(pr_list: Vec<PullRequestSummary>) -> PullRequestsTab {
 #[test]
 fn should_set_pr_open_state_and_spawn_when_pressing_enter_on_a_pr_row() {
     // given a loaded PR tab and no in-flight open
+    let _no_spawn = crate::app::pr::SuppressPrBackgroundSpawns::new();
     let mut app = build_app();
     app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = loaded_pr_tab(vec![sample_pr(42, "boom")]);
@@ -2832,13 +2953,9 @@ fn should_set_pr_open_state_and_spawn_when_pressing_enter_on_a_pr_row() {
     // then
     assert!(handled);
     assert!(app.pr_open_state.is_some());
+    assert!(app.pr_open_rx.is_some());
     let state = app.pr_open_state.as_ref().unwrap();
     assert_eq!(state.pr_number, 42);
-    // Drop the receiver so the spawned thread's tx send is a no-op
-    // when it completes (the real `gh` call would block; this test
-    // does not wait for it).
-    app.pr_open_rx = None;
-    app.pr_open_state = None;
 }
 
 #[test]
@@ -3223,6 +3340,7 @@ fn should_keep_locked_comments_when_only_the_sync_summary_fetch_fails() {
 
 #[test]
 fn configured_comments_visibility_seeds_a_fresh_pr_session() {
+    let _reviews = TestReviewsDir::new();
     let mut app = build_app();
     app.initial_comments_visibility = Some(PrCommentsVisibility::All);
     let summary = sample_pr(42, "answer");
@@ -4495,7 +4613,7 @@ fn should_list_local_commits_after_entering_pr_mode() {
 
     // then the checkout's commits are listed
     assert_eq!(app.input_mode, InputMode::CommitSelect);
-    assert_eq!(app.commit_list.len(), 2);
+    assert_eq!(app.commit_list.len(), 4);
     // and the PR stays active behind the selector
     assert!(
         app.vcs_info
@@ -4534,7 +4652,7 @@ fn should_keep_the_pr_backend_when_a_local_load_finds_nothing() {
     );
     // and the checkout is still reachable afterwards
     app.enter_target_selector(TargetTab::Local).unwrap();
-    assert_eq!(app.commit_list.len(), 2);
+    assert_eq!(app.commit_list.len(), 4);
     drop(dir);
 }
 
@@ -4622,7 +4740,7 @@ fn should_page_local_history_after_entering_pr_mode() {
     // given a PR opened from a checkout with 25 commits
     let (mut app, _dir, _reviews) = app_in_pr_mode_with_commits(25);
     app.enter_target_selector(TargetTab::Local).unwrap();
-    assert_eq!(app.commit_list.len(), VISIBLE_COMMIT_COUNT);
+    assert_eq!(app.commit_list.len(), VISIBLE_COMMIT_COUNT + 2);
     assert!(app.has_more_commit);
 
     // when the list is expanded past the first page
@@ -4631,7 +4749,7 @@ fn should_page_local_history_after_entering_pr_mode() {
 
     // then older commits were fetched and the PR backend is back in place
     assert!(app.commit_list.len() > VISIBLE_COMMIT_COUNT);
-    assert_eq!(app.commit_list[VISIBLE_COMMIT_COUNT].id, "c10");
+    assert_eq!(app.commit_list[VISIBLE_COMMIT_COUNT + 2].id, "c10");
     assert!(
         app.vcs_info
             .root_path
@@ -4688,6 +4806,8 @@ fn should_record_the_startup_vcs_options_for_cli_pr_startup() {
     )
     .unwrap();
     let configured = VcsOpenOptions {
+        include_untracked: false,
+        staged_markers: false,
         git_backend_preference: GitBackendPreference::Cli,
         diff_whitespace_mode: DiffWhitespaceMode::IgnoreAll,
     };
@@ -4842,7 +4962,7 @@ fn should_not_quit_on_zz_when_save_fails() {
     std::fs::write(&blocker, "x").unwrap();
     crate::persistence::storage::set_test_reviews_dir(Some(blocker.join("reviews")));
 
-    crate::handler::handle_write_and_quit(&mut app);
+    crate::handler::dispatch_action(&mut app, crate::input::Action::ExportQuit);
     crate::persistence::storage::set_test_reviews_dir(None);
 
     assert!(!app.should_quit);
@@ -4858,7 +4978,138 @@ fn should_quit_on_zz_when_save_succeeds() {
     app.session
         .add_file(PathBuf::from("a.rs"), FileStatus::Modified, 0);
 
-    crate::handler::handle_write_and_quit(&mut app);
+    crate::handler::dispatch_action(&mut app, crate::input::Action::ExportQuit);
 
     assert!(app.should_quit);
+}
+
+#[test]
+fn pr_list_query_carries_pr_search_on_first_and_later_pages() {
+    use crate::forge::selector::PR_PAGE_SIZE;
+    use crate::forge::traits::PullRequestListScope;
+
+    // given
+    let mut app = build_app();
+    app.forge_config.pr_search = Some("review-requested:@me draft:false".to_string());
+    let repo = ForgeRepository::github("github.com", "agavra", "tuicr");
+
+    // when
+    let first = app.pr_list_query(repo.clone(), PullRequestListScope::ReviewRequested, 0);
+    let second = app.pr_list_query(
+        repo.clone(),
+        PullRequestListScope::ReviewRequested,
+        PR_PAGE_SIZE,
+    );
+
+    // then
+    assert_eq!(first.already_loaded, 0);
+    assert_eq!(second.already_loaded, PR_PAGE_SIZE);
+    for query in [&first, &second] {
+        assert_eq!(query.repository, repo);
+        assert_eq!(query.page_size, PR_PAGE_SIZE);
+        assert_eq!(query.scope, PullRequestListScope::ReviewRequested);
+        assert_eq!(
+            query.search.as_deref(),
+            Some("review-requested:@me draft:false")
+        );
+    }
+}
+
+#[test]
+fn pr_list_query_leaves_search_unset_without_pr_search() {
+    use crate::forge::traits::PullRequestListScope;
+
+    // given
+    let app = build_app();
+    let repo = ForgeRepository::github("github.com", "agavra", "tuicr");
+
+    // when
+    let query = app.pr_list_query(repo, PullRequestListScope::ReviewRequested, 0);
+
+    // then
+    assert_eq!(query.search, None);
+}
+
+#[test]
+fn pr_scope_label_names_the_review_scope_search_when_pr_search_applies() {
+    use crate::forge::traits::{ForgeKind, PullRequestListScope};
+
+    // given
+    let github = ForgeRepository::github("github.com", "agavra", "tuicr");
+    let gitlab = ForgeRepository {
+        kind: ForgeKind::GitLab,
+        ..github.clone()
+    };
+    let mut app = build_app();
+    app.forge_config.pr_search = Some("review-requested:@me draft:false".to_string());
+
+    // when / then: GitHub runs the configured search
+    app.pr_tab = PullRequestsTab::new(Some(github.clone()));
+    assert_eq!(
+        app.pr_scope_label(PullRequestListScope::ReviewRequested),
+        "search"
+    );
+    assert_eq!(
+        app.pr_scope_label(PullRequestListScope::PersonallyRequested),
+        "requested (me)"
+    );
+    assert_eq!(app.pr_scope_label(PullRequestListScope::Open), "all");
+
+    // other forges ignore pr_search, so the label stays
+    app.pr_tab = PullRequestsTab::new(Some(gitlab));
+    assert_eq!(
+        app.pr_scope_label(PullRequestListScope::ReviewRequested),
+        "requested"
+    );
+
+    // no pr_search keeps the default label on GitHub
+    app.forge_config.pr_search = None;
+    app.pr_tab = PullRequestsTab::new(Some(github));
+    assert_eq!(
+        app.pr_scope_label(PullRequestListScope::ReviewRequested),
+        "requested"
+    );
+}
+
+#[test]
+fn esc_exits_target_selector_opened_from_active_review() {
+    // given — an active review in Normal mode
+    let mut app = build_app();
+    app.input_mode = InputMode::Normal;
+    app.enter_target_selector(TargetTab::Sessions).unwrap();
+    assert_eq!(app.input_mode, InputMode::CommitSelect);
+    assert_eq!(app.commit_selection_range, None);
+
+    // when — pressing Esc in the target selector
+    crate::handler::handle_commit_select_action(&mut app, crate::input::Action::ExitMode);
+
+    // then — returns to the active review
+    assert_eq!(app.input_mode, InputMode::Normal);
+}
+
+#[test]
+fn esc_stays_in_startup_target_selector_without_selection() {
+    // given — startup selector (not opened from an active review)
+    let mut app = build_app();
+    app.input_mode = InputMode::CommitSelect;
+    app.commit_selection_range = None;
+
+    // when — pressing Esc
+    crate::handler::handle_commit_select_action(&mut app, crate::input::Action::ExitMode);
+
+    // then — stays in selector instead of showing an empty diff
+    assert_eq!(app.input_mode, InputMode::CommitSelect);
+}
+
+#[test]
+fn poll_pr_draft_delete_clears_receiver_on_disconnect() {
+    let mut app = build_app();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.pr_draft_delete_rx = Some(rx);
+    drop(tx);
+
+    app.poll_pr_draft_delete_events();
+
+    assert!(app.pr_draft_delete_rx.is_none());
+    assert!(!app.has_pending_pr_work());
 }

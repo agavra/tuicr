@@ -139,11 +139,11 @@ impl App {
         }
         let local = self.parked_vcs.take().or_else(|| {
             let root = self.local_repo_root.as_deref()?;
-            let options = self.vcs_open_options.clone();
+            let options = &self.vcs_open_options;
             let vcs = crate::vcs::detect_vcs_in(
                 root,
                 options.git_backend_preference,
-                options.diff_whitespace_mode,
+                options.diff_options(),
             )
             .ok()?;
             let info = vcs.info().clone();
@@ -712,8 +712,11 @@ impl App {
         if let Some(line) = request.restore_overview_cursor {
             self.diff_state.cursor_line = line;
             self.ensure_cursor_visible();
+            // The restored cursor wins over a deferred minimal-mode landing.
+            self.pending_minimal_ui_start = false;
         } else if let Some(anchor) = &request.anchor {
             self.restore_pr_cursor_to_anchor(anchor);
+            self.pending_minimal_ui_start = false;
         }
         // A reload can shrink the diff; a stale cursor left past the new end
         // (same-head branch, or a restored overview line captured from the
@@ -892,6 +895,43 @@ impl App {
         Ok(head_changed)
     }
 
+    /// The list request for one page of the Pull Requests tab. The first
+    /// page and every "load more" page carry the configured
+    /// `forge.pr_search`; the backend decides whether its scope reads it.
+    pub(in crate::app) fn pr_list_query(
+        &self,
+        repository: ForgeRepository,
+        scope: crate::forge::traits::PullRequestListScope,
+        already_loaded: usize,
+    ) -> crate::forge::traits::PullRequestListQuery {
+        crate::forge::traits::PullRequestListQuery {
+            repository,
+            already_loaded,
+            page_size: crate::forge::selector::PR_PAGE_SIZE,
+            scope,
+            search: self.forge_config.pr_search.clone(),
+        }
+    }
+
+    /// Name of a PR list scope as the selector shows it. The review scope
+    /// reads `search` when a `forge.pr_search` query replaces
+    /// `review-requested:@me`, which only GitHub applies.
+    pub fn pr_scope_label(
+        &self,
+        scope: crate::forge::traits::PullRequestListScope,
+    ) -> &'static str {
+        use crate::forge::traits::{ForgeKind, PullRequestListScope};
+        let custom_search = self.forge_config.pr_search.is_some()
+            && self
+                .pr_tab
+                .repository()
+                .is_some_and(|repo| repo.kind == ForgeKind::GitHub);
+        match scope {
+            PullRequestListScope::ReviewRequested if custom_search => "search",
+            other => other.label(),
+        }
+    }
+
     /// Spawn a background thread that fetches the initial PR list. The
     /// resulting `PrLoadEvent::Initial` is delivered through `pr_load_rx`
     /// and applied in the main loop via `poll_pr_load_events`.
@@ -907,14 +947,20 @@ impl App {
         skip_resolution: bool,
         scope: crate::forge::traits::PullRequestListScope,
     ) {
-        use crate::forge::selector::PR_PAGE_SIZE;
-        use crate::forge::traits::{ForgeKind, PullRequestListQuery};
+        use crate::forge::traits::ForgeKind;
 
         let (tx, rx) = std::sync::mpsc::channel();
         self.pr_load_rx = Some(rx);
 
+        #[cfg(test)]
+        if pr_bg_spawn_suppressed() {
+            park_test_pr_load_tx(tx);
+            return;
+        }
+
         let show_pr_checks = self.show_pr_checks;
         let show_pr_comments = self.show_pr_comments;
+        let mut query = self.pr_list_query(origin.clone(), scope, 0);
         std::thread::spawn(move || {
             // Canonical resolution (fork parent lookup) is GitHub-only.
             let canonical = if skip_resolution || origin.kind != ForgeKind::GitHub {
@@ -926,8 +972,7 @@ impl App {
                 resolve_canonical_repository(&origin, override_repo.as_ref(), &runner)
             };
             let backend = create_forge_backend(&canonical, None, show_pr_checks, show_pr_comments);
-            let query =
-                PullRequestListQuery::first_page_with_scope(canonical.clone(), PR_PAGE_SIZE, scope);
+            query.repository = canonical.clone();
             let result = backend
                 .list_pull_requests(query)
                 .map(|page| (page.pull_requests, page.has_more))
@@ -943,22 +988,15 @@ impl App {
         scope: crate::forge::traits::PullRequestListScope,
         already_loaded: usize,
     ) {
-        use crate::forge::selector::PR_PAGE_SIZE;
-        use crate::forge::traits::PullRequestListQuery;
-
         let (tx, rx) = std::sync::mpsc::channel();
         self.pr_load_rx = Some(rx);
 
         let show_pr_checks = self.show_pr_checks;
         let show_pr_comments = self.show_pr_comments;
+        let query = self.pr_list_query(repository, scope, already_loaded);
         std::thread::spawn(move || {
-            let backend = create_forge_backend(&repository, None, show_pr_checks, show_pr_comments);
-            let query = PullRequestListQuery {
-                repository,
-                already_loaded,
-                page_size: PR_PAGE_SIZE,
-                scope,
-            };
+            let backend =
+                create_forge_backend(&query.repository, None, show_pr_checks, show_pr_comments);
             let result = backend
                 .list_pull_requests(query)
                 .map(|page| (page.pull_requests, page.has_more))
@@ -1107,6 +1145,12 @@ impl App {
 
         let (tx, rx) = std::sync::mpsc::channel();
         self.pr_open_rx = Some(rx);
+
+        #[cfg(test)]
+        if pr_bg_spawn_suppressed() {
+            park_test_pr_open_tx(tx);
+            return;
+        }
 
         let summary_repo = repository.clone();
         let pr_number = number;
@@ -1425,8 +1469,17 @@ impl App {
             .forge_backend
             .as_deref()
             .and_then(|b| b.local_checkout_path());
-        let details = match &self.diff_source {
-            DiffSource::PullRequest(pr) => crate::forge::traits::PullRequestDetails {
+        let Some(details) = self.open_pr_details() else {
+            return;
+        };
+        self.spawn_pr_threads_fetch(&details, local_checkout);
+    }
+
+    /// The open PR's details as far as a backend call needs them, rebuilt from
+    /// the diff source. `None` outside PR mode.
+    fn open_pr_details(&self) -> Option<crate::forge::traits::PullRequestDetails> {
+        match &self.diff_source {
+            DiffSource::PullRequest(pr) => Some(crate::forge::traits::PullRequestDetails {
                 repository: pr.key.repository.clone(),
                 number: pr.key.number,
                 title: pr.title.clone(),
@@ -1443,10 +1496,124 @@ impl App {
                 closed: pr.closed,
                 merged_at: None,
                 diff_start_sha: None,
-            },
-            _ => return,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The draft comment under the cursor that the open forge lets its author
+    /// delete: the comment's id, when the cursor is on a remote draft and the
+    /// backend can remove it.
+    pub fn deletable_remote_draft_at_cursor(&self) -> Option<String> {
+        if !self.forge_backend.as_deref()?.can_delete_draft_comments() {
+            return None;
+        }
+        let Some(AnnotatedLine::RemoteThreadLine {
+            thread_idx,
+            comment_idx,
+        }) = self.line_annotations.get(self.diff_state.cursor_line)
+        else {
+            return None;
         };
-        self.spawn_pr_threads_fetch(&details, local_checkout);
+        self.forge_review_threads
+            .get(*thread_idx)?
+            .comments
+            .get(*comment_idx)
+            .filter(|comment| comment.is_draft)
+            .map(|comment| comment.id.clone())
+    }
+
+    /// `dd` on a remote draft: ask before deleting it, since the forge keeps
+    /// no copy. Returns false when the cursor is not on a deletable draft.
+    pub fn begin_remote_draft_delete(&mut self) -> bool {
+        if self.pr_draft_delete_rx.is_some() {
+            self.set_message("A draft deletion is already in progress");
+            return true;
+        }
+        let Some(comment_id) = self.deletable_remote_draft_at_cursor() else {
+            return false;
+        };
+        self.pending_draft_delete = Some(comment_id);
+        self.enter_confirm_mode(ConfirmAction::DeleteRemoteDraft);
+        true
+    }
+
+    /// Answer to the confirmation: delete the draft on the forge in the
+    /// background. The local copy is never edited; the threads are fetched
+    /// again once the forge has answered.
+    pub fn spawn_remote_draft_delete(&mut self) {
+        let Some(comment_id) = self.pending_draft_delete.take() else {
+            return;
+        };
+        let Some(details) = self.open_pr_details() else {
+            return;
+        };
+        let local_checkout = self
+            .forge_backend
+            .as_deref()
+            .and_then(|b| b.local_checkout_path());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pr_draft_delete_rx = Some(rx);
+        self.set_message("Deleting draft comment…");
+
+        let show_pr_checks = self.show_pr_checks;
+        let show_pr_comments = self.show_pr_comments;
+        std::thread::spawn(move || {
+            let backend = create_forge_backend(
+                &details.repository,
+                local_checkout,
+                show_pr_checks,
+                show_pr_comments,
+            );
+            let result = backend
+                .delete_draft_comment(&details, &comment_id)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(PrDraftDeleteEvent::Done {
+                repository: details.repository,
+                pr_number: details.number,
+                head_sha: details.head_sha,
+                result,
+            });
+        });
+    }
+
+    /// Apply the result of a background draft deletion. A result for a PR the
+    /// user has since left is dropped.
+    pub fn poll_pr_draft_delete_events(&mut self) {
+        let Some(rx) = self.pr_draft_delete_rx.as_ref() else {
+            return;
+        };
+        let PrDraftDeleteEvent::Done {
+            repository,
+            pr_number,
+            head_sha,
+            result,
+        } = match rx.try_recv() {
+            Ok(event) => event,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.pr_draft_delete_rx = None;
+                return;
+            }
+        };
+        self.pr_draft_delete_rx = None;
+        let still_open = matches!(
+            &self.diff_source,
+            DiffSource::PullRequest(pr)
+                if pr.key.repository == repository
+                    && pr.key.number == pr_number
+                    && pr.key.head_sha == head_sha
+        );
+        if !still_open {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                self.set_message("Draft comment deleted");
+                self.refetch_pr_threads();
+            }
+            Err(e) => self.set_warning(format!("Failed to delete draft comment: {e}")),
+        }
     }
 
     /// Open a PR using the provided forge backend, synchronously. Exists
@@ -1555,5 +1722,53 @@ impl App {
 
     pub fn pr_filter_editing(&self) -> bool {
         self.pr_filter_draft.is_some()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SUPPRESS_PR_BG_SPAWNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PARKED_PR_LOAD_TX: std::cell::RefCell<Vec<std::sync::mpsc::Sender<PrLoadEvent>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static PARKED_PR_OPEN_TX: std::cell::RefCell<Vec<std::sync::mpsc::Sender<PrOpenEvent>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn pr_bg_spawn_suppressed() -> bool {
+    SUPPRESS_PR_BG_SPAWNS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn park_test_pr_load_tx(tx: std::sync::mpsc::Sender<PrLoadEvent>) {
+    PARKED_PR_LOAD_TX.with(|v| v.borrow_mut().push(tx));
+}
+
+#[cfg(test)]
+fn park_test_pr_open_tx(tx: std::sync::mpsc::Sender<PrOpenEvent>) {
+    PARKED_PR_OPEN_TX.with(|v| v.borrow_mut().push(tx));
+}
+
+#[cfg(test)]
+pub(in crate::app) struct SuppressPrBackgroundSpawns {
+    prev: bool,
+}
+
+#[cfg(test)]
+impl SuppressPrBackgroundSpawns {
+    pub(in crate::app) fn new() -> Self {
+        let prev = SUPPRESS_PR_BG_SPAWNS.with(|c| c.replace(true));
+        Self { prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for SuppressPrBackgroundSpawns {
+    fn drop(&mut self) {
+        SUPPRESS_PR_BG_SPAWNS.with(|c| c.set(self.prev));
+        if !self.prev {
+            PARKED_PR_LOAD_TX.with(|v| v.borrow_mut().clear());
+            PARKED_PR_OPEN_TX.with(|v| v.borrow_mut().clear());
+        }
     }
 }

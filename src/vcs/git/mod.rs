@@ -1,6 +1,7 @@
 mod cli;
 pub mod context;
 pub mod diff;
+pub(crate) mod drafts;
 mod libgit2;
 pub(crate) mod raw;
 #[cfg(test)]
@@ -17,14 +18,14 @@ use crate::process::{CommandOutputError, CommandOutputErrorKind, run_command_out
 use crate::syntax::SyntaxHighlighter;
 
 use super::traits::{
-    ChangeKind, CommitInfo, DiffWhitespaceMode, ResolvedRevisionRange, VcsBackend, VcsChangeStatus,
+    ChangeKind, CommitInfo, ResolvedRevisionRange, VcsBackend, VcsChangeStatus, VcsDiffOptions,
     VcsInfo,
 };
 use cli::GitCliBackend;
 pub use libgit2::Libgit2Backend;
 
-// Re-exported for UI/app gap calculations.
-pub(crate) use cli::read_git_objects;
+// Re-exported for forge reads that must not lazy-fetch missing objects.
+pub(crate) use cli::read_git_objects_without_lazy_fetch;
 pub use context::calculate_gap;
 
 /// RevisionExpression is Git's parsed view of a user-supplied revision string.
@@ -155,20 +156,53 @@ impl GitRepoMode {
 
 impl GitBackend {
     /// Discover a git repository from the current directory.
-    pub fn discover(
-        preference: GitBackendPreference,
-        whitespace_mode: DiffWhitespaceMode,
-    ) -> Result<Self> {
+    pub fn discover(preference: GitBackendPreference, options: VcsDiffOptions) -> Result<Self> {
         let cwd = std::env::current_dir().map_err(|_| TuicrError::NotARepository)?;
-        Self::discover_from(&cwd, preference, whitespace_mode)
+        Self::discover_from(&cwd, preference, options)
     }
 
     pub(crate) fn discover_from(
         cwd: &Path,
         preference: GitBackendPreference,
-        whitespace_mode: DiffWhitespaceMode,
+        options: VcsDiffOptions,
     ) -> Result<Self> {
-        // libgit2 doesn't support reftable, split index, or SHA-256 repositories.
+        let env_changes_config = env_changes_git_config(std::env::vars_os().map(|(name, _)| name));
+        Self::discover_with(cwd, preference, options, env_changes_config)
+    }
+
+    /// `discover_from` with the environment check passed in, so tests can force
+    /// either answer without changing process-wide variables.
+    fn discover_with(
+        cwd: &Path,
+        preference: GitBackendPreference,
+        options: VcsDiffOptions,
+        env_changes_config: bool,
+    ) -> Result<Self> {
+        let VcsDiffOptions {
+            whitespace_mode,
+            include_untracked,
+        } = options;
+        // Read settings from libgit2's config, because launching `git` four times
+        // costs about 69 ms on every start.
+        if preference == GitBackendPreference::Libgit2
+            && !env_changes_config
+            && let Ok(backend) =
+                Libgit2Backend::discover_from(cwd, whitespace_mode.clone(), include_untracked)
+            && let Ok(config) = backend.config()
+        {
+            if !config_requires_cli(&config) {
+                return Ok(Self::Libgit2(backend));
+            }
+            return Ok(Self::Cli(GitCliBackend::discover_from(
+                cwd,
+                whitespace_mode,
+                include_untracked,
+            )?));
+        }
+
+        // Ask `git` here, because libgit2 could not open the repository or read
+        // its config, or the environment changes config that libgit2 ignores.
+        // SHA-256 and reftable repositories fail to open in libgit2.
         // TODO: remove reftable fallback logic when libgit2 supports it as part of https://github.com/libgit2/libgit2/issues/5352
         // TODO: remove split index fallback logic when libgit2 supports it as part of https://github.com/libgit2/libgit2/issues/6132
         let use_cli = preference == GitBackendPreference::Cli
@@ -180,20 +214,31 @@ impl GitBackend {
             return Ok(Self::Cli(GitCliBackend::discover_from(
                 cwd,
                 whitespace_mode,
+                include_untracked,
             )?));
         }
 
-        let backend = Self::Libgit2(Libgit2Backend::discover_from(cwd, whitespace_mode.clone())?);
+        let backend = Self::Libgit2(Libgit2Backend::discover_from(
+            cwd,
+            whitespace_mode.clone(),
+            include_untracked,
+        )?);
         let repo_mode = GitRepoMode::detect(&backend.info().root_path)?;
         if repo_mode.is_sparse_checkout() && !backend.supports_sparse_checkout() {
             return Ok(Self::Cli(GitCliBackend::discover_from(
                 cwd,
                 whitespace_mode,
+                include_untracked,
             )?));
         }
 
         Ok(backend)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static GIT_LAUNCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Read a named remote's fetch URL, including Git's `insteadOf` rewrites.
@@ -202,6 +247,8 @@ pub(super) fn remote_url(repo_root: &Path, name: &str) -> Result<String> {
 }
 
 fn run_git_command(workdir: &Path, args: &[&str]) -> Result<String> {
+    #[cfg(test)]
+    GIT_LAUNCHES.with(|count| count.set(count.get() + 1));
     // `-c commit.gpgsign=false` is a no-op for the read-only `config`/`init`
     // calls this makes in production, but it keeps the test-only `commit`
     // calls below from prompting contributors with commit signing enabled
@@ -230,6 +277,29 @@ pub(super) fn git_command_error(error: CommandOutputError) -> TuicrError {
             TuicrError::VcsCommand(format!("Failed to run git: {}", error.stderr))
         }
     }
+}
+
+/// Return whether the config selects a layout that needs the Git CLI backend:
+/// reftable, SHA-256, split index or sparse checkout. This function repeats
+/// `uses_reftable`, `uses_sha256`, `uses_split_index` and `GitRepoMode::detect`
+/// without launching `git`, so change them together.
+fn config_requires_cli(config: &git2::Config) -> bool {
+    let value = |key: &str| config.get_string(key).unwrap_or_default();
+    value("extensions.refStorage").eq_ignore_ascii_case("reftable")
+        || value("extensions.objectFormat").eq_ignore_ascii_case("sha256")
+        || git_bool_config_enabled(&value("core.splitIndex"))
+        || git_bool_config_enabled(&value("core.sparseCheckout"))
+        || git_bool_config_enabled(&value("index.sparse"))
+}
+
+/// Return whether the environment changes where `git` reads config (`GIT_CONFIG*`)
+/// or finds the repository (`GIT_DIR`, `GIT_COMMON_DIR`). libgit2 ignores these
+/// variables, so only `git` can answer correctly when one is set.
+fn env_changes_git_config(mut names: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    names.any(|name| {
+        let name = name.to_string_lossy();
+        name.starts_with("GIT_CONFIG") || name == "GIT_DIR" || name == "GIT_COMMON_DIR"
+    })
 }
 
 fn git_bool_config_enabled(value: &str) -> bool {
@@ -407,6 +477,21 @@ impl VcsBackend for GitBackend {
         }
     }
 
+    fn get_working_tree_with_range_diff(
+        &self,
+        revision_range: &ResolvedRevisionRange<'_>,
+        highlighter: &SyntaxHighlighter,
+    ) -> Result<Vec<DiffFile>> {
+        match self {
+            Self::Libgit2(backend) => {
+                backend.get_working_tree_with_range_diff(revision_range, highlighter)
+            }
+            Self::Cli(backend) => {
+                backend.get_working_tree_with_range_diff(revision_range, highlighter)
+            }
+        }
+    }
+
     fn stage_file(&self, path: &Path) -> Result<()> {
         match self {
             Self::Libgit2(backend) => backend.stage_file(path),
@@ -419,6 +504,7 @@ impl VcsBackend for GitBackend {
 mod tests {
     use super::*;
     use crate::forge::{resolve_remote_repository, traits::ForgeRepository};
+    use crate::vcs::DiffWhitespaceMode;
     use git2::Repository;
     use std::fs;
     use tempfile::tempdir;
@@ -446,7 +532,7 @@ mod tests {
 
         for preference in [GitBackendPreference::Libgit2, GitBackendPreference::Cli] {
             let backend =
-                GitBackend::discover_from(&nested, preference, DiffWhitespaceMode::Normal).unwrap();
+                GitBackend::discover_from(&nested, preference, VcsDiffOptions::default()).unwrap();
             assert_eq!(
                 resolve_remote_repository(&backend, "staging-upstream").unwrap(),
                 ForgeRepository::github("github.com", "org", "repo-staging")
@@ -469,7 +555,7 @@ mod tests {
         let backend = GitBackend::discover_from(
             dir.path(),
             GitBackendPreference::Libgit2,
-            DiffWhitespaceMode::Normal,
+            VcsDiffOptions::default(),
         )
         .unwrap();
 
@@ -487,7 +573,7 @@ mod tests {
         let backend = GitBackend::discover_from(
             dir.path(),
             GitBackendPreference::Libgit2,
-            DiffWhitespaceMode::Normal,
+            VcsDiffOptions::default(),
         )
         .unwrap();
         for name in ["missing", "invalid", "--all"] {
@@ -543,7 +629,7 @@ mod tests {
         let backend = GitBackend::discover_from(
             root,
             GitBackendPreference::Libgit2,
-            DiffWhitespaceMode::Normal,
+            VcsDiffOptions::default(),
         )
         .expect("failed to discover backend");
 
@@ -568,7 +654,7 @@ mod tests {
         let backend = GitBackend::discover_from(
             root,
             GitBackendPreference::Libgit2,
-            DiffWhitespaceMode::Normal,
+            VcsDiffOptions::default(),
         )
         .expect("failed to discover backend");
 
@@ -576,6 +662,111 @@ mod tests {
             GitBackend::Libgit2(backend) => assert!(!backend.supports_sparse_checkout()),
             GitBackend::Cli(_) => panic!("standard repo should use libgit2 by default"),
         }
+    }
+
+    fn reset_git_launches() {
+        GIT_LAUNCHES.with(|count| count.set(0));
+    }
+
+    fn git_launches() -> usize {
+        GIT_LAUNCHES.with(|count| count.get())
+    }
+
+    /// Startup must not launch `git` for an ordinary repository, because each
+    /// launch costs about 17 ms.
+    #[test]
+    fn should_not_launch_git_when_detecting_an_ordinary_repository() {
+        let temp_dir = tempdir().expect("failed to create temp dir");
+        setup_standard_repo(temp_dir.path());
+        reset_git_launches();
+
+        let backend = GitBackend::discover_with(
+            temp_dir.path(),
+            GitBackendPreference::Libgit2,
+            VcsDiffOptions::default(),
+            false,
+        )
+        .expect("failed to discover backend");
+
+        assert!(matches!(backend, GitBackend::Libgit2(_)));
+        assert_eq!(git_launches(), 0);
+    }
+
+    /// libgit2 ignores config from environment variables, so `git` must answer.
+    #[test]
+    fn should_ask_git_when_the_environment_changes_config() {
+        let temp_dir = tempdir().expect("failed to create temp dir");
+        setup_standard_repo(temp_dir.path());
+        reset_git_launches();
+
+        GitBackend::discover_with(
+            temp_dir.path(),
+            GitBackendPreference::Libgit2,
+            VcsDiffOptions::default(),
+            true,
+        )
+        .expect("failed to discover backend");
+
+        assert!(git_launches() > 0);
+    }
+
+    #[test]
+    fn should_detect_environment_variables_that_change_git_config() {
+        for name in [
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_DIR",
+        ] {
+            assert!(
+                env_changes_git_config(std::iter::once(name.into())),
+                "{name}"
+            );
+        }
+        assert!(!env_changes_git_config(std::iter::once(
+            "GIT_AUTHOR_NAME".into()
+        )));
+    }
+
+    /// A linked worktree keeps these settings in `config.worktree`, which the main
+    /// repository config does not contain.
+    #[test]
+    fn should_choose_cli_backend_for_sparse_checkout_in_worktree_config() {
+        let temp_dir = tempdir().expect("failed to create temp dir");
+        let main = temp_dir.path().join("main");
+        std::fs::create_dir(&main).expect("failed to create main");
+        setup_standard_repo(&main);
+        run_git_command(&main, &["commit", "--allow-empty", "-m", "root"])
+            .expect("failed to commit");
+        let linked = temp_dir.path().join("linked");
+        run_git_command(
+            &main,
+            &[
+                "worktree",
+                "add",
+                linked.to_str().expect("utf-8 path"),
+                "-b",
+                "linked",
+            ],
+        )
+        .expect("failed to add worktree");
+        run_git_command(&main, &["config", "extensions.worktreeConfig", "true"])
+            .expect("failed to enable worktree config");
+        run_git_command(
+            &linked,
+            &["config", "--worktree", "core.sparseCheckout", "true"],
+        )
+        .expect("failed to set sparse checkout");
+
+        let backend = GitBackend::discover_with(
+            &linked,
+            GitBackendPreference::Libgit2,
+            VcsDiffOptions::default(),
+            false,
+        )
+        .expect("failed to discover backend");
+
+        assert!(matches!(backend, GitBackend::Cli(_)));
     }
 
     #[test]
@@ -591,7 +782,7 @@ mod tests {
         let backend = GitBackend::discover_from(
             root,
             GitBackendPreference::Libgit2,
-            DiffWhitespaceMode::Normal,
+            VcsDiffOptions::default(),
         )
         .expect("reftable repo should open via CLI fallback");
 
@@ -612,7 +803,7 @@ mod tests {
         let backend: GitBackend = GitBackend::discover_from(
             root,
             GitBackendPreference::Libgit2,
-            DiffWhitespaceMode::Normal,
+            VcsDiffOptions::default(),
         )
         .expect("split-index repo should open via CLI fallback");
 
@@ -636,7 +827,7 @@ mod tests {
             let backend = GitBackend::discover_from(
                 &path,
                 GitBackendPreference::Libgit2,
-                DiffWhitespaceMode::Normal,
+                VcsDiffOptions::default(),
             )
             .expect("SHA-256 repositories should open via the Git CLI");
             assert!(matches!(backend, GitBackend::Cli(_)));
@@ -650,7 +841,7 @@ mod tests {
             let backend = GitBackend::discover_from(
                 dir.path(),
                 GitBackendPreference::Cli,
-                DiffWhitespaceMode::Normal,
+                VcsDiffOptions::default(),
             )
             .unwrap();
             let highlighter = SyntaxHighlighter::default();
@@ -701,7 +892,7 @@ mod tests {
         let backend = GitBackend::discover_from(
             root,
             GitBackendPreference::Libgit2,
-            DiffWhitespaceMode::Normal,
+            VcsDiffOptions::default(),
         )
         .unwrap();
         let highlighter = SyntaxHighlighter::default();
@@ -760,6 +951,109 @@ mod tests {
     #[test]
     fn sha256_root_commit_with_worktree_diff() {
         assert_root_diff_for_object_formats("worktree");
+    }
+
+    #[test]
+    fn default_diff_options_keep_normal_whitespace_and_untracked_files() {
+        assert_eq!(
+            VcsDiffOptions::default(),
+            VcsDiffOptions {
+                whitespace_mode: DiffWhitespaceMode::Normal,
+                include_untracked: true,
+            }
+        );
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        setup_standard_repo(root);
+        fs::write(root.join("untracked.txt"), "untracked\n").unwrap();
+        let highlighter = SyntaxHighlighter::plain();
+        for preference in [GitBackendPreference::Libgit2, GitBackendPreference::Cli] {
+            let backend =
+                GitBackend::discover_from(root, preference, VcsDiffOptions::default()).unwrap();
+            let files = backend.get_unstaged_diff(&highlighter).unwrap();
+            assert!(
+                files
+                    .iter()
+                    .any(|file| file.display_path() == Path::new("untracked.txt")),
+                "{preference:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn untracked_option_matches_across_backends_and_worktree_views() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        setup_standard_repo(root);
+        let head = run_git_command(root, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        fs::write(root.join("src/file.txt"), "tracked edit\n").unwrap();
+        fs::write(root.join("untracked.txt"), "untracked\n").unwrap();
+        fs::write(root.join("staged.txt"), "staged\n").unwrap();
+        run_git_command(root, &["add", "staged.txt"]).unwrap();
+        let highlighter = SyntaxHighlighter::plain();
+        for preference in [GitBackendPreference::Libgit2, GitBackendPreference::Cli] {
+            for include_untracked in [false, true] {
+                let backend = GitBackend::discover_from(
+                    root,
+                    preference,
+                    VcsDiffOptions {
+                        include_untracked,
+                        ..VcsDiffOptions::default()
+                    },
+                )
+                .unwrap();
+                for files in [
+                    backend.get_unstaged_diff(&highlighter).unwrap(),
+                    backend.get_working_tree_diff(&highlighter).unwrap(),
+                    backend
+                        .get_working_tree_with_commits_diff(
+                            std::slice::from_ref(&head),
+                            &highlighter,
+                        )
+                        .unwrap(),
+                    backend
+                        .get_working_tree_with_commits_diff(&[], &highlighter)
+                        .unwrap(),
+                ] {
+                    assert!(
+                        files
+                            .iter()
+                            .any(|file| file.display_path() == Path::new("src/file.txt"))
+                    );
+                    assert_eq!(
+                        files
+                            .iter()
+                            .any(|file| file.display_path() == Path::new("untracked.txt")),
+                        include_untracked,
+                        "{preference:?}"
+                    );
+                }
+                let paths = backend.list_changed_paths(ChangeKind::Unstaged).unwrap();
+                assert_eq!(
+                    paths.contains(&PathBuf::from("untracked.txt")),
+                    include_untracked
+                );
+                assert_eq!(backend.get_staged_diff(&highlighter).unwrap().len(), 1);
+                run_git_command(root, &["checkout", "--", "src/file.txt"]).unwrap();
+                assert_eq!(
+                    !backend
+                        .list_changed_paths(ChangeKind::Unstaged)
+                        .unwrap()
+                        .is_empty(),
+                    include_untracked
+                );
+                if preference == GitBackendPreference::Cli {
+                    assert_eq!(
+                        backend.get_change_status().unwrap().unstaged,
+                        include_untracked
+                    );
+                }
+                fs::write(root.join("src/file.txt"), "tracked edit\n").unwrap();
+            }
+        }
     }
 
     fn setup_standard_repo(root: &Path) {

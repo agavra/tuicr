@@ -11,6 +11,24 @@ use crate::model::comment::{Comment, CommentLifecycleState, CommentType, LineCon
 use crate::model::diff_types::{DiffHunk, DiffLine, FileStatus, LineOrigin};
 use crate::vcs::traits::{VcsChangeStatus, VcsType};
 
+struct TestReviewsDir {
+    _dir: tempfile::TempDir,
+}
+
+impl TestReviewsDir {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("failed to create test reviews dir");
+        crate::persistence::storage::set_test_reviews_dir(Some(dir.path().to_path_buf()));
+        Self { _dir: dir }
+    }
+}
+
+impl Drop for TestReviewsDir {
+    fn drop(&mut self) {
+        crate::persistence::storage::set_test_reviews_dir(None);
+    }
+}
+
 struct DummyVcs {
     info: VcsInfo,
 }
@@ -74,6 +92,7 @@ fn make_pr_app_with_single_modified_file(file_path: &str) -> App {
                     new_lineno: Some(10),
                     raw_content: None,
                     highlighted_spans: None,
+                    stage: None,
                 },
                 DiffLine {
                     origin: LineOrigin::Addition,
@@ -82,6 +101,7 @@ fn make_pr_app_with_single_modified_file(file_path: &str) -> App {
                     new_lineno: Some(11),
                     raw_content: None,
                     highlighted_spans: None,
+                    stage: None,
                 },
             ],
         }],
@@ -167,6 +187,7 @@ fn register_commit_message_file(app: &mut App, short_id: &str) -> DiffFile {
                     new_lineno: Some(index as u32 + 1),
                     raw_content: None,
                     highlighted_spans: None,
+                    stage: None,
                 })
                 .collect(),
         }],
@@ -1329,6 +1350,7 @@ fn deliver_submit_result(app: &mut App, in_flight: SubmitInFlightState, review_i
 
 #[test]
 fn should_persist_late_submit_receipt_to_its_own_session_when_another_pr_is_open() {
+    let _reviews = TestReviewsDir::new();
     // given PR 125 @ OLD_HEAD has a saved local draft, a submit in flight for
     // it, and a different head of the PR (standing in for another PR) on screen
     let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
@@ -2085,7 +2107,11 @@ fn should_lock_body_comments_when_only_the_body_posted() {
     let (review_id, moved_id) = (review.id.clone(), moved.id.clone());
     app.session.review_comments.push(review);
     app.session.review_comments.push(moved);
-    let mut in_flight = make_in_flight(SubmitEvent::Comment, &["c1"], "abcdef0123", 1);
+    let inline = line_comment(LineSide::New, Some(11), None);
+    let inline_id = inline.id.clone();
+    add_line_comment(&mut app, "src/lib.rs", 11, inline);
+    let mut in_flight =
+        make_in_flight(SubmitEvent::Comment, &[inline_id.as_str()], "abcdef0123", 1);
     in_flight.review_comment_ids = vec![review_id];
     in_flight.summary_comment_ids = vec![moved_id];
     // when the body landed but no inline comment did
@@ -2097,8 +2123,12 @@ fn should_lock_body_comments_when_only_the_body_posted() {
             comment_ids: Vec::new(),
         },
     );
-    // then both body-borne comments are locked
+    // then both body-borne comments are locked and the unposted inline comment stays editable
     assert!(app.session.review_comments.iter().all(|c| c.is_locked()));
+    assert!(
+        !app.session.files[&PathBuf::from("src/lib.rs")].line_comments[&11][0].is_locked(),
+        "unposted inline comment must stay unlocked"
+    );
 }
 
 #[test]
@@ -2141,6 +2171,7 @@ fn should_leave_everything_editable_when_nothing_posted_before_the_failure() {
 
 #[test]
 fn should_persist_late_partial_receipts_to_their_own_session_when_another_pr_is_open() {
+    let _reviews = TestReviewsDir::new();
     // given PR 125 @ OLD_HEAD saved with two drafts, and another head on screen
     let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
     let posted = line_comment(LineSide::New, Some(11), None);
@@ -2256,4 +2287,272 @@ fn should_let_request_changes_retry_bare_on_bitbucket_and_azure() {
         app.start_submit(SubmitEvent::RequestChanges);
         assert_eq!(app.input_mode, InputMode::SubmitConfirm, "{kind:?}");
     }
+}
+
+/// A backend that, like Gerrit, lets the signed-in user delete a draft.
+struct DraftDeletingBackend {
+    can_delete: bool,
+}
+
+impl crate::forge::traits::ForgeBackend for DraftDeletingBackend {
+    fn list_pull_requests(
+        &self,
+        _: crate::forge::traits::PullRequestListQuery,
+    ) -> Result<crate::forge::traits::PagedPullRequests> {
+        unimplemented!()
+    }
+    fn get_pull_request(
+        &self,
+        _: crate::forge::traits::PullRequestTarget,
+    ) -> Result<PullRequestDetails> {
+        unimplemented!()
+    }
+    fn get_pull_request_diff(
+        &self,
+        _: &PullRequestDetails,
+    ) -> Result<Vec<crate::model::FilePatch>> {
+        unimplemented!()
+    }
+    fn list_review_threads(
+        &self,
+        _: &PullRequestDetails,
+    ) -> Result<Vec<crate::forge::remote_comments::RemoteReviewThread>> {
+        unimplemented!()
+    }
+    fn list_pull_request_commits(
+        &self,
+        _: &PullRequestDetails,
+    ) -> Result<Vec<crate::forge::traits::PullRequestCommit>> {
+        unimplemented!()
+    }
+    fn get_pull_request_commit_range_diff(
+        &self,
+        _: &PullRequestDetails,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<crate::model::FilePatch>> {
+        unimplemented!()
+    }
+    fn create_review(
+        &self,
+        _: &PullRequestDetails,
+        _: crate::forge::traits::CreateReviewRequest<'_>,
+    ) -> Result<crate::forge::traits::GhCreateReviewResponse> {
+        unimplemented!()
+    }
+    fn can_delete_draft_comments(&self) -> bool {
+        self.can_delete
+    }
+}
+
+/// A PR app with one published remote comment and one draft reply, the cursor
+/// parked on the row of comment `comment_idx`.
+fn app_with_remote_draft(can_delete: bool, comment_idx: usize) -> App {
+    use crate::forge::remote_comments::{
+        RemoteCommentSide, RemoteReviewComment, RemoteReviewThread,
+    };
+
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    app.forge_backend = Some(Box::new(DraftDeletingBackend { can_delete }));
+    app.forge_review_threads = vec![RemoteReviewThread {
+        id: "thread-1".into(),
+        path: "src/lib.rs".into(),
+        line: Some(10),
+        side: RemoteCommentSide::Right,
+        is_resolved: false,
+        is_outdated: false,
+        comments: vec![
+            RemoteReviewComment {
+                id: "published-1".into(),
+                author: Some("alice".into()),
+                body: "why?".into(),
+                ..Default::default()
+            },
+            RemoteReviewComment {
+                id: "draft-1".into(),
+                author: Some("me".into()),
+                body: "because".into(),
+                in_reply_to: Some("published-1".into()),
+                is_draft: true,
+                ..Default::default()
+            },
+        ],
+    }];
+    app.rebuild_annotations();
+    app.diff_state.cursor_line = app
+        .line_annotations
+        .iter()
+        .position(|annotation| {
+            matches!(
+                annotation,
+                AnnotatedLine::RemoteThreadLine { comment_idx: idx, .. } if *idx == comment_idx
+            )
+        })
+        .expect("expected the remote comment row");
+    app
+}
+
+#[test]
+fn should_ask_before_deleting_a_remote_draft() {
+    // given the cursor on the draft reply of a forge that can delete drafts
+    let mut app = app_with_remote_draft(true, 1);
+    // when dd is pressed
+    let asked = app.begin_remote_draft_delete();
+    // then the prompt is up and names the draft; nothing is sent yet
+    assert!(asked);
+    assert_eq!(app.input_mode, InputMode::Confirm);
+    assert_eq!(app.pending_confirm, Some(ConfirmAction::DeleteRemoteDraft));
+    assert_eq!(app.pending_draft_delete.as_deref(), Some("draft-1"));
+    assert!(app.pr_draft_delete_rx.is_none());
+}
+
+#[test]
+fn should_leave_a_published_remote_comment_read_only() {
+    let mut app = app_with_remote_draft(true, 0);
+    assert!(!app.begin_remote_draft_delete());
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(app.pending_draft_delete.is_none());
+}
+
+#[test]
+fn should_leave_a_draft_read_only_when_the_forge_cannot_delete_it() {
+    let mut app = app_with_remote_draft(false, 1);
+    assert!(!app.begin_remote_draft_delete());
+    assert_eq!(app.input_mode, InputMode::Normal);
+}
+
+/// Press `dd` through the key handler.
+fn press_dd(app: &mut App) {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
+    crate::handler::handle_key(app, d);
+    crate::handler::handle_key(app, d);
+}
+
+fn message(app: &App) -> &str {
+    app.message.as_ref().map_or("", |m| m.content.as_str())
+}
+
+#[test]
+fn should_keep_a_locked_comment_on_dd() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    let mut c = line_comment(LineSide::New, Some(11), None);
+    c.lifecycle_state = CommentLifecycleState::PushedDraft;
+    add_line_comment(&mut app, "src/lib.rs", 11, c);
+    app.rebuild_annotations();
+    app.diff_state.cursor_line = app
+        .line_annotations
+        .iter()
+        .position(|a| matches!(a, AnnotatedLine::LineComment { .. }))
+        .expect("expected a LineComment annotation");
+
+    press_dd(&mut app);
+
+    assert_eq!(app.session.comment_count(), 1);
+    assert!(message(&app).starts_with("Comment already pushed"));
+}
+
+#[test]
+fn should_ask_before_deleting_a_remote_draft_on_dd() {
+    let mut app = app_with_remote_draft(true, 1);
+
+    press_dd(&mut app);
+
+    assert_eq!(app.input_mode, InputMode::Confirm);
+    assert_eq!(app.pending_confirm, Some(ConfirmAction::DeleteRemoteDraft));
+}
+
+#[test]
+fn should_call_a_published_remote_comment_read_only_on_dd() {
+    let mut app = app_with_remote_draft(true, 0);
+
+    press_dd(&mut app);
+
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(message(&app).ends_with("read only in tuicr"));
+}
+
+#[test]
+fn should_keep_the_remote_draft_and_stay_open_when_the_prompt_is_declined() {
+    // given the prompt is up
+    let mut app = app_with_remote_draft(true, 1);
+    assert!(app.begin_remote_draft_delete());
+    // when the user answers no
+    crate::handler::handle_confirm_action(&mut app, crate::input::Action::ConfirmNo);
+    // then nothing is deleted, the app keeps running, and the id is dropped
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(!app.should_quit);
+    assert!(app.pending_draft_delete.is_none());
+    assert!(app.pr_draft_delete_rx.is_none());
+    assert_eq!(app.forge_review_threads[0].comments.len(), 2);
+}
+
+#[test]
+fn should_warn_and_keep_the_draft_when_the_forge_refuses_the_delete() {
+    // given a deletion that has failed on the forge
+    let mut app = app_with_remote_draft(true, 1);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.pr_draft_delete_rx = Some(rx);
+    let DiffSource::PullRequest(pr) = &app.diff_source else {
+        panic!("expected PR mode");
+    };
+    tx.send(PrDraftDeleteEvent::Done {
+        repository: pr.key.repository.clone(),
+        pr_number: pr.key.number,
+        head_sha: pr.key.head_sha.clone(),
+        result: Err("HTTP 409".to_string()),
+    })
+    .unwrap();
+    // when the result is applied
+    app.poll_pr_draft_delete_events();
+    // then the user is told, and the local view is left as it was
+    let message = app.message.as_ref().expect("a warning");
+    assert_eq!(message.message_type, MessageType::Warning);
+    assert!(message.content.contains("HTTP 409"), "{}", message.content);
+    assert!(app.pr_draft_delete_rx.is_none());
+    assert_eq!(app.forge_review_threads[0].comments.len(), 2);
+    assert!(app.pr_threads_rx.is_none(), "no refetch after a failure");
+}
+
+#[test]
+fn should_drop_a_delete_result_for_a_pr_that_is_no_longer_open() {
+    let mut app = app_with_remote_draft(true, 1);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.pr_draft_delete_rx = Some(rx);
+    tx.send(PrDraftDeleteEvent::Done {
+        repository: ForgeRepository::github("github.com", "agavra", "other"),
+        pr_number: 7,
+        head_sha: "abcdef0123".to_string(),
+        result: Err("boom".to_string()),
+    })
+    .unwrap();
+    app.poll_pr_draft_delete_events();
+    assert!(app.pr_draft_delete_rx.is_none());
+    assert!(app.message.is_none());
+}
+
+#[test]
+fn should_refetch_the_threads_once_the_forge_has_deleted_the_draft() {
+    // given a deletion that succeeded, on a Gerrit change whose host refuses
+    // connections so the refetch it starts stays off the network
+    let mut app = app_with_remote_draft(true, 1);
+    set_forge(&mut app, ForgeRepository::gerrit("127.0.0.1:9", "proj"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.pr_draft_delete_rx = Some(rx);
+    let DiffSource::PullRequest(pr) = &app.diff_source else {
+        panic!("expected PR mode");
+    };
+    tx.send(PrDraftDeleteEvent::Done {
+        repository: pr.key.repository.clone(),
+        pr_number: pr.key.number,
+        head_sha: pr.key.head_sha.clone(),
+        result: Ok(()),
+    })
+    .unwrap();
+    // when the result is applied
+    app.poll_pr_draft_delete_events();
+    // then the threads are being fetched again rather than edited locally
+    assert!(app.pr_draft_delete_rx.is_none());
+    assert!(app.pr_threads_rx.is_some());
+    assert!(app.forge_review_threads_loading);
 }

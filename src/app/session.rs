@@ -28,6 +28,25 @@ impl App {
         Ok(())
     }
 
+    /// Resolve the configured copy order and return platform-support warnings.
+    /// Absent, empty or invalid lists retain automatic detection.
+    pub fn apply_clipboard_config(&mut self, names: Option<&[String]>) -> Vec<String> {
+        self.clipboard_override = crate::output::markdown::resolve_clipboard_override(names);
+        let is_macos = cfg!(target_os = "macos");
+        self.clipboard_override
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .filter(|method| crate::output::markdown::mechanism_unsupported(**method, is_macos))
+            .map(|method| {
+                format!(
+                    "Warning: clipboard mechanism \"{}\" is not available on this platform; falling back to another method",
+                    method.config_name()
+                )
+            })
+            .collect()
+    }
+
     pub(in crate::app) fn reset_persisted_session_tracking(&mut self) -> Result<()> {
         // The session now tracked is the one on disk; the previous one's
         // unsaved state must not make this one look dirty.
@@ -148,6 +167,23 @@ impl App {
         crate::persistence::storage::clear_active_session_for_pid()
     }
 
+    /// Drop the review this TUI has open after its session file was deleted
+    /// from the Sessions tab. The delete ignores this process's own "open"
+    /// registration, so the in-memory copy has to go too: autosave and the
+    /// post-edit diff reconciliation would otherwise write the deleted
+    /// comments straight back. The path stays tracked as ephemeral so an
+    /// empty file a later full reload re-creates is cleaned up on quit.
+    pub(in crate::app) fn forget_deleted_session(&mut self, path: &Path) {
+        self.session.clear_comments(ClearScope::CommentsAndReviewed);
+        self.session.session_notes = None;
+        self.session_path = None;
+        self.session_file_state = None;
+        self.persisted_session_snapshot = self.session.clone();
+        self.ephemeral_session_paths.insert(path.to_path_buf());
+        self.dirty = false;
+        self.rebuild_annotations();
+    }
+
     /// Discard this session's persisted state and quit.
     ///
     /// Used when the only unsaved change is reviewed-file markers (no
@@ -230,6 +266,84 @@ impl App {
         Ok(())
     }
 
+    /// Persist a session whose identity just changed (a refreshed revision
+    /// range: new slug, new path) before the refreshed state becomes live.
+    ///
+    /// A file already at the new identity belongs to an earlier review of the
+    /// same range. Its comments and marks are merged in as additions; its
+    /// silence about a comment the live session holds is not a deletion.
+    pub(in crate::app) fn persist_refreshed_session(
+        &mut self,
+        refreshed: &ReviewSession,
+        diff_files: &[DiffFile],
+    ) -> Result<PathBuf> {
+        let previous_path = self.session_path.clone();
+        let new_was_missing =
+            crate::persistence::storage::session_path(refreshed).is_ok_and(|path| !path.exists());
+        // Fold in an external write that landed since the last poll: the
+        // transition stops polling the old file, so it must not drop one.
+        let mut refreshed = refreshed.clone();
+        if let Some(previous) = previous_path.as_deref()
+            && let Ok(latest) = crate::persistence::storage::load_session(previous)
+        {
+            Self::merge_external_session_changes(
+                &mut refreshed,
+                &self.persisted_session_snapshot,
+                &latest,
+            );
+        }
+        let (path, saved, ()) =
+            crate::persistence::storage::save_session_by_identity(&refreshed, None, |existing| {
+                let mut merged = refreshed.clone();
+                if let Some(existing) = existing.as_ref() {
+                    let empty = ReviewSession::new(
+                        refreshed.repo_path.clone(),
+                        refreshed.base_commit.clone(),
+                        refreshed.branch_name.clone(),
+                        refreshed.diff_source,
+                    );
+                    Self::merge_external_session_changes(&mut merged, &empty, existing);
+                }
+                merged.reconcile_diff_files(diff_files);
+                merged.updated_at = Utc::now();
+                Ok((merged, ()))
+            })?;
+        self.mark_session_saved(path.clone(), saved)?;
+        self.mark_current_session_active_at(&path);
+        // Move the "created by this process" marker with the file, so an
+        // empty refreshed session is still cleaned up on quit. A file that
+        // already existed belongs to someone else and is not ours to drop.
+        if let Some(previous) = previous_path.as_deref()
+            && self.ephemeral_session_paths.remove(previous)
+            && new_was_missing
+        {
+            self.ephemeral_session_paths.insert(path.clone());
+        }
+        self.retire_previous_session_file(previous_path.as_deref(), &path);
+        Ok(path)
+    }
+
+    /// Drop the file the session lived in before its slug changed. The
+    /// refreshed state was just written under the new slug; a file another
+    /// live tuicr still has open is left in place.
+    ///
+    /// Known race: an external write to the old file between the fold load
+    /// above and this delete is lost.
+    fn retire_previous_session_file(&mut self, previous: Option<&Path>, current: &Path) {
+        let Some(previous) = previous.filter(|path| *path != current) else {
+            return;
+        };
+        let Ok(reviews_dir) = crate::persistence::storage::get_reviews_dir() else {
+            return;
+        };
+        if let Err(e) = crate::persistence::storage::delete_inactive_session_except_own_pid_in_dir(
+            previous,
+            &reviews_dir,
+        ) {
+            self.set_warning(format!("Failed to remove the previous review session: {e}"));
+        }
+    }
+
     fn mark_current_session_active_at(&mut self, path: &Path) {
         if let Err(e) = crate::persistence::storage::mark_session_active(&self.session, path) {
             self.set_warning(format!("Failed to mark active review session: {e}"));
@@ -274,6 +388,7 @@ impl App {
             || self.pr_range_reload_rx.is_some()
             || self.pr_threads_rx.is_some()
             || self.pr_submit_rx.is_some()
+            || self.pr_draft_delete_rx.is_some()
     }
 
     /// Merge external edits to the persisted session. Returns how many
@@ -336,6 +451,16 @@ impl App {
                 && current_review.reviewed != latest_review.reviewed
             {
                 current_review.reviewed = latest_review.reviewed;
+                changed += 1;
+            }
+            // The base does not know this file: an additive merge adopts the
+            // other session's mark instead of comparing against a missing one.
+            if base_reviewed.is_none()
+                && let Some(current_review) = current.files.get_mut(path)
+                && !current_review.reviewed
+                && latest_review.reviewed
+            {
+                current_review.reviewed = true;
                 changed += 1;
             }
 

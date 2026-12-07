@@ -43,9 +43,13 @@ fn startup_options(working_tree: bool) -> AppStartupOptions<'static> {
         pr_comments_visibility: None,
         git_backend_preference: GitBackendPreference::Libgit2,
         diff_whitespace_mode: DiffWhitespaceMode::default(),
+        include_untracked: true,
+        staged_markers: false,
         commit_selection: CommitSelectionStart::All,
         pr_target: None,
+        pr_current_branch: false,
         repo_url_override: None,
+        stdin_diff: None,
     }
 }
 

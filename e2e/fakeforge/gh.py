@@ -2,7 +2,8 @@
 
 Fixtures: data/github/. Knobs (env): E2E_VARIANT / E2E_VARIANT_FILE (overlay dir),
 E2E_LIST_ROWS / E2E_LIST_FAIL_ABOVE (PR list size, failing load-more),
-E2E_HEAD_MODE=once|every (PR head moves while the PR opens), E2E_HOLD_DIR (core).
+E2E_HEAD_MODE=once|every (PR head moves while the PR opens), E2E_HOLD_DIR (core),
+E2E_BASE_OID / E2E_HEAD_OID (PR SHAs that a local repo holds), E2E_DIFF_TOO_LARGE=1 (GitHub refuses the PR diff).
 """
 
 from __future__ import annotations
@@ -48,6 +49,8 @@ def handle(f: Fake) -> None:
     if argv[:2] == ["pr", "view"]:
         return pr_view(f)
     if argv[:2] == ["pr", "diff"]:
+        if os.environ.get("E2E_DIFF_TOO_LARGE"):
+            f.fail("HTTP 406: Sorry, the diff exceeded the maximum number of files (300).")
         f.serve("pr_diff.patch")
     if argv[:1] != ["api"]:
         f.unexpected("unsupported gh command")
@@ -67,24 +70,27 @@ def handle(f: Fake) -> None:
 
 
 def pr_list(f: Fake) -> None:
-    if not os.environ.get("E2E_LIST_ROWS"):
-        f.serve("pr_list.json")
-    # E2E_LIST_ROWS=N: serve N rows (truncated to --limit); E2E_LIST_FAIL_ABOVE=M: --limit > M fails
-    # (a failing load-more)
+    """`gh pr list`: the fixture rows (or E2E_LIST_ROWS generated ones), narrowed like the real gh by `--head <branch>`
+    (exact head branch name) and truncated to `--limit`."""
+    # E2E_LIST_ROWS=N: serve N rows; E2E_LIST_FAIL_ABOVE=M: --limit > M fails (a failing load-more)
     limit = int(f.flag("--limit") or 30)
     above = os.environ.get("E2E_LIST_FAIL_ABOVE")
     if above and limit > int(above):
         f.fail("simulated network failure")
-    base = f.load_json("pr_list.json")[0]
-    rows = [
-        dict(
-            base,
-            number=i,
-            title=f"Row {i} {'alpha' if i % 2 else 'beta'}",
-            url=f"https://github.com/octo/demo/pull/{i}",
-        )
-        for i in range(1, int(os.environ["E2E_LIST_ROWS"]) + 1)
-    ]
+    rows = f.load_json("pr_list.json")
+    if os.environ.get("E2E_LIST_ROWS"):
+        rows = [
+            dict(
+                rows[0],
+                number=i,
+                title=f"Row {i} {'alpha' if i % 2 else 'beta'}",
+                url=f"https://github.com/octo/demo/pull/{i}",
+            )
+            for i in range(1, int(os.environ["E2E_LIST_ROWS"]) + 1)
+        ]
+    head = f.flag("--head")
+    if head is not None:
+        rows = [r for r in rows if r["headRefName"] == head]
     f.out(json.dumps(rows[:limit]) + "\n")
 
 
@@ -108,6 +114,11 @@ def data_calls_so_far(f: Fake) -> int:
 
 def pr_view(f: Fake) -> None:
     mode = os.environ.get("E2E_HEAD_MODE")
+    oids = {
+        k: os.environ[e] for k, e in (("baseRefOid", "E2E_BASE_OID"), ("headRefOid", "E2E_HEAD_OID")) if e in os.environ
+    }
+    if oids:
+        f.out(json.dumps(f.load_json("pr_view.json") | oids) + "\n")
     if not mode:
         f.serve("pr_view.json")
     # once: head A (2222..) until the first data call, then 4444..;

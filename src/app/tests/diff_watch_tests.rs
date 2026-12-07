@@ -126,6 +126,7 @@ fn make_hunk(new_start: u32, new_count: u32) -> DiffHunk {
             new_lineno: Some(new_start + i),
             raw_content: None,
             highlighted_spans: None,
+            stage: None,
         });
     }
     DiffHunk {
@@ -356,17 +357,14 @@ fn should_report_a_failure_when_the_worker_panics() {
     });
 
     // Mirrors `spawn_diff_watch_reload`'s worker: build the reporter, then
-    // panic before answering. Silenced so the suite's output stays readable.
+    // panic before answering. Unwinding on the test thread lets libtest
+    // capture the panic output without mutating the process-global hook.
     let reporter = DiffWatchReporter::new(tx, working_tree_request());
-    let previous_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let panicked = std::thread::spawn(move || {
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _reporter = reporter;
         panic!("worker died mid-fetch");
-    })
-    .join();
-    std::panic::set_hook(previous_hook);
-    assert!(panicked.is_err(), "the worker thread should have panicked");
+    }));
+    assert!(panicked.is_err(), "the worker should have panicked");
 
     app.next_diff_watch_at = Instant::now() + Duration::from_secs(60);
     let redraw = app.poll_diff_watch_changes();
@@ -493,6 +491,53 @@ fn should_not_disturb_view_on_unchanged_result() {
     );
     assert_eq!(app.diff_state.cursor_line, cursor_before);
     assert!(app.message.is_none());
+}
+
+#[test]
+fn should_clear_emptied_worktree_targets_without_dropping_session_comments() {
+    for (source, narrowed, message) in [
+        (DiffSource::Staged, false, "No staged changes"),
+        (DiffSource::Unstaged, false, "No unstaged changes"),
+        (
+            DiffSource::StagedAndUnstaged,
+            false,
+            "No staged or unstaged changes",
+        ),
+        (
+            DiffSource::StagedUnstagedAndCommits(vec!["c1".into()]),
+            true,
+            "No staged changes",
+        ),
+    ] {
+        let mut app = build_app(vec![make_diff_file("a.rs", 1)], source.clone());
+        app.session.add_diff_file(&app.diff_files[0]);
+        let file = app.session.files.get_mut(Path::new("a.rs")).unwrap();
+        file.reviewed = true;
+        file.add_file_comment(Comment::new("keep comment".into(), CommentType::None, None));
+        if narrowed {
+            app.review_commits = vec![App::staged_commit_entry(), watch_commit("c1")];
+            app.commit_list = app.review_commits.clone();
+            app.commit_selection_range = Some((0, 0));
+        }
+        assert!(app.reload_can_empty());
+        let request = DiffWatchReloadRequest {
+            diff_source: source,
+            commit_selection_range: app.commit_selection_range,
+        };
+        let event = || DiffWatchReloadEvent::Done {
+            request: request.clone(),
+            result: normalize_diff_watch_result(Err(TuicrError::NoChanges)),
+            commits: None,
+            change_status: None,
+        };
+        assert!(deliver(&mut app, request.clone(), event()));
+        assert!(app.diff_files.is_empty());
+        assert_eq!(app.empty_review_placeholder(), Some(message));
+        let file = &app.session.files[Path::new("a.rs")];
+        assert!(file.reviewed);
+        assert_eq!(file.file_comments[0].content, "keep comment");
+        assert!(!deliver(&mut app, request.clone(), event()));
+    }
 }
 
 #[test]
@@ -945,10 +990,10 @@ fn should_be_stale_when_input_mode_left_normal() {
 }
 
 #[test]
-fn should_normalize_no_changes_error_to_silent_none() {
+fn should_normalize_no_changes_error_to_empty_diff() {
     match normalize_diff_watch_result(Err(TuicrError::NoChanges)) {
-        Ok(None) => {}
-        other => panic!("expected Ok(None), got {other:?}"),
+        Ok(Some(files)) => assert!(files.is_empty()),
+        other => panic!("expected an empty diff, got {other:?}"),
     }
 }
 
@@ -1344,10 +1389,30 @@ fn should_add_the_staged_row_when_a_file_is_staged_mid_review() {
     );
 }
 
-/// The mirror of the case above. Staging the last unstaged edit empties that
-/// side, and a row left behind opens an empty diff when selected.
+/// Delivers a tick that carries only `status`, as `git add` or `git commit`
+/// would produce while the review is open.
+fn deliver_status(app: &mut App, diff_source: DiffSource, status: VcsChangeStatus) -> bool {
+    let request = DiffWatchReloadRequest {
+        diff_source,
+        commit_selection_range: app.commit_selection_range,
+    };
+    deliver(
+        app,
+        request.clone(),
+        DiffWatchReloadEvent::Done {
+            request,
+            result: Ok(None),
+            commits: None,
+            change_status: Some(status),
+        },
+    )
+}
+
+/// The mirror of the case above. Git keeps both rows whatever the tree holds,
+/// so staging the last unstaged edit leaves the unstaged row in place.
+/// Picking it opens an empty review that says there is nothing unstaged.
 #[test]
-fn should_drop_the_unstaged_row_when_the_last_unstaged_change_is_staged() {
+fn should_keep_the_unstaged_row_on_git_when_the_last_unstaged_change_is_staged() {
     let mut app = build_app(vec![], DiffSource::WorkingTree);
     app.review_commits = vec![
         App::unstaged_commit_entry(),
@@ -1356,21 +1421,56 @@ fn should_drop_the_unstaged_row_when_the_last_unstaged_change_is_staged() {
     ];
     app.commit_list = app.review_commits.clone();
 
-    let request = DiffWatchReloadRequest {
-        diff_source: DiffSource::WorkingTree,
-        commit_selection_range: None,
-    };
-    deliver(
+    let redraw = deliver_status(
         &mut app,
-        request.clone(),
-        DiffWatchReloadEvent::Done {
-            request,
-            result: Ok(None),
-            commits: None,
-            change_status: Some(VcsChangeStatus {
-                staged: true,
-                unstaged: false,
-            }),
+        DiffSource::WorkingTree,
+        VcsChangeStatus {
+            staged: true,
+            unstaged: false,
+        },
+    );
+
+    assert!(
+        redraw,
+        "the emptied row is drawn dimmed, so it needs a redraw"
+    );
+    assert_eq!(
+        pane_summaries(&app),
+        ["Unstaged changes", "Staged changes", "commit c1"],
+        "the unstaged row must stay once that side is empty"
+    );
+    assert!(app.is_empty_worktree_row(&app.review_commits[0]));
+    assert!(!app.is_empty_worktree_row(&app.review_commits[1]));
+
+    let redraw = deliver_status(
+        &mut app,
+        DiffSource::WorkingTree,
+        VcsChangeStatus {
+            staged: true,
+            unstaged: false,
+        },
+    );
+    assert!(!redraw, "the same status again changes nothing");
+}
+
+/// Other backends still drop a row once its side is empty.
+#[test]
+fn should_drop_the_unstaged_row_off_git_when_the_last_unstaged_change_goes() {
+    let mut app = build_app(vec![], DiffSource::WorkingTree);
+    app.vcs_info.vcs_type = VcsType::Mercurial;
+    app.review_commits = vec![
+        App::unstaged_commit_entry(),
+        App::staged_commit_entry(),
+        watch_commit("c1"),
+    ];
+    app.commit_list = app.review_commits.clone();
+
+    deliver_status(
+        &mut app,
+        DiffSource::WorkingTree,
+        VcsChangeStatus {
+            staged: true,
+            unstaged: false,
         },
     );
 
@@ -1379,6 +1479,63 @@ fn should_drop_the_unstaged_row_when_the_last_unstaged_change_is_staged() {
         ["Staged changes", "commit c1"],
         "the unstaged row must go once that side is empty"
     );
+}
+
+/// A Git pane that lost a row before this rule (or was built without one)
+/// gains it back on the next tick, even on a clean tree.
+#[test]
+fn should_restore_a_missing_row_on_git_even_when_its_side_is_empty() {
+    let mut app = build_app(vec![], DiffSource::WorkingTree);
+    app.review_commits = vec![App::unstaged_commit_entry(), watch_commit("c1")];
+    app.commit_list = app.review_commits.clone();
+
+    deliver_status(
+        &mut app,
+        DiffSource::WorkingTree,
+        VcsChangeStatus::default(),
+    );
+
+    assert_eq!(
+        pane_summaries(&app),
+        ["Unstaged changes", "Staged changes", "commit c1"],
+    );
+}
+
+/// The selection and the cursor index rows, so a side emptying and filling
+/// again must leave both on the rows the user chose. Before Git kept both
+/// rows, the emptied row went away and the narrowing could no longer follow.
+#[test]
+fn should_keep_the_selection_and_cursor_on_git_while_a_side_empties_and_fills() {
+    let commit_ids = vec!["c1".to_string()];
+    let source = DiffSource::StagedUnstagedAndCommits(commit_ids);
+    let mut app = build_app(vec![], source.clone());
+    app.review_commits = vec![
+        App::unstaged_commit_entry(),
+        App::staged_commit_entry(),
+        watch_commit("c1"),
+    ];
+    app.commit_list = app.review_commits.clone();
+    // Narrowed to the staged row, cursor on it.
+    app.commit_selection_range = Some((1, 1));
+    app.commit_list_cursor = 1;
+
+    for staged in [false, true, false] {
+        deliver_status(
+            &mut app,
+            source.clone(),
+            VcsChangeStatus {
+                staged,
+                unstaged: true,
+            },
+        );
+        assert_eq!(
+            pane_summaries(&app),
+            ["Unstaged changes", "Staged changes", "commit c1"],
+            "staged={staged}: the rows must not move"
+        );
+        assert_eq!(app.commit_selection_range, Some((1, 1)), "staged={staged}");
+        assert_eq!(app.commit_list_cursor, 1, "staged={staged}");
+    }
 }
 
 /// The two startup paths disagree about which synthetic row comes first, so a
@@ -1908,4 +2065,73 @@ fn should_not_add_working_tree_rows_to_a_commit_range_pane() {
     );
 
     assert_eq!(pane_summaries(&app), ["commit c2", "commit c1"]);
+}
+
+#[test]
+fn show_emptied_review_preserves_wrap_lines() {
+    let mut app = build_app(vec![make_diff_file("a.rs", 1)], DiffSource::Staged);
+    app.diff_state.wrap_lines = true;
+
+    app.show_emptied_review();
+
+    assert!(app.diff_files.is_empty());
+    assert!(
+        app.diff_state.wrap_lines,
+        "show_emptied_review must preserve wrap_lines"
+    );
+}
+
+#[test]
+fn reload_after_editor_empties_review_on_no_changes() {
+    struct NoChangesVcs(VcsInfo);
+    impl VcsBackend for NoChangesVcs {
+        fn info(&self) -> &VcsInfo {
+            &self.0
+        }
+        fn get_working_tree_diff(
+            &self,
+            _hl: &crate::syntax::SyntaxHighlighter,
+        ) -> crate::error::Result<Vec<DiffFile>> {
+            Err(crate::error::TuicrError::NoChanges)
+        }
+        fn get_unstaged_diff(
+            &self,
+            _hl: &crate::syntax::SyntaxHighlighter,
+        ) -> crate::error::Result<Vec<DiffFile>> {
+            Err(crate::error::TuicrError::NoChanges)
+        }
+        fn fetch_context_lines(
+            &self,
+            _path: &std::path::Path,
+            _status: FileStatus,
+            _ref_commit: Option<&str>,
+            _start: u32,
+            _end: u32,
+        ) -> crate::error::Result<Vec<DiffLine>> {
+            Ok(Vec::new())
+        }
+        fn file_line_count(
+            &self,
+            _path: &std::path::Path,
+            _status: FileStatus,
+            _ref_commit: Option<&str>,
+        ) -> crate::error::Result<u32> {
+            Ok(0)
+        }
+    }
+
+    let mut app = build_app(vec![make_diff_file("a.rs", 1)], DiffSource::Unstaged);
+    app.vcs = Box::new(NoChangesVcs(app.vcs_info.clone()));
+    app.reload_after_editor("a.rs");
+
+    assert!(
+        app.diff_files.is_empty(),
+        "reverting all changes in $EDITOR should empty the review"
+    );
+    assert_eq!(
+        app.message.as_ref().map(|m| &m.message_type),
+        Some(&MessageType::Info),
+        "should show empty-review info message instead of an error: {:?}",
+        app.message
+    );
 }

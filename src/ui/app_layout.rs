@@ -1,13 +1,15 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Flex, Layout, Rect},
+    text::Line,
     widgets::Block,
 };
+use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, ConfirmAction, FileListPosition, InputMode};
-use crate::ui::comment_navigator::render_comment_navigator;
+use crate::app::{App, CommentNavigatorItem, ConfirmAction, FileListPosition, InputMode};
+use crate::ui::comment_navigator::{render_comment_navigator, widest_navigator_title};
 use crate::ui::diff_view::render_diff_view;
-use crate::ui::file_list::render_file_list;
+use crate::ui::file_list::{file_list_desired_width, file_tree_lines, render_file_list};
 use crate::ui::inline_commit_selector::render_inline_commit_selector;
 use crate::ui::selector::render_commit_select;
 use crate::ui::{
@@ -16,6 +18,7 @@ use crate::ui::{
 };
 
 const FILE_LIST_MIN_HEIGHT: u16 = 4;
+const SIDEBAR_MAX_PERCENT: u16 = 20;
 const COMMENT_NAVIGATOR_MIN_HEIGHT: u16 = 4;
 const COMMENT_NAVIGATOR_MAX_HEIGHT: u16 = 12;
 
@@ -68,19 +71,32 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     // Clear cursor position before rendering (will be set if in Comment mode)
     app.comment_cursor_screen_pos = None;
 
+    // Minimal mode gives the diff the brand header's row. The footer row is
+    // always reserved so the diff never shifts by a line when a message or
+    // the dirty flag comes and goes; idle minimal mode just leaves it blank.
+    let show_header = !app.minimal_ui;
+    let mut constraints = Vec::with_capacity(3);
+    if show_header {
+        constraints.push(Constraint::Length(1));
+    }
+    constraints.push(Constraint::Min(0));
+    constraints.push(Constraint::Length(1));
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints(vec![
-            Constraint::Length(1), // Header
-            Constraint::Min(0),    // Main content
-            Constraint::Length(1), // Status bar (also shows command input in command mode)
-        ])
+        .constraints(constraints)
         .split(frame.area());
 
-    status_bar::render_header(frame, app, chunks[0]);
-    render_main_content(frame, app, chunks[1]);
-    status_bar::render_status_bar(frame, app, chunks[2]);
-    status_bar::render_command_completion_popup(frame, app, chunks[2]);
+    let (main, footer) = if show_header {
+        status_bar::render_header(frame, app, chunks[0]);
+        (chunks[1], chunks[2])
+    } else {
+        (chunks[0], chunks[1])
+    };
+    render_main_content(frame, app, main);
+    if app.shows_status_bar() {
+        status_bar::render_status_bar(frame, app, footer);
+        status_bar::render_command_completion_popup(frame, app, footer);
+    }
 
     // Keep help visible while its search prompt is active.
     if app.input_mode == InputMode::Help || app.searching_help() {
@@ -121,7 +137,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
                 (diff_area.x + 1, diff_area.y + 1)
             } else {
                 // Last resort: position at the main content area
-                (chunks[1].x + 1, chunks[1].y + 1)
+                (main.x + 1, main.y + 1)
             }
         });
         frame.set_cursor_position(ratatui::layout::Position { x: col, y: row });
@@ -143,26 +159,33 @@ fn render_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
     };
 
     if app.show_file_list {
-        const SIDEBAR: Constraint = Constraint::Percentage(20);
-        const DIFF: Constraint = Constraint::Percentage(80);
+        const DIFF: Constraint = Constraint::Fill(1);
+        let visible_items = app.build_visible_items();
+        let tree_lines = file_tree_lines(app, &visible_items);
+        let comment_items = app.build_comment_navigator_items();
+        let sidebar = Constraint::Length(sidebar_width(
+            app,
+            &tree_lines,
+            &comment_items,
+            content_area.width,
+        ));
         let (sidebar_area, diff_area) = match app.file_list_position {
             FileListPosition::Left => {
                 let chunks = Layout::default()
                     .direction(Direction::Horizontal)
-                    .constraints([SIDEBAR, DIFF])
+                    .constraints([sidebar, DIFF])
                     .split(content_area);
                 (chunks[0], chunks[1])
             }
             FileListPosition::Right => {
                 let chunks = Layout::default()
                     .direction(Direction::Horizontal)
-                    .constraints([DIFF, SIDEBAR])
+                    .constraints([DIFF, sidebar])
                     .split(content_area);
                 (chunks[1], chunks[0])
             }
         };
 
-        let comment_items = app.build_comment_navigator_items();
         if !comment_items.is_empty()
             && sidebar_area.height >= FILE_LIST_MIN_HEIGHT + COMMENT_NAVIGATOR_MIN_HEIGHT
         {
@@ -182,13 +205,13 @@ fn render_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
 
             app.file_list_area = Some(sidebar_chunks[0]);
             app.comment_navigator_area = Some(sidebar_chunks[1]);
-            render_file_list(frame, app, sidebar_chunks[0]);
+            render_file_list(frame, app, sidebar_chunks[0], &visible_items, tree_lines);
             render_comment_navigator(frame, app, sidebar_chunks[1], &comment_items);
         } else {
             app.file_list_area = Some(sidebar_area);
             app.comment_navigator_area = None;
             app.comment_navigator_inner_area = None;
-            render_file_list(frame, app, sidebar_area);
+            render_file_list(frame, app, sidebar_area, &visible_items, tree_lines);
         }
         render_content_view(frame, app, diff_area);
     } else {
@@ -198,6 +221,24 @@ fn render_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
         app.comment_navigator_inner_area = None;
         render_content_view(frame, app, content_area);
     }
+}
+
+/// Width of the sidebar: what the file list and the comment navigator's title
+/// need, capped at `SIDEBAR_MAX_PERCENT` of the content width. A fixed share
+/// left most of the column empty on wide terminals.
+fn sidebar_width(
+    app: &App,
+    tree_lines: &[Line],
+    comment_items: &[CommentNavigatorItem],
+    content_width: u16,
+) -> u16 {
+    let mut desired = file_list_desired_width(app, tree_lines);
+    if !comment_items.is_empty() {
+        let title = widest_navigator_title(comment_items.len()).width() + 2;
+        desired = desired.max(u16::try_from(title).unwrap_or(u16::MAX));
+    }
+    let cap = u32::from(content_width) * u32::from(SIDEBAR_MAX_PERCENT) / 100;
+    desired.min(cap as u16)
 }
 
 fn render_content_view(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -378,8 +419,13 @@ mod tests {
             assert_eq!(diff.x, 0, "{mode:?}");
             assert_eq!(diff.right(), files.x, "{mode:?}");
             assert_eq!(files.right(), 100, "{mode:?}");
-            // Same 20/80 split as the left layout, just mirrored.
-            assert_eq!(files.width, 20, "{mode:?}");
+            // Same width as the left layout, just mirrored.
+            let mut left = app_with(FileListPosition::Left);
+            left.diff_view_mode = mode;
+            draw(&mut left);
+            let left_files = left.file_list_area.expect("left file list drawn");
+            assert_eq!(files.width, left_files.width, "{mode:?}");
+            assert!(files.width < 20, "{mode:?}: sized to its rows, not a fifth");
             assert!(column_of(&buffer, "Files") >= files.x, "{mode:?}");
             let inner = app.diff_inner_area.expect("diff inner drawn");
             assert!(inner.right() <= files.x, "{mode:?}");
@@ -441,5 +487,166 @@ mod tests {
             inner.y + 1,
         );
         assert_eq!(app.file_list_state.selected(), 1);
+    }
+
+    // ---- Empty staged/unstaged reviews and rows ----
+
+    fn row_text(buffer: &Buffer, y: u16) -> String {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol().to_string())
+            .collect()
+    }
+
+    /// The row holding `needle`, and the column it starts at.
+    fn find(buffer: &Buffer, needle: &str) -> Option<(u16, u16)> {
+        (0..buffer.area.height).find_map(|y| {
+            let row = row_text(buffer, y);
+            row.find(needle)
+                .map(|byte| (row[..byte].chars().count() as u16, y))
+        })
+    }
+
+    fn empty_review(source: DiffSource, mode: DiffViewMode) -> App {
+        let mut app = app_with(FileListPosition::Left);
+        app.diff_files.clear();
+        app.diff_source = source;
+        app.diff_view_mode = mode;
+        app.rebuild_annotations();
+        app
+    }
+
+    #[test]
+    fn empty_staged_review_shows_a_dimmed_placeholder_in_both_layouts() {
+        for mode in [DiffViewMode::Unified, DiffViewMode::SideBySide] {
+            for (source, text) in [
+                (DiffSource::Staged, "No staged changes"),
+                (DiffSource::Unstaged, "No unstaged changes"),
+                (
+                    DiffSource::StagedAndUnstaged,
+                    "No staged or unstaged changes",
+                ),
+            ] {
+                let mut app = empty_review(source.clone(), mode);
+                let buffer = draw(&mut app);
+
+                let (x, y) = find(&buffer, text)
+                    .unwrap_or_else(|| panic!("{mode:?} {source:?}: {text:?} not drawn"));
+                let diff = app.diff_area.expect("diff drawn");
+                assert!(
+                    diff.x < x && x < diff.right(),
+                    "{mode:?}: inside the diff pane"
+                );
+                assert_eq!(y, diff.y + diff.height / 2, "{mode:?}: on the middle row");
+                assert_eq!(
+                    buffer[(x, y)].fg,
+                    app.theme.fg_dim,
+                    "{mode:?}: the placeholder is dimmed"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn placeholder_is_not_drawn_when_the_review_has_files_or_another_source() {
+        let mut app = app_with(FileListPosition::Left);
+        app.diff_source = DiffSource::Staged;
+        let buffer = draw(&mut app);
+        assert!(find(&buffer, "No staged changes").is_none());
+
+        // An empty working-tree review has no placeholder; only the staged
+        // and unstaged rows can open empty.
+        let mut app = empty_review(DiffSource::WorkingTree, DiffViewMode::Unified);
+        let buffer = draw(&mut app);
+        assert!(find(&buffer, "changes").is_none());
+    }
+
+    fn worktree_row(id: &str, summary: &str) -> crate::vcs::CommitInfo {
+        crate::vcs::CommitInfo {
+            id: id.to_string(),
+            short_id: id.to_string(),
+            branch_name: None,
+            summary: summary.to_string(),
+            body: None,
+            author: String::new(),
+            time: chrono::Utc::now(),
+        }
+    }
+
+    fn pane_rows() -> Vec<crate::vcs::CommitInfo> {
+        vec![
+            worktree_row(crate::app::UNSTAGED_SELECTION_ID, "Unstaged changes"),
+            worktree_row(crate::app::STAGED_SELECTION_ID, "Staged changes"),
+            crate::vcs::CommitInfo {
+                author: "alice".into(),
+                ..worktree_row("abc1234", "add notes")
+            },
+        ]
+    }
+
+    /// Unstaged is empty, staged is not: only the unstaged row is dimmed and
+    /// hinted.
+    fn assert_only_unstaged_dimmed(app: &App, buffer: &Buffer) {
+        let (x, y) = find(buffer, "Unstaged changes").expect("unstaged row drawn");
+        assert!(
+            row_text(buffer, y).contains(crate::ui::commit_row::EMPTY_ROW_HINT.trim()),
+            "the empty row carries the hint"
+        );
+        assert_eq!(
+            buffer[(x, y)].fg,
+            app.theme.fg_dim,
+            "the empty row is dimmed"
+        );
+
+        let (x, y) = find(buffer, "Staged changes").expect("staged row drawn");
+        assert!(
+            !row_text(buffer, y).contains("no changes"),
+            "a row with changes has no hint"
+        );
+        assert_ne!(buffer[(x, y)].fg, app.theme.fg_dim);
+    }
+
+    fn status(staged: bool, unstaged: bool) -> Option<crate::vcs::traits::VcsChangeStatus> {
+        Some(crate::vcs::traits::VcsChangeStatus { staged, unstaged })
+    }
+
+    #[test]
+    fn target_selector_dims_and_hints_an_empty_worktree_row() {
+        let mut app = app_with(FileListPosition::Left);
+        app.commit_list = pane_rows();
+        app.commit_list_cursor = 2;
+        app.input_mode = InputMode::CommitSelect;
+        app.worktree_status = status(true, false);
+
+        let buffer = draw(&mut app);
+
+        assert_only_unstaged_dimmed(&app, &buffer);
+    }
+
+    #[test]
+    fn inline_commit_pane_dims_and_hints_an_empty_worktree_row() {
+        let mut app = app_with(FileListPosition::Left);
+        app.diff_source = DiffSource::StagedUnstagedAndCommits(vec!["abc1234".into()]);
+        app.review_commits = pane_rows();
+        app.commit_list = pane_rows();
+        app.commit_list_cursor = 2;
+        app.show_commit_selector = true;
+        app.worktree_status = status(true, false);
+
+        let buffer = draw(&mut app);
+
+        assert!(app.has_inline_commit_selector());
+        assert_only_unstaged_dimmed(&app, &buffer);
+    }
+
+    #[test]
+    fn worktree_rows_are_not_dimmed_without_a_status_read() {
+        let mut app = app_with(FileListPosition::Left);
+        app.commit_list = pane_rows();
+        app.input_mode = InputMode::CommitSelect;
+        app.worktree_status = None;
+
+        let buffer = draw(&mut app);
+
+        assert!(find(&buffer, "no changes").is_none());
     }
 }

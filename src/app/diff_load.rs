@@ -68,6 +68,7 @@ impl App {
                 new_lineno: Some(i as u32 + 1),
                 raw_content: None,
                 highlighted_spans: None,
+                stage: None,
             })
             .collect();
         let line_count = diff_lines.len() as u32;
@@ -92,6 +93,55 @@ impl App {
         };
         self.diff_files.insert(0, commit_msg_file);
         self.session.add_diff_file(&self.diff_files[0]);
+    }
+
+    /// Which of the "Staged changes" and "Unstaged changes" rows a commit
+    /// list should carry, given the tree's real `status`.
+    ///
+    /// Git always carries both, so the two rows sit at fixed offsets whatever
+    /// the tree holds: a side emptying never shifts the commits below it, and
+    /// picking an empty side opens an empty review that says so. Other
+    /// backends keep a row only while its side has changes. Jujutsu has no
+    /// staging index, and Mercurial has nothing to stage.
+    ///
+    /// This decides rows only. Callers that pick a default diff source or
+    /// report "nothing to review" read the real status instead.
+    pub(in crate::app) fn worktree_row_status(
+        vcs_type: VcsType,
+        status: VcsChangeStatus,
+    ) -> VcsChangeStatus {
+        match vcs_type {
+            VcsType::Git => VcsChangeStatus {
+                staged: true,
+                unstaged: true,
+            },
+            _ => status,
+        }
+    }
+
+    /// Where the selector cursor starts: on the first row that has something
+    /// to review. Git keeps both working-tree rows even when they are empty
+    /// (`worktree_row_status`), so row 0 can be an empty side, and `Enter`
+    /// there would open an empty review rather than the newest commit.
+    ///
+    /// `status` is the tree's real status. Preference follows the row order:
+    /// unstaged, then staged, then the first commit.
+    pub(in crate::app) fn initial_selector_cursor(
+        rows: &[CommitInfo],
+        status: VcsChangeStatus,
+    ) -> usize {
+        let unstaged = status
+            .unstaged
+            .then(|| rows.iter().position(Self::is_unstaged_commit))
+            .flatten();
+        let staged = || {
+            status
+                .staged
+                .then(|| rows.iter().position(Self::is_staged_commit))
+                .flatten()
+        };
+        let first_commit = || rows.iter().position(|row| !Self::is_special_commit(row));
+        unstaged.or_else(staged).or_else(first_commit).unwrap_or(0)
     }
 
     pub(in crate::app) fn is_staged_commit(commit: &CommitInfo) -> bool {
@@ -148,7 +198,7 @@ impl App {
         vcs: &dyn VcsBackend,
         repo_root: &Path,
         highlighter: &SyntaxHighlighter,
-        path_filter: Option<&str>,
+        options: DiffLoadOptions<'_>,
     ) -> Result<Vec<DiffFile>> {
         let diff_files = crate::profile::time_with(
             "diff.load_working_tree",
@@ -156,12 +206,53 @@ impl App {
             profile_diff_result,
         )?;
         let diff_files = Self::filter_ignored_diff_files(repo_root, diff_files);
-        let diff_files = if let Some(path) = path_filter {
+        let diff_files = if let Some(path) = options.path_filter {
             Self::filter_by_path(diff_files, path)
         } else {
             diff_files
         };
-        Self::require_non_empty_diff_files(diff_files)
+        let mut diff_files = Self::require_non_empty_diff_files(diff_files)?;
+        if options.staged_markers
+            && let Some((staged, unstaged)) =
+                Self::stage_mark_side_diffs(vcs, repo_root, options.path_filter)
+        {
+            crate::vcs::stage_marks::apply_stage_marks(&mut diff_files, &staged, &unstaged);
+        }
+        Ok(diff_files)
+    }
+
+    /// The staged and unstaged diffs that decide the stage marks
+    /// (`crate::vcs::stage_marks`), filtered by `.tuicrignore` and the path
+    /// filter exactly like the reviewed diff, so excluded files never reach the
+    /// marker pass. Every caller of `get_working_tree_diff_with_ignore` loads a
+    /// staged-plus-unstaged review. Backends without an index (jj, Mercurial),
+    /// or a failed fetch, return `None` and leave lines unmarked.
+    pub(in crate::app) fn stage_mark_side_diffs(
+        vcs: &dyn VcsBackend,
+        repo_root: &Path,
+        path_filter: Option<&str>,
+    ) -> Option<(Vec<DiffFile>, Vec<DiffFile>)> {
+        let side = |result: Result<Vec<DiffFile>>| match result {
+            Ok(files) => Some(files),
+            Err(TuicrError::NoChanges) => Some(Vec::new()),
+            Err(_) => None,
+        };
+        // Staged first: a backend without an index fails here, before
+        // `get_unstaged_diff_with_ignore` could fall back to the whole working
+        // tree and mark every line unstaged.
+        let staged = side(Self::get_staged_diff_with_ignore(
+            vcs,
+            repo_root,
+            probe_highlighter(),
+            path_filter,
+        ))?;
+        let unstaged = side(Self::get_unstaged_diff_with_ignore(
+            vcs,
+            repo_root,
+            probe_highlighter(),
+            path_filter,
+        ))?;
+        Some((staged, unstaged))
     }
 
     pub(in crate::app) fn get_staged_diff_with_ignore(
@@ -236,13 +327,13 @@ impl App {
     pub(in crate::app) fn get_working_tree_with_commits_diff_with_ignore(
         vcs: &dyn VcsBackend,
         repo_root: &Path,
-        commit_ids: &[String],
+        revision_range: &ResolvedRevisionRange<'_>,
         highlighter: &SyntaxHighlighter,
         path_filter: Option<&str>,
     ) -> Result<Vec<DiffFile>> {
         let diff_files = crate::profile::time_with(
             "diff.load_working_tree_with_commits",
-            || vcs.get_working_tree_with_commits_diff(commit_ids, highlighter),
+            || vcs.get_working_tree_with_range_diff(revision_range, highlighter),
             profile_diff_result,
         )?;
         let diff_files = Self::filter_ignored_diff_files(repo_root, diff_files);
@@ -408,8 +499,8 @@ impl App {
 
     /// Install a staged/unstaged/working-tree review from a fetched diff.
     ///
-    /// Returns `Ok(false)` and leaves the current review untouched when there
-    /// is nothing to show. Otherwise the outgoing session is saved first, the
+    /// An empty Git side can open from the selector; an empty session resume
+    /// returns `Ok(false)` without changing the review. The outgoing session is saved first, the
     /// new one replaces it, and the commit pane of the previous review is
     /// dropped: none of these sources has one, and a stale pane would stamp
     /// comments with a foreign commit and make `)` load the old range.
@@ -419,9 +510,13 @@ impl App {
         session_source: SessionDiffSource,
         diff_source: DiffSource,
         empty_message: &str,
+        allow_empty: bool,
     ) -> Result<bool> {
         let diff_files = match fetched {
             Ok(diff_files) => diff_files,
+            Err(TuicrError::NoChanges) if allow_empty && self.vcs_info.vcs_type == VcsType::Git => {
+                Vec::new()
+            }
             Err(TuicrError::NoChanges) => {
                 self.set_message(empty_message);
                 return Ok(false);
@@ -438,6 +533,7 @@ impl App {
 
         self.diff_files = diff_files;
         self.diff_source = diff_source;
+        self.revision_review = None;
         self.clear_commit_pane();
         self.input_mode = InputMode::Normal;
         self.reset_diff_state();
@@ -446,6 +542,9 @@ impl App {
         self.sort_files_by_directory(true);
         self.expand_all_dirs();
         self.rebuild_annotations();
+        if let Some(message) = self.empty_review_placeholder() {
+            self.set_message(message);
+        }
 
         Ok(true)
     }
@@ -480,7 +579,14 @@ impl App {
     ) -> Result<()> {
         self.pr_commits.clear();
         self.pr_last_reviewed_commit_index = None;
-        self.range_diff_files = Some(self.diff_files.clone());
+        let draft_paths = self.revision_draft_paths();
+        self.range_diff_files = Some(
+            self.diff_files
+                .iter()
+                .filter(|file| !draft_paths.contains(file.display_path()))
+                .cloned()
+                .collect(),
+        );
         self.commit_list = review_commits.clone();
         let range = Self::initial_commit_range(start, review_commits.len());
         self.commit_selection_range = range;
@@ -488,7 +594,7 @@ impl App {
         self.commit_list_scroll_offset = 0;
         self.visible_commit_count = review_commits.len();
         self.has_more_commit = false;
-        self.show_commit_selector = review_commits.len() > 1;
+        self.show_commit_selector = self.show_commits_on_open && review_commits.len() > 1;
         if !self.show_commit_selector && self.focused_panel == FocusedPanel::CommitSelector {
             self.focused_panel = FocusedPanel::Diff;
         }
@@ -510,19 +616,23 @@ impl App {
         Ok(())
     }
 
-    pub(in crate::app) fn load_staged_and_unstaged_selection(&mut self) -> Result<bool> {
+    pub(in crate::app) fn load_staged_and_unstaged_selection(
+        &mut self,
+        allow_empty: bool,
+    ) -> Result<bool> {
         let highlighter = self.theme.syntax_highlighter();
         let fetched = Self::get_working_tree_diff_with_ignore(
             self.vcs.as_ref(),
             &self.vcs_info.root_path,
             highlighter,
-            self.path_filter.as_deref(),
+            self.diff_load_options(),
         );
         self.install_local_selection(
             fetched,
             SessionDiffSource::StagedAndUnstaged,
             DiffSource::StagedAndUnstaged,
             "No staged or unstaged changes",
+            allow_empty,
         )
     }
 
@@ -537,17 +647,18 @@ impl App {
             self.vcs.as_ref(),
             &self.vcs_info.root_path,
             highlighter,
-            self.path_filter.as_deref(),
+            self.diff_load_options(),
         );
         self.install_local_selection(
             fetched,
             SessionDiffSource::WorkingTree,
             DiffSource::WorkingTree,
             "No working tree changes",
+            false,
         )
     }
 
-    pub(in crate::app) fn load_staged_selection(&mut self) -> Result<bool> {
+    pub(in crate::app) fn load_staged_selection(&mut self, allow_empty: bool) -> Result<bool> {
         let highlighter = self.theme.syntax_highlighter();
         let fetched = Self::get_staged_diff_with_ignore(
             self.vcs.as_ref(),
@@ -560,10 +671,11 @@ impl App {
             SessionDiffSource::Staged,
             DiffSource::Staged,
             "No staged changes",
+            allow_empty,
         )
     }
 
-    pub(in crate::app) fn load_unstaged_selection(&mut self) -> Result<bool> {
+    pub(in crate::app) fn load_unstaged_selection(&mut self, allow_empty: bool) -> Result<bool> {
         let highlighter = self.theme.syntax_highlighter();
         let fetched = Self::get_unstaged_diff_with_ignore(
             self.vcs.as_ref(),
@@ -576,7 +688,208 @@ impl App {
             SessionDiffSource::Unstaged,
             DiffSource::Unstaged,
             "No unstaged changes",
+            allow_empty,
         )
+    }
+
+    /// What the message bar says when the review behind a "Staged changes" or
+    /// "Unstaged changes" row (or both) is empty. `None` for any other source.
+    fn worktree_side_empty_message(source: &DiffSource) -> Option<&'static str> {
+        match source {
+            DiffSource::Staged => Some("No staged changes"),
+            DiffSource::Unstaged => Some("No unstaged changes"),
+            DiffSource::StagedAndUnstaged => Some("No staged or unstaged changes"),
+            _ => None,
+        }
+    }
+
+    /// The line the diff pane shows while a staged or unstaged review has no
+    /// files, so an empty review keeps saying why after the message bar
+    /// clears. `None` when there are files or the source cannot open empty.
+    pub fn empty_review_placeholder(&self) -> Option<&'static str> {
+        if !self.diff_files.is_empty() {
+            return None;
+        }
+        Self::worktree_side_empty_message(&Self::narrowed_fetch_source(
+            &self.diff_source,
+            &self.review_commits,
+            self.commit_selection_range,
+        ))
+    }
+
+    /// Whether `commit` is a working-tree row whose side the last status read
+    /// found empty. Git shows such rows anyway (`worktree_row_status`), and
+    /// the row renderer dims them so the user can tell before pressing Enter.
+    pub fn is_empty_worktree_row(&self, commit: &CommitInfo) -> bool {
+        let Some(status) = self.worktree_status else {
+            return false;
+        };
+        (Self::is_staged_commit(commit) && !status.staged)
+            || (Self::is_unstaged_commit(commit) && !status.unstaged)
+    }
+
+    /// Whether `:e` coming back with `NoChanges` means "this side is empty
+    /// now" rather than a failure. True for the staged, unstaged, and
+    /// staged-plus-unstaged reviews, which can open empty.
+    pub fn reload_can_empty(&self) -> bool {
+        Self::worktree_side_empty_message(&Self::narrowed_fetch_source(
+            &self.diff_source,
+            &self.review_commits,
+            self.commit_selection_range,
+        ))
+        .is_some()
+    }
+
+    /// `:e` on a staged/unstaged review whose side has emptied: show the
+    /// empty review and say why, the same way `:stage` does when it stages
+    /// the last file.
+    ///
+    /// The persisted session is deliberately not reconciled against the
+    /// empty list. Reconciling would drop every file entry, along with its
+    /// reviewed mark and comments, the moment a side happens to be empty,
+    /// for example between `git commit` and the next edit. The session stays
+    /// as it was, and the next non-empty reload reconciles as usual.
+    pub fn show_emptied_review(&mut self) {
+        self.diff_files.clear();
+        self.reset_diff_state();
+        self.file_list_state = FileListState::default();
+        self.clear_expanded_gaps();
+        self.rebuild_annotations();
+        if let Some(message) = self.empty_review_placeholder() {
+            self.set_message(message);
+        }
+    }
+
+    /// Re-resolves the `-r` expression and reloads in place when it now names
+    /// different commits. The session object is kept, so comments survive and
+    /// the normal content-hash reconciliation keeps reviewed marks on
+    /// unchanged files while resetting them on changed ones.
+    pub(crate) fn refresh_revision_range(&mut self) -> Result<RevisionRefresh> {
+        let Some(review) = self.revision_review.clone() else {
+            return Ok(RevisionRefresh::NotApplicable);
+        };
+        let Some(spec) = review.spec.as_deref() else {
+            return Ok(RevisionRefresh::NotApplicable);
+        };
+        if !matches!(self.diff_source, DiffSource::CommitRange(_)) {
+            return Ok(RevisionRefresh::NotApplicable);
+        }
+
+        let new_range = self.vcs.resolve_revision_range(spec)?;
+        let old_ids = review.range.commit_ids.as_ref();
+        let new_ids = new_range.commit_ids.to_vec();
+        if new_ids == old_ids && new_range.diff_target == review.range.diff_target {
+            return Ok(RevisionRefresh::Unchanged);
+        }
+        if new_ids.is_empty() {
+            return Err(TuicrError::InvalidInput(format!(
+                "Revision range '{spec}' is empty"
+            )));
+        }
+
+        let added_commits = new_ids.iter().filter(|id| !old_ids.contains(id)).count();
+        let new_review = RevisionReview {
+            range: new_range,
+            draft_paths: review.draft_paths,
+            spec: Some(spec.to_string()),
+        };
+        let source = DiffSource::CommitRange(new_ids.clone());
+        let diff_files = Self::fetch_diff_files_with_revision_review(
+            self.vcs.as_ref(),
+            &self.vcs_info.root_path,
+            &source,
+            Some(&new_review),
+            self.theme.syntax_highlighter(),
+            self.diff_load_options(),
+        )?;
+        let review_commits: Vec<CommitInfo> = self
+            .vcs
+            .get_commits_info(&new_ids)?
+            .into_iter()
+            .rev()
+            .collect();
+
+        // Counted before the identity transition resets the marks it reports.
+        let invalidated = self.session.invalidated_diff_file_count(&diff_files);
+
+        // A fetch in flight was told the old range; its result must not land
+        // on the refreshed review.
+        self.diff_watch_reload = None;
+
+        // Move the persisted identity before the live one: the refreshed
+        // range has a new slug, and reopening it must find this state there.
+        let mut refreshed = self.session.clone();
+        refreshed.base_commit = new_ids.last().cloned().unwrap_or_default();
+        refreshed.commit_range = Some(new_ids.clone());
+        refreshed.diff_source = SessionDiffSource::CommitRange;
+        refreshed.updated_at = Utc::now();
+        self.persist_refreshed_session(&refreshed, &diff_files)?;
+
+        self.revision_review = Some(new_review);
+        self.diff_source = source;
+
+        let (file_count, _) = self.apply_diff_files(diff_files);
+        // Show the whole refreshed range; keeping a stale per-commit subrange
+        // would hide the commits this reload was asked to pick up.
+        self.install_review_commits(review_commits, CommitSelectionStart::All)?;
+
+        Ok(RevisionRefresh::Reloaded {
+            file_count,
+            invalidated,
+            added_commits,
+        })
+    }
+
+    /// Reloads the review after an external `$EDITOR` finishes.
+    pub fn reload_after_editor(&mut self, label: &str) {
+        match self.refresh_revision_range() {
+            Ok(RevisionRefresh::Reloaded {
+                file_count,
+                invalidated,
+                added_commits,
+            }) => {
+                let invalidated_suffix = if invalidated > 0 {
+                    format!(", {invalidated} changed since last review")
+                } else {
+                    String::new()
+                };
+                self.set_message(format!(
+                    "Opened {label} and refreshed the revision range: {file_count} files, \
+                     {added_commits} new commits{invalidated_suffix}"
+                ));
+                return;
+            }
+            // No re-resolution happened; the caller's existing reload path
+            // still owns the message.
+            Ok(RevisionRefresh::Unchanged | RevisionRefresh::NotApplicable) => {}
+            Err(err) => {
+                self.set_error(format!("Reload after editor failed: {err}"));
+                return;
+            }
+        }
+
+        if self.diff_source.includes_worktree_changes() {
+            match self.reload_diff_files() {
+                Ok((count, invalidated)) => {
+                    let invalidated_suffix = if invalidated > 0 {
+                        format!(", {invalidated} changed since last review")
+                    } else {
+                        String::new()
+                    };
+                    self.set_message(format!(
+                        "Opened {label} and reloaded {count} files{invalidated_suffix}"
+                    ));
+                }
+                Err(TuicrError::NoChanges) if self.reload_can_empty() => {
+                    self.show_emptied_review();
+                }
+                Err(err) => {
+                    self.set_error(format!("Reload after editor failed: {err}"));
+                }
+            }
+        } else {
+            self.set_message(format!("Opened {label}"));
+        }
     }
 
     /// Fetches diff files for the current `diff_source`.
@@ -589,6 +902,11 @@ impl App {
         self.fetch_diff_files_with(self.theme.syntax_highlighter())
     }
 
+    pub(in crate::app) fn diff_load_options(&self) -> DiffLoadOptions<'_> {
+        self.vcs_open_options
+            .load_options(self.path_filter.as_deref())
+    }
+
     /// Same as `fetch_diff_files`, with the highlighter as a parameter so the
     /// diff-watch gate can run a cheap parse against `probe_highlighter()` before
     /// deciding to pay for a highlighted one.
@@ -598,13 +916,77 @@ impl App {
             &self.review_commits,
             self.commit_selection_range,
         );
-        Self::fetch_diff_files_for_source(
+        Self::fetch_diff_files_with_revision_review(
             self.vcs.as_ref(),
             &self.vcs_info.root_path,
             &fetch_source,
+            self.revision_review.as_ref(),
             highlighter,
-            self.path_filter.as_deref(),
+            self.diff_load_options(),
         )
+    }
+
+    pub(in crate::app) fn revision_draft_paths(&self) -> &[PathBuf] {
+        if !matches!(self.diff_source, DiffSource::CommitRange(_)) {
+            return &[];
+        }
+        self.revision_review
+            .as_ref()
+            .map_or(&[], |review| review.draft_paths.as_slice())
+    }
+
+    pub(in crate::app) fn append_revision_drafts(
+        diff: Result<Vec<DiffFile>>,
+        root: &Path,
+        draft_paths: &[PathBuf],
+        highlighter: &SyntaxHighlighter,
+    ) -> Result<Vec<DiffFile>> {
+        if draft_paths.is_empty() {
+            return diff;
+        }
+        let mut files = match diff {
+            Err(TuicrError::NoChanges) => Vec::new(),
+            other => other?,
+        };
+        let drafts = crate::vcs::git::drafts::load_diff(root, draft_paths, highlighter)?;
+        for draft in &drafts {
+            let path = draft.display_path();
+            if files.iter().any(|file| {
+                file.old_path.as_ref() == Some(path) || file.new_path.as_ref() == Some(path)
+            }) {
+                return Err(TuicrError::InvalidInput(format!(
+                    "Draft file '{}' overlaps a path in the revision diff",
+                    path.display()
+                )));
+            }
+        }
+        files.extend(drafts);
+        Ok(files)
+    }
+
+    pub(in crate::app) fn fetch_diff_files_with_revision_review(
+        vcs: &dyn VcsBackend,
+        root: &Path,
+        source: &DiffSource,
+        review: Option<&RevisionReview>,
+        highlighter: &SyntaxHighlighter,
+        options: DiffLoadOptions<'_>,
+    ) -> Result<Vec<DiffFile>> {
+        let diff = Self::fetch_diff_files_for_source(
+            vcs,
+            root,
+            source,
+            review.map(|review| &review.range),
+            highlighter,
+            options,
+        );
+        if let Some(review) = review
+            && matches!(source, DiffSource::CommitRange(_))
+        {
+            Self::append_revision_drafts(diff, root, &review.draft_paths, highlighter)
+        } else {
+            diff
+        }
     }
 
     /// Which `DiffSource` a fetch should run against.
@@ -723,6 +1105,20 @@ impl App {
         }
     }
 
+    /// The range to diff for `commit_ids`. It keeps the `-r` range's own base only when `commit_ids`
+    /// are exactly that range's commits.
+    fn range_for<'a>(
+        revision_range: Option<&ResolvedRevisionRange<'_>>,
+        commit_ids: &'a [String],
+    ) -> ResolvedRevisionRange<'a> {
+        let diff_target = revision_range
+            .filter(|range| range.commit_ids.as_ref() == commit_ids)
+            .map_or(RevisionDiffTarget::CommitList, |range| {
+                range.diff_target.clone()
+            });
+        ResolvedRevisionRange::from_commit_ids(commit_ids, diff_target)
+    }
+
     /// Backend-agnostic core of `fetch_diff_files_with`: takes `vcs` and
     /// `root_path` as parameters instead of reading `self.vcs`/`self.vcs_info`
     /// so the diff-watch worker thread (`diff_watch_fetch`) can call it
@@ -731,14 +1127,16 @@ impl App {
         vcs: &dyn VcsBackend,
         root_path: &Path,
         diff_source: &DiffSource,
+        revision_range: Option<&ResolvedRevisionRange<'_>>,
         highlighter: &SyntaxHighlighter,
-        path_filter: Option<&str>,
+        options: DiffLoadOptions<'_>,
     ) -> Result<Vec<DiffFile>> {
+        let path_filter = options.path_filter;
         match diff_source {
             DiffSource::CommitRange(commit_ids) => Self::get_commit_range_diff_with_ignore(
                 vcs,
                 root_path,
-                &ResolvedRevisionRange::from_commit_ids(commit_ids, RevisionDiffTarget::CommitList),
+                &Self::range_for(revision_range, commit_ids),
                 highlighter,
                 path_filter,
             ),
@@ -746,7 +1144,7 @@ impl App {
                 Self::get_working_tree_with_commits_diff_with_ignore(
                     vcs,
                     root_path,
-                    commit_ids,
+                    &Self::range_for(revision_range, commit_ids),
                     highlighter,
                     path_filter,
                 )
@@ -758,10 +1156,13 @@ impl App {
                 Self::get_unstaged_diff_with_ignore(vcs, root_path, highlighter, path_filter)
             }
             DiffSource::StagedAndUnstaged | DiffSource::WorkingTree => {
-                Self::get_working_tree_diff_with_ignore(vcs, root_path, highlighter, path_filter)
+                Self::get_working_tree_diff_with_ignore(vcs, root_path, highlighter, options)
             }
             DiffSource::PullRequest(_) => Err(TuicrError::UnsupportedOperation(
                 "Use :reload from the command line in PR mode".to_string(),
+            )),
+            DiffSource::Piped => Err(TuicrError::UnsupportedOperation(
+                "Piped diffs are a snapshot; re-run the git command to refresh".to_string(),
             )),
         }
     }
@@ -803,6 +1204,14 @@ impl App {
         self.diff_files = diff_files;
         self.clear_expanded_gaps();
         self.insert_commit_message_if_single();
+
+        // Reload is the point where an edited `.gitattributes` should take
+        // effect, so discard the probe memo and re-detect eagerly — the height
+        // math below runs before `rebuild_annotations` would have done it.
+        // `collapse_override` survives: it is the user's override, not
+        // detected state, and it retires itself once a file's content changes.
+        self.invalidate_generated_detection();
+        self.detect_generated_files();
 
         self.sort_files_by_directory(false);
         self.populate_file_line_count_cache();
@@ -865,6 +1274,10 @@ impl App {
         if full_reload {
             self.persist_diff_reconciliation(&diff_files)?;
         }
+        if !self.revision_draft_paths().is_empty() {
+            // A watch tick that read an earlier draft must not overwrite the reload.
+            self.diff_watch_reload = None;
+        }
         let (count, applied_invalidated) = self.apply_diff_files(diff_files);
         Ok((
             count,
@@ -897,9 +1310,10 @@ impl App {
             self.vcs.as_ref(),
             &self.vcs_info.root_path,
             &fetch_source,
+            self.revision_review.as_ref(),
             self.theme.syntax_highlighter(),
-            self.path_filter.as_deref(),
-            diff_files_fingerprint(&self.diff_files),
+            self.diff_load_options(),
+            diff_files_fingerprint(&self.diff_files, self.vcs_open_options.staged_markers),
         )
     }
 
@@ -920,18 +1334,20 @@ impl App {
         vcs: &dyn VcsBackend,
         root_path: &Path,
         fetch_source: &DiffSource,
+        revision_review: Option<&RevisionReview>,
         highlighter: &SyntaxHighlighter,
-        path_filter: Option<&str>,
+        options: DiffLoadOptions<'_>,
         current: u64,
     ) -> Result<Option<Vec<DiffFile>>> {
-        let probe = Self::fetch_diff_files_for_source(
+        let probe = Self::fetch_diff_files_with_revision_review(
             vcs,
             root_path,
             fetch_source,
+            revision_review,
             probe_highlighter(),
-            path_filter,
+            options,
         )?;
-        if diff_files_fingerprint(&probe) == current {
+        if diff_files_fingerprint(&probe, options.staged_markers) == current {
             return Ok(None);
         }
 
@@ -939,14 +1355,15 @@ impl App {
         // edit that lands between them can be reverted, leaving a fetch that matches
         // the screen again. Applying it would reset collapsed folders and expanded
         // gaps with nothing new to show.
-        let fetched = Self::fetch_diff_files_for_source(
+        let fetched = Self::fetch_diff_files_with_revision_review(
             vcs,
             root_path,
             fetch_source,
+            revision_review,
             highlighter,
-            path_filter,
+            options,
         )?;
-        if diff_files_fingerprint(&fetched) == current {
+        if diff_files_fingerprint(&fetched, options.staged_markers) == current {
             return Ok(None);
         }
         Ok(Some(fetched))
@@ -961,7 +1378,7 @@ impl App {
         let diff_files = match Self::get_working_tree_with_commits_diff_with_ignore(
             self.vcs.as_ref(),
             &self.vcs_info.root_path,
-            &selected_ids,
+            &ResolvedRevisionRange::from_commit_ids(&selected_ids, RevisionDiffTarget::CommitList),
             highlighter,
             self.path_filter.as_deref(),
         ) {
@@ -984,6 +1401,7 @@ impl App {
 
         self.diff_files = diff_files;
         self.diff_source = DiffSource::StagedUnstagedAndCommits(selected_ids);
+        self.revision_review = None;
         self.input_mode = InputMode::Normal;
         self.reset_diff_state();
         self.file_list_state = FileListState::default();
@@ -1087,8 +1505,10 @@ impl App {
             diff_source: self.diff_source.clone(),
             commit_selection_range: self.commit_selection_range,
         };
-        let current = diff_files_fingerprint(&self.diff_files);
+        let current =
+            diff_files_fingerprint(&self.diff_files, self.vcs_open_options.staged_markers);
         let review_commits = self.review_commits.clone();
+        let revision_review = self.revision_review.clone();
         let path_filter = self.path_filter.clone();
         let vcs_open_options = self.vcs_open_options.clone();
         let highlighter = self.theme.syntax_highlighter_arc();
@@ -1105,6 +1525,7 @@ impl App {
                 vcs_open_options,
                 &request,
                 &review_commits,
+                revision_review.as_ref(),
                 path_filter.as_deref(),
                 &highlighter,
                 current,
@@ -1128,13 +1549,14 @@ impl App {
         vcs_open_options: VcsOpenOptions,
         request: &DiffWatchReloadRequest,
         review_commits: &[CommitInfo],
+        revision_review: Option<&RevisionReview>,
         path_filter: Option<&str>,
         highlighter: &SyntaxHighlighter,
         current: u64,
     ) -> Result<DiffWatchFetched> {
         let vcs = detect_vcs(
             vcs_open_options.git_backend_preference,
-            vcs_open_options.diff_whitespace_mode,
+            vcs_open_options.diff_options(),
         )?;
         let root_path = &vcs.info().root_path;
         let fetch_source = Self::narrowed_fetch_source(
@@ -1146,10 +1568,15 @@ impl App {
             vcs.as_ref(),
             root_path,
             &fetch_source,
+            revision_review,
             highlighter,
-            path_filter,
+            vcs_open_options.load_options(path_filter),
             current,
-        )?;
+        );
+        let files = match files {
+            Err(TuicrError::NoChanges) => Some(Vec::new()),
+            other => other?,
+        };
         // Runs on the worker, alongside the diff fetch, so the event loop never
         // pays for it.
         //
@@ -1236,7 +1663,18 @@ impl App {
             }
             Ok(Some(diff_files)) => {
                 self.last_diff_watch_error = None;
-                self.apply_watched_diff(diff_files)
+                if diff_files.is_empty() && self.reload_can_empty() {
+                    if self.diff_files.is_empty() {
+                        false
+                    } else {
+                        self.show_emptied_review();
+                        true
+                    }
+                } else if diff_files.is_empty() {
+                    false
+                } else {
+                    self.apply_watched_diff(diff_files)
+                }
             }
             Err(err) => {
                 let text = format!("Diff watch failed: {err}");
@@ -1261,7 +1699,10 @@ impl App {
     /// expanded gaps and print a second "Reloaded" message with nothing new to
     /// show.
     fn apply_watched_diff(&mut self, diff_files: Vec<DiffFile>) -> bool {
-        if diff_files_fingerprint(&diff_files) == diff_files_fingerprint(&self.diff_files) {
+        let staged_markers = self.vcs_open_options.staged_markers;
+        if diff_files_fingerprint(&diff_files, staged_markers)
+            == diff_files_fingerprint(&self.diff_files, staged_markers)
+        {
             return false;
         }
         let (count, invalidated) = self.apply_diff_files(diff_files);
@@ -1286,10 +1727,20 @@ impl App {
         change_status: Option<VcsChangeStatus>,
     ) -> bool {
         let fetched = fetched.filter(|_| Self::pane_tracks_history(&self.diff_source));
-        let change_status =
+        let vcs_type = self.vcs_info.vcs_type;
+        let real_status =
             change_status.filter(|_| Self::pane_tracks_working_tree(&self.diff_source));
+        // Recorded before the rows are widened: the renderer dims an empty
+        // side by this, and a side emptying or filling changes nothing else on
+        // a Git pane, so it alone has to ask for the redraw.
+        let status_changed = real_status.is_some_and(|status| {
+            let changed = self.worktree_status != Some(status);
+            self.worktree_status = Some(status);
+            changed
+        });
+        let change_status = real_status.map(|status| Self::worktree_row_status(vcs_type, status));
         let Some(rebuilt) = self.rebuilt_commit_pane(fetched, change_status) else {
-            return false;
+            return status_changed;
         };
         match Self::reanchored_commit_selection(
             self.commit_selection_range,
@@ -1300,7 +1751,7 @@ impl App {
                 self.install_refreshed_commit_pane(rebuilt, range);
                 true
             }
-            CommitSelectionAnchor::Lost => false,
+            CommitSelectionAnchor::Lost => status_changed,
         }
     }
 
@@ -1420,6 +1871,9 @@ impl App {
     /// diff fingerprint reports nothing, and without this the newly staged
     /// side would gain no row until the review target was reopened. A backend
     /// that cannot report status sends `None`, and the rows are left alone.
+    /// For Git, `apply_fetched_commits` has already widened `status` through
+    /// `worktree_row_status`, so both rows stay put as either side empties or
+    /// fills and the rows below them never shift.
     ///
     /// Rows already on screen keep their order, and a row that appears goes
     /// after them. The two startup paths disagree about that order: `App::new`
@@ -1597,15 +2051,14 @@ pub(in crate::app) fn diff_watch_result_is_stale(
 
 /// Maps the worker's fetch outcome onto the channel's `String`-error wire
 /// type (errors cross threads as text, not `TuicrError`, matching
-/// `PrRangeReloadEvent`). `NoChanges` is folded into `Ok(None)`, because it
-/// means the same thing to a caller as "fetched, nothing changed". Both are a
-/// silent no-op, never a warning.
+/// `PrRangeReloadEvent`). `NoChanges` carries an empty diff so eligible
+/// working-tree reviews can clear stale files; `Ok(None)` is an unchanged fetch.
 pub(in crate::app) fn normalize_diff_watch_result(
     result: Result<Option<Vec<DiffFile>>>,
 ) -> std::result::Result<Option<Vec<DiffFile>>, String> {
     match result {
         Ok(files) => Ok(files),
-        Err(TuicrError::NoChanges) => Ok(None),
+        Err(TuicrError::NoChanges) => Ok(Some(Vec::new())),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -1624,7 +2077,7 @@ fn probe_highlighter() -> &'static SyntaxHighlighter {
 /// Everything written after the path is fixed width, which is what keeps the
 /// variable-length path unambiguous. Adding another variable-length field here
 /// would need a delimiter.
-fn file_fingerprint(file: &DiffFile) -> u64 {
+fn file_fingerprint(file: &DiffFile, staged_markers: bool) -> u64 {
     let mut hasher = crate::hash::Fnv1aHasher::new();
     hasher.write(file.display_path().to_string_lossy().as_bytes());
     hasher.write(&[
@@ -1633,6 +2086,10 @@ fn file_fingerprint(file: &DiffFile) -> u64 {
         file.is_too_large as u8,
     ]);
     hasher.write(&file.content_hash.to_le_bytes());
+    if staged_markers {
+        // Staging changes the marks but not the content.
+        hasher.write(&crate::vcs::stage_marks::stage_marks_hash(file).to_le_bytes());
+    }
     hasher.finish()
 }
 
@@ -1641,11 +2098,11 @@ fn file_fingerprint(file: &DiffFile) -> u64 {
 /// sorted by directory and a freshly fetched one is not (see
 /// `sort_files_by_directory`).
 /// Commit messages are synthetic and never returned by a VCS diff fetch.
-fn diff_files_fingerprint(files: &[DiffFile]) -> u64 {
+fn diff_files_fingerprint(files: &[DiffFile], staged_markers: bool) -> u64 {
     let mut per_file: Vec<u64> = files
         .iter()
         .filter(|file| !file.is_commit_message)
-        .map(file_fingerprint)
+        .map(|file| file_fingerprint(file, staged_markers))
         .collect();
     per_file.sort_unstable();
     let mut hasher = crate::hash::Fnv1aHasher::new();
@@ -1687,8 +2144,8 @@ mod tests {
         let files = vec![file("a.rs"), file("b.rs")];
         let other = files.clone();
         assert_eq!(
-            diff_files_fingerprint(&files),
-            diff_files_fingerprint(&other)
+            diff_files_fingerprint(&files, false),
+            diff_files_fingerprint(&other, false)
         );
     }
 
@@ -1700,8 +2157,8 @@ mod tests {
         let forward = vec![file("a.rs"), file("b.rs"), file("c.rs")];
         let reversed = vec![file("c.rs"), file("b.rs"), file("a.rs")];
         assert_eq!(
-            diff_files_fingerprint(&forward),
-            diff_files_fingerprint(&reversed)
+            diff_files_fingerprint(&forward, false),
+            diff_files_fingerprint(&reversed, false)
         );
     }
 
@@ -1710,8 +2167,42 @@ mod tests {
         let before = vec![make_file("a.rs", FileStatus::Modified, 1, false, false)];
         let after = vec![make_file("a.rs", FileStatus::Modified, 2, false, false)];
         assert_ne!(
-            diff_files_fingerprint(&before),
-            diff_files_fingerprint(&after)
+            diff_files_fingerprint(&before, false),
+            diff_files_fingerprint(&after, false)
+        );
+    }
+
+    /// Staging changes only the marks. The watcher compares them when enabled.
+    #[test]
+    fn should_compare_stage_marks_only_when_enabled() {
+        let mut unstaged = file("a.rs");
+        unstaged.hunks = vec![crate::model::DiffHunk {
+            header: String::new(),
+            lines: vec![DiffLine {
+                origin: crate::model::LineOrigin::Addition,
+                content: "x".to_string(),
+                raw_content: None,
+                old_lineno: None,
+                new_lineno: Some(1),
+                highlighted_spans: None,
+                stage: Some(crate::model::StageState::Unstaged),
+            }],
+            old_start: 0,
+            old_count: 0,
+            new_start: 1,
+            new_count: 1,
+        }];
+        let mut staged = unstaged.clone();
+        staged.hunks[0].lines[0].stage = Some(crate::model::StageState::Staged);
+        let unstaged = &[unstaged];
+        let staged = &[staged];
+        assert_eq!(
+            diff_files_fingerprint(unstaged, false),
+            diff_files_fingerprint(staged, false)
+        );
+        assert_ne!(
+            diff_files_fingerprint(unstaged, true),
+            diff_files_fingerprint(staged, true)
         );
     }
 
@@ -1720,8 +2211,8 @@ mod tests {
         let before = vec![make_file("a.rs", FileStatus::Modified, 1, false, false)];
         let after = vec![make_file("a.rs", FileStatus::Added, 1, false, false)];
         assert_ne!(
-            diff_files_fingerprint(&before),
-            diff_files_fingerprint(&after)
+            diff_files_fingerprint(&before, false),
+            diff_files_fingerprint(&after, false)
         );
     }
 
@@ -1730,8 +2221,8 @@ mod tests {
         let before = vec![file("a.rs")];
         let after = vec![file("z.rs")];
         assert_ne!(
-            diff_files_fingerprint(&before),
-            diff_files_fingerprint(&after)
+            diff_files_fingerprint(&before, false),
+            diff_files_fingerprint(&after, false)
         );
     }
 
@@ -1740,8 +2231,8 @@ mod tests {
         let before = vec![file("a.rs")];
         let after = vec![file("a.rs"), file("b.rs")];
         assert_ne!(
-            diff_files_fingerprint(&before),
-            diff_files_fingerprint(&after)
+            diff_files_fingerprint(&before, false),
+            diff_files_fingerprint(&after, false)
         );
     }
 
@@ -1750,8 +2241,8 @@ mod tests {
         let before = vec![file("a.rs"), file("b.rs")];
         let after = vec![file("a.rs")];
         assert_ne!(
-            diff_files_fingerprint(&before),
-            diff_files_fingerprint(&after)
+            diff_files_fingerprint(&before, false),
+            diff_files_fingerprint(&after, false)
         );
     }
 
@@ -1760,8 +2251,8 @@ mod tests {
         let before = vec![make_file("a.rs", FileStatus::Modified, 1, false, false)];
         let after = vec![make_file("a.rs", FileStatus::Modified, 1, true, false)];
         assert_ne!(
-            diff_files_fingerprint(&before),
-            diff_files_fingerprint(&after)
+            diff_files_fingerprint(&before, false),
+            diff_files_fingerprint(&after, false)
         );
     }
 
@@ -1770,8 +2261,8 @@ mod tests {
         let before = vec![make_file("a.rs", FileStatus::Modified, 1, false, false)];
         let after = vec![make_file("a.rs", FileStatus::Modified, 1, false, true)];
         assert_ne!(
-            diff_files_fingerprint(&before),
-            diff_files_fingerprint(&after)
+            diff_files_fingerprint(&before, false),
+            diff_files_fingerprint(&after, false)
         );
     }
 
@@ -1781,7 +2272,10 @@ mod tests {
     fn should_differ_when_paths_are_split_differently_across_files() {
         let a = vec![file("ab"), file("c")];
         let b = vec![file("a"), file("bc")];
-        assert_ne!(diff_files_fingerprint(&a), diff_files_fingerprint(&b));
+        assert_ne!(
+            diff_files_fingerprint(&a, false),
+            diff_files_fingerprint(&b, false)
+        );
     }
 
     struct PolicyGitVcs {
@@ -1799,6 +2293,7 @@ mod tests {
             crate::vcs::git::diff::get_working_tree_diff(
                 &self.repo,
                 &self.whitespace_mode,
+                true,
                 highlighter,
             )
         }
@@ -1881,6 +2376,118 @@ mod tests {
             .find(|file| file.display_path() == Path::new(path))
     }
 
+    /// The repro from #850: `feature` merged `main` after branching.
+    fn merged_feature_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let root = dir.path();
+        git_in(root, &["init", "-q", "-b", "main"]);
+        git_in(root, &["config", "user.name", "Tuicr Test"]);
+        git_in(root, &["config", "user.email", "tuicr@example.com"]);
+        std::fs::write(root.join("base.txt"), "base\n").unwrap();
+        git_in(root, &["add", "."]);
+        git_in(root, &["commit", "-qm", "base"]);
+        git_in(root, &["switch", "-qc", "feature"]);
+        std::fs::write(root.join("feature.txt"), "feature\n").unwrap();
+        git_in(root, &["add", "."]);
+        git_in(root, &["commit", "-qm", "feature: add feature.txt"]);
+        git_in(root, &["switch", "-q", "main"]);
+        std::fs::write(root.join("main-only.txt"), "main\n").unwrap();
+        git_in(root, &["add", "."]);
+        git_in(root, &["commit", "-qm", "main: add main-only.txt"]);
+        git_in(root, &["switch", "-q", "feature"]);
+        git_in(root, &["merge", "-q", "--no-edit", "main"]);
+        std::fs::write(root.join("feature.txt"), "feature\nmore\n").unwrap();
+        git_in(root, &["commit", "-qam", "feature: edit feature.txt"]);
+        dir
+    }
+
+    fn paths(files: &[DiffFile]) -> Vec<String> {
+        let mut paths: Vec<String> = files
+            .iter()
+            .map(|file| file.display_path().to_string_lossy().into_owned())
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn reload_keeps_the_resolved_base_of_a_revision_range() {
+        let dir = merged_feature_repo();
+        let root = dir.path();
+        let highlighter = SyntaxHighlighter::default();
+        for preference in [GitBackendPreference::Libgit2, GitBackendPreference::Cli] {
+            let vcs = crate::vcs::GitBackend::discover_from(
+                root,
+                preference,
+                crate::vcs::VcsDiffOptions::default(),
+            )
+            .unwrap();
+            // Each range form reloads as a plain range and with the working tree (`-w`).
+            for (revisions, with_worktree) in [
+                ("main...feature", false),
+                ("main..feature", false),
+                ("main...feature", true),
+                ("main..feature", true),
+            ] {
+                let range = vcs.resolve_revision_range(revisions).unwrap();
+                let ids = range.commit_ids.to_vec();
+                let source = if with_worktree {
+                    DiffSource::StagedUnstagedAndCommits(ids)
+                } else {
+                    DiffSource::CommitRange(ids)
+                };
+                let reload = |range| {
+                    App::fetch_diff_files_for_source(
+                        &vcs,
+                        root,
+                        &source,
+                        range,
+                        &highlighter,
+                        DiffLoadOptions::default(),
+                    )
+                    .unwrap()
+                };
+                assert_eq!(
+                    paths(&reload(Some(&range))),
+                    ["feature.txt"],
+                    "{preference:?} {revisions} worktree={with_worktree}"
+                );
+                // Without the resolved base, the merged-in file shows up.
+                assert_eq!(
+                    paths(&reload(None)),
+                    ["feature.txt", "main-only.txt"],
+                    "{preference:?} {revisions} worktree={with_worktree}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reload_of_a_narrowed_selection_ignores_the_revision_range() {
+        let dir = merged_feature_repo();
+        let root = dir.path();
+        let vcs = crate::vcs::GitBackend::discover_from(
+            root,
+            GitBackendPreference::Libgit2,
+            crate::vcs::VcsDiffOptions::default(),
+        )
+        .unwrap();
+        let range = vcs.resolve_revision_range("main...feature").unwrap();
+        let newest = range.commit_ids.last().unwrap().clone();
+        let files = App::fetch_diff_files_for_source(
+            &vcs,
+            root,
+            &DiffSource::CommitRange(vec![newest]),
+            Some(&range),
+            &SyntaxHighlighter::default(),
+            DiffLoadOptions::default(),
+        )
+        .unwrap();
+        // Only the last commit's own change, diffed from its parent.
+        assert_eq!(paths(&files), ["feature.txt"]);
+        assert_eq!(files[0].status, FileStatus::Modified);
+    }
+
     #[test]
     fn watch_worker_open_options_retain_whitespace_overrides() {
         let mode = DiffWhitespaceMode::Auto(crate::vcs::WhitespaceAutoPolicy::with_overrides([
@@ -1888,6 +2495,8 @@ mod tests {
             ("custom".into(), true),
         ]));
         let options = AppStartupOptions {
+            include_untracked: false,
+            staged_markers: true,
             revisions: None,
             working_tree: false,
             path_filter: None,
@@ -1900,9 +2509,13 @@ mod tests {
             diff_whitespace_mode: mode.clone(),
             commit_selection: CommitSelectionStart::All,
             pr_target: None,
+            pr_current_branch: false,
             repo_url_override: None,
+            stdin_diff: None,
         };
         let captured = options.vcs_open_options();
+        assert!(!captured.include_untracked);
+        assert!(captured.load_options(None).staged_markers);
         assert_eq!(captured.git_backend_preference, GitBackendPreference::Cli);
         assert_eq!(captured.diff_whitespace_mode, mode);
         assert_eq!(captured.clone().diff_whitespace_mode, mode);
@@ -1916,6 +2529,8 @@ mod tests {
             ("custom".into(), true),
         ]));
         let captured = VcsOpenOptions {
+            include_untracked: true,
+            staged_markers: false,
             git_backend_preference: GitBackendPreference::Libgit2,
             diff_whitespace_mode: mode.clone(),
         };
@@ -1925,8 +2540,9 @@ mod tests {
             &vcs,
             &vcs.info.root_path,
             &DiffSource::WorkingTree,
-            &highlighter,
             None,
+            &highlighter,
+            DiffLoadOptions::default(),
         )
         .expect("initial mixed load");
         assert!(
@@ -1952,9 +2568,10 @@ mod tests {
             &vcs,
             &vcs.info.root_path,
             &DiffSource::WorkingTree,
-            &highlighter,
             None,
-            diff_files_fingerprint(&initial),
+            &highlighter,
+            DiffLoadOptions::default(),
+            diff_files_fingerprint(&initial, false),
         )
         .expect("unchanged watch fetch");
         assert!(
@@ -1967,9 +2584,10 @@ mod tests {
             &vcs,
             &vcs.info.root_path,
             &DiffSource::WorkingTree,
-            &highlighter,
             None,
-            diff_files_fingerprint(&initial),
+            &highlighter,
+            DiffLoadOptions::default(),
+            diff_files_fingerprint(&initial, false),
         )
         .expect("changed watch fetch")
         .expect("python edit should change the fingerprint");
@@ -1977,13 +2595,14 @@ mod tests {
             &vcs,
             &vcs.info.root_path,
             &DiffSource::WorkingTree,
-            &highlighter,
             None,
+            &highlighter,
+            DiffLoadOptions::default(),
         )
         .expect("reload after python edit");
         assert_eq!(
-            diff_files_fingerprint(&refreshed),
-            diff_files_fingerprint(&reloaded)
+            diff_files_fingerprint(&refreshed, false),
+            diff_files_fingerprint(&reloaded, false)
         );
         assert!(
             named(&refreshed, "lib.rs")

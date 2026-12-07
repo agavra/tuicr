@@ -40,8 +40,14 @@ pub struct CommitRowSpec<'a> {
     pub is_cursor: bool,
     pub is_selected: bool,
     pub is_reviewed: bool,
+    /// A "Staged changes" or "Unstaged changes" row whose side is empty. Git
+    /// lists both rows anyway, so an empty one is dimmed and hinted.
+    pub is_empty: bool,
     pub theme: &'a Theme,
 }
+
+/// Hint after an empty working-tree row's summary.
+pub const EMPTY_ROW_HINT: &str = "  (no changes)";
 
 pub fn render_commit_row<'a>(spec: &CommitRowSpec<'a>) -> Line<'a> {
     let theme = spec.theme;
@@ -102,15 +108,23 @@ pub fn render_commit_row<'a>(spec: &CommitRowSpec<'a>) -> Line<'a> {
         } else {
             " \u{00b7} unstaged \u{00b7} "
         };
-        spans.push(Span::styled(tag, styles::pseudo_commit_tag_style(theme)));
-        spans.push(Span::styled(spec.commit.summary.clone(), row_text_style));
+        if spec.is_empty {
+            // The cursor keeps its highlight, so only the colour dims.
+            let dim = row_text_style.fg(theme.fg_dim);
+            spans.push(Span::styled(tag, dim));
+            spans.push(Span::styled(spec.commit.summary.clone(), dim));
+            spans.push(Span::styled(EMPTY_ROW_HINT, dim));
+        } else {
+            spans.push(Span::styled(tag, styles::pseudo_commit_tag_style(theme)));
+            spans.push(Span::styled(spec.commit.summary.clone(), row_text_style));
+        }
         return Line::from(spans);
     }
 
     let hash_content_width = (HASH_COL_WIDTH - 1).max(spec.commit.short_id.chars().count());
     let hash = format!(
         "{} ",
-        truncate_or_pad_column(&spec.commit.short_id, hash_content_width)
+        truncate_or_pad(&spec.commit.short_id, hash_content_width)
     );
     spans.push(Span::styled(hash, styles::hash_style(theme)));
 
@@ -153,7 +167,7 @@ pub fn render_commit_row<'a>(spec: &CommitRowSpec<'a>) -> Line<'a> {
     }
 
     spans.push(Span::styled(
-        truncate_or_pad_column(&spec.commit.summary, summary_col_width),
+        truncate_or_pad(&spec.commit.summary, summary_col_width),
         row_text_style,
     ));
 
@@ -181,14 +195,6 @@ fn commit_column_widths(available_width: usize, hash_col_width: usize) -> (usize
         COMPACT_BRANCH_COL_WIDTH + branch_surplus,
         COMPACT_SUMMARY_COL_WIDTH + surplus - branch_surplus,
     )
-}
-
-fn truncate_or_pad_column(value: &str, width: usize) -> String {
-    if width < 3 {
-        value.chars().take(width).collect()
-    } else {
-        truncate_or_pad(value, width)
-    }
 }
 
 /// Compact relative time used in selector rows: `5m`, `3h`, `2d`, `6w`, `4mo`,
@@ -267,6 +273,7 @@ mod tests {
                 is_cursor: false,
                 is_selected: false,
                 is_reviewed: false,
+                is_empty: false,
                 theme: &theme,
             }));
 
@@ -287,6 +294,7 @@ mod tests {
             is_cursor: true,
             is_selected: false,
             is_reviewed: false,
+            is_empty: false,
             theme: &theme,
         });
         // then
@@ -306,6 +314,7 @@ mod tests {
             is_cursor: false,
             is_selected: true,
             is_reviewed: false,
+            is_empty: false,
             theme: &theme,
         });
         // then
@@ -326,6 +335,7 @@ mod tests {
             is_cursor: false,
             is_selected: false,
             is_reviewed: false,
+            is_empty: false,
             theme: &theme,
         });
         // then
@@ -346,6 +356,7 @@ mod tests {
             is_cursor: false,
             is_selected: false,
             is_reviewed: true,
+            is_empty: false,
             theme: &theme,
         });
         // then
@@ -365,6 +376,7 @@ mod tests {
             is_cursor: false,
             is_selected: false,
             is_reviewed: false,
+            is_empty: false,
             theme: &theme,
         });
         // then
@@ -386,6 +398,7 @@ mod tests {
             is_cursor: false,
             is_selected: false,
             is_reviewed: false,
+            is_empty: false,
             theme: &theme,
         });
         // then
@@ -413,6 +426,7 @@ mod tests {
                         is_cursor: false,
                         is_selected: false,
                         is_reviewed: false,
+                        is_empty: false,
                         theme: &theme,
                     }))
                 };
@@ -441,6 +455,7 @@ mod tests {
             is_cursor: true,
             is_selected: true,
             is_reviewed: true,
+            is_empty: false,
             theme: &theme,
         }));
         // then
@@ -480,6 +495,7 @@ mod tests {
             is_cursor: false,
             is_selected: false,
             is_reviewed: false,
+            is_empty: false,
             theme: &theme,
         }));
         let beta = line_text(&render_commit_row(&CommitRowSpec {
@@ -488,6 +504,7 @@ mod tests {
             is_cursor: false,
             is_selected: false,
             is_reviewed: false,
+            is_empty: false,
             theme: &theme,
         }));
         // then
@@ -511,6 +528,7 @@ mod tests {
             is_cursor: false,
             is_selected: false,
             is_reviewed: false,
+            is_empty: false,
             theme: &theme,
         }));
         let without_branch = line_text(&render_commit_row(&CommitRowSpec {
@@ -519,6 +537,7 @@ mod tests {
             is_cursor: false,
             is_selected: false,
             is_reviewed: false,
+            is_empty: false,
             theme: &theme,
         }));
         // then
@@ -540,6 +559,7 @@ mod tests {
             is_cursor: false,
             is_selected: false,
             is_reviewed: false,
+            is_empty: false,
             theme: &theme,
         });
         // then
@@ -562,6 +582,7 @@ mod tests {
                 is_cursor: false,
                 is_selected: false,
                 is_reviewed: false,
+                is_empty: false,
                 theme: &theme,
             }));
             let wide = line_text(&render_commit_row(&CommitRowSpec {
@@ -570,6 +591,7 @@ mod tests {
                 is_cursor: false,
                 is_selected: false,
                 is_reviewed: false,
+                is_empty: false,
                 theme: &theme,
             }));
             // then

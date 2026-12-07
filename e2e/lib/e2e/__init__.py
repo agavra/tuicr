@@ -11,13 +11,14 @@
 See e2e/README.md ("Writing a scenario") for the API.
 """
 
-from . import flows, forge, repos
+from . import flows, forge, repos, ttyrelay
 from .core import (
     E2E_DIR,
     OUT,
     ROOT,
     TUICR_BIN,
     CliResult,
+    DeadPane,
     Failure,
     NoPane,
     Scenario,
@@ -37,8 +38,8 @@ __all__ = [
     "ROOT",
     "TUICR_BIN",
     "CliResult",
+    "DeadPane",
     "Failure",
-    "because",
     "because",
     "NoPane",
     "Scenario",
@@ -52,6 +53,7 @@ __all__ = [
     "repos",
     "scenario",
     "tmux",
+    "ttyrelay",
     "wait_cmd",
     "wait_file",
     "wait_grep",

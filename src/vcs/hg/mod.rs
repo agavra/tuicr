@@ -326,7 +326,12 @@ impl VcsBackend for HgBackend {
         } else if file_status == FileStatus::Deleted {
             run_hg_command(&self.info.root_path, ["cat", "-r", ".", &pattern])?
         } else {
-            std::fs::read_to_string(self.info.root_path.join(file_path))?
+            crate::vcs::read_workdir_file(&self.info.root_path, file_path).ok_or_else(|| {
+                TuicrError::VcsCommand(format!(
+                    "failed to read {} from the working tree",
+                    file_path.to_string_lossy()
+                ))
+            })?
         };
 
         Ok(slice_context_lines(&content, start_line, end_line))
@@ -344,20 +349,46 @@ impl VcsBackend for HgBackend {
         } else if file_status == FileStatus::Deleted {
             run_hg_command(&self.info.root_path, ["cat", "-r", ".", &pattern])?
         } else {
-            std::fs::read_to_string(self.info.root_path.join(file_path))?
+            crate::vcs::read_workdir_file(&self.info.root_path, file_path).ok_or_else(|| {
+                TuicrError::VcsCommand(format!(
+                    "failed to read {} from the working tree",
+                    file_path.to_string_lossy()
+                ))
+            })?
         };
         Ok(content.lines().count() as u32)
     }
 
     fn resolve_revision_range(&self, revisions: &str) -> Result<ResolvedRevisionRange<'static>> {
         // Use hg log to resolve the revset to commit hashes.
-        // hg log outputs newest first; we reverse so oldest is first.
-        let output = run_hg_command(
-            &self.info.root_path,
-            ["log", "-r", revisions, "--template", "{node}\\n"],
-        )?;
+        //
+        // `hg log -r <revset>` preserves the order of the revset itself, so an
+        // ascending range like `a:b` prints oldest-first while a descending one
+        // prints newest-first (and a plain `hg log` walk is newest-first too).
+        // Downstream code needs an unambiguous oldest-first list, so wrap the
+        // user's revset in `sort(..., rev)` and let Mercurial order the output
+        // by revision number instead of guessing from the revset direction.
+        let sorted_revset = format!("sort({revisions}, rev)");
+        let revset_to_nodes = |revset: &str| {
+            run_hg_command(
+                &self.info.root_path,
+                ["log", "-r", revset, "--template", "{node}\\n"],
+            )
+        };
 
-        let mut commit_ids: Vec<String> = output
+        let output = match revset_to_nodes(&sorted_revset) {
+            Ok(output) => output,
+            // hg points parse errors at the exact string it received, so re-run
+            // with the user's own revset to report against what they typed.
+            Err(wrapped_error) => match revset_to_nodes(revisions) {
+                Err(raw_error) => return Err(raw_error),
+                // the wrapped revset failed, but the raw one succeeded; the
+                // wrapper itself is the problem, so report the wrapped error.
+                Ok(_) => return Err(wrapped_error),
+            },
+        };
+
+        let commit_ids: Vec<String> = output
             .lines()
             .map(|l| l.trim())
             .filter(|l| !l.is_empty())
@@ -368,8 +399,6 @@ impl VcsBackend for HgBackend {
             return Err(TuicrError::NoChanges);
         }
 
-        // hg log outputs newest first; reverse so oldest is first
-        commit_ids.reverse();
         Ok(ResolvedRevisionRange::from_owned_commit_ids(
             commit_ids,
             RevisionDiffTarget::CommitList,
@@ -450,7 +479,7 @@ impl VcsBackend for HgBackend {
         // Note on Sapling/Mercurial compatibility:
         // - Sapling (Meta's hg fork) has issues with full 40-char hashes in certain operations
         // - We use 12-char short hashes which work with both standard Mercurial and Sapling
-        // - The parents() revset is used to find the parent commit for diffing
+        // - The p1() revset is used to find the first parent commit for diffing
         let oldest = &commit_ids[0];
         let oldest_short = if oldest.len() > 12 {
             &oldest[..12]
@@ -465,14 +494,15 @@ impl VcsBackend for HgBackend {
             newest.as_str()
         };
 
-        // First, get the parent commit of the oldest
-        // We use "log -r 'parents({oldest})'" to get the parent hash
+        // First, get the first parent commit of the oldest (using `p1` so
+        // merge commits resolve to a single revision instead of concatenating
+        // both parent hashes).
         let parent_output = run_hg_command(
             &self.info.root_path,
             [
                 "log",
                 "-r",
-                &format!("parents({})", oldest_short),
+                &format!("p1({})", oldest_short),
                 "--template",
                 "{node|short}",
             ],
@@ -575,13 +605,14 @@ impl VcsBackend for HgBackend {
             oldest.as_str()
         };
 
-        // Get the parent of the oldest commit
+        // Get the first parent of the oldest commit (using `p1` so merge
+        // commits resolve to a single revision).
         let parent_output = run_hg_command(
             &self.info.root_path,
             [
                 "log",
                 "-r",
-                &format!("parents({})", oldest_short),
+                &format!("p1({})", oldest_short),
                 "--template",
                 "{node|short}",
             ],
@@ -1184,6 +1215,77 @@ mod tests {
     }
 
     #[test]
+    fn test_hg_resolve_revision_range_order() {
+        let Some(temp) = setup_test_repo_with_commits() else {
+            eprintln!("Skipping test: hg command not available");
+            return;
+        };
+
+        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
+            .expect("Failed to create hg backend");
+
+        let commits = backend
+            .get_recent_commits(0, 5)
+            .expect("Failed to get commits");
+        assert_eq!(commits.len(), 3);
+        // commits[0] is newest ("Third"), commits[2] is oldest ("First")
+        let first = &commits[2].id;
+        let second = &commits[1].id;
+        let third = &commits[0].id;
+
+        // Whatever order the user writes the revset in, the resolved range
+        // must be oldest-first.
+        for revset in [
+            // Ascending ranges print oldest-first already...
+            format!("{first}:{third}"),
+            format!("{first}+{second}+{third}"),
+            // ...descending ranges print newest-first...
+            format!("{third}:{first}"),
+            format!("{third}+{second}+{first}"),
+        ] {
+            let range = backend
+                .resolve_revision_range(&revset)
+                .unwrap_or_else(|e| panic!("failed to resolve revset {revset}: {e:?}"));
+            assert_eq!(
+                range.commit_ids,
+                vec![first.clone(), second.clone(), third.clone()],
+                "revset {revset} resolved in the wrong order",
+            );
+        }
+
+        // A single commit resolves to itself.
+        let single = backend
+            .resolve_revision_range(second)
+            .expect("failed to resolve single revision");
+        assert_eq!(single.commit_ids, vec![second.clone()]);
+    }
+
+    #[test]
+    fn test_hg_resolve_revision_range_error_quotes_raw_revset() {
+        let Some(temp) = setup_test_repo_with_commits() else {
+            eprintln!("Skipping test: hg command not available");
+            return;
+        };
+
+        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
+            .expect("Failed to create hg backend");
+
+        let error = backend
+            .resolve_revision_range("foo(")
+            .expect_err("malformed revset should fail")
+            .to_string();
+
+        assert!(
+            error.contains("hg log -r foo("),
+            "error should quote the user's revset: {error}"
+        );
+        assert!(
+            !error.contains("sort("),
+            "error should not quote the wrapper: {error}"
+        );
+    }
+
+    #[test]
     fn test_hg_get_commit_range_diff() {
         let Some(temp) = setup_test_repo_with_commits() else {
             eprintln!("Skipping test: hg command not available");
@@ -1625,5 +1727,171 @@ mod tests {
         // Verify we can get display_path without panic (the bug we fixed)
         // Don't assert exact path/status as hg implementations differ (Sapling vs standard hg)
         let _path = file.display_path();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_hg_context_and_line_count_do_not_follow_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let Some(temp) = setup_test_repo() else {
+            eprintln!("Skipping test: hg command not available");
+            return;
+        };
+
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        fs::write(&secret, "TOP_SECRET\nline 2\n").unwrap();
+        symlink(&secret, temp.path().join("link.txt")).unwrap();
+
+        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
+            .expect("Failed to create hg backend");
+
+        assert!(
+            backend
+                .file_line_count(Path::new("link.txt"), FileStatus::Added, None)
+                .is_err(),
+            "file_line_count must not follow symlinks"
+        );
+        assert!(
+            backend
+                .fetch_context_lines(Path::new("link.txt"), FileStatus::Added, None, 1, 2)
+                .is_err(),
+            "fetch_context_lines must not follow symlinks"
+        );
+    }
+
+    #[test]
+    fn test_hg_range_diffs_succeed_when_oldest_commit_is_a_merge() {
+        let Some(temp) = setup_test_repo() else {
+            eprintln!("Skipping test: hg command not available");
+            return;
+        };
+        let root = temp.path();
+
+        // Commit base
+        fs::write(root.join("base.txt"), "base\n").unwrap();
+        Command::new("hg")
+            .args(["add", "base.txt"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        Command::new("hg")
+            .args(["commit", "-m", "base"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let base_rev = String::from_utf8(
+            Command::new("hg")
+                .args(["log", "-r", ".", "--template", "{node}"])
+                .current_dir(root)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+
+        // Branch A commit
+        fs::write(root.join("a.txt"), "from a\n").unwrap();
+        Command::new("hg")
+            .args(["add", "a.txt"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        Command::new("hg")
+            .args(["commit", "-m", "branch a"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let a_rev = String::from_utf8(
+            Command::new("hg")
+                .args(["log", "-r", ".", "--template", "{node}"])
+                .current_dir(root)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+
+        // Branch B commit from base
+        Command::new("hg")
+            .args(["update", "-r", base_rev.trim()])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        fs::write(root.join("b.txt"), "from b\n").unwrap();
+        Command::new("hg")
+            .args(["add", "b.txt"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        Command::new("hg")
+            .args(["commit", "-m", "branch b"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+
+        // Merge A into B (Sapling requires --noconflict when plain merge is disabled)
+        let mut merge_out = Command::new("hg")
+            .args(["merge", "-r", a_rev.trim()])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        if !merge_out.status.success() {
+            merge_out = Command::new("hg")
+                .args(["merge", "--noconflict", "-r", a_rev.trim()])
+                .current_dir(root)
+                .output()
+                .unwrap();
+        }
+        assert!(
+            merge_out.status.success(),
+            "hg merge failed: {}",
+            String::from_utf8_lossy(&merge_out.stderr)
+        );
+        Command::new("hg")
+            .args(["commit", "-m", "merge a into b"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let merge_rev = String::from_utf8(
+            Command::new("hg")
+                .args(["log", "-r", ".", "--template", "{node}"])
+                .current_dir(root)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+
+        let backend = HgBackend::from_path(root.to_path_buf(), DiffWhitespaceMode::Normal)
+            .expect("Failed to create hg backend");
+        let hl = SyntaxHighlighter::default();
+
+        let merge_ids = [merge_rev.trim().to_string()];
+        let range =
+            ResolvedRevisionRange::from_commit_ids(&merge_ids, RevisionDiffTarget::CommitList);
+        let range_files = backend
+            .get_commit_range_diff(&range, &hl)
+            .expect("get_commit_range_diff should succeed when oldest commit is a merge");
+        assert!(
+            range_files
+                .iter()
+                .any(|f| f.new_path.as_deref() == Some(Path::new("a.txt"))),
+            "merge diff against p1 should include changes from p2"
+        );
+
+        // Also test get_working_tree_with_commits_diff with a working-tree edit
+        fs::write(root.join("b.txt"), "from b\nworking tree edit\n").unwrap();
+        let wt_files = backend
+            .get_working_tree_with_commits_diff(&[merge_rev.trim().to_string()], &hl)
+            .expect(
+                "get_working_tree_with_commits_diff should succeed when oldest commit is a merge",
+            );
+        assert!(
+            wt_files
+                .iter()
+                .any(|f| f.new_path.as_deref() == Some(Path::new("b.txt")))
+        );
     }
 }

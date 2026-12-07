@@ -262,18 +262,7 @@ impl VcsBackend for JjBackend {
             return Ok(Vec::new());
         }
 
-        let fileset = jj_fileset_arg(file_path);
-        let content = if let Some(commit) = ref_commit {
-            run_jj_command(
-                &self.info.root_path,
-                ["file", "show", "-r", commit, &fileset],
-            )?
-        } else if file_status == FileStatus::Deleted {
-            run_jj_command(&self.info.root_path, ["file", "show", "-r", "@-", &fileset])?
-        } else {
-            std::fs::read_to_string(self.info.root_path.join(file_path))?
-        };
-
+        let content = self.read_file_content(file_path, file_status, ref_commit)?;
         Ok(slice_context_lines(&content, start_line, end_line))
     }
 
@@ -283,17 +272,7 @@ impl VcsBackend for JjBackend {
         file_status: FileStatus,
         ref_commit: Option<&str>,
     ) -> Result<u32> {
-        let fileset = jj_fileset_arg(file_path);
-        let content = if let Some(commit) = ref_commit {
-            run_jj_command(
-                &self.info.root_path,
-                ["file", "show", "-r", commit, &fileset],
-            )?
-        } else if file_status == FileStatus::Deleted {
-            run_jj_command(&self.info.root_path, ["file", "show", "-r", "@-", &fileset])?
-        } else {
-            std::fs::read_to_string(self.info.root_path.join(file_path))?
-        };
+        let content = self.read_file_content(file_path, file_status, ref_commit)?;
         Ok(content.lines().count() as u32)
     }
 
@@ -546,9 +525,48 @@ fn jj_show_batch(root: &Path, rev: &str, paths: &[PathBuf]) -> Result<HashMap<Pa
     Ok(parse_batched_files(&output))
 }
 
-/// Whether `rev` has more than one parent, so that `{rev}-` names several
-/// revisions and can't be passed where jj expects exactly one.
-fn is_merge(root: &Path, rev: &str) -> Result<bool> {
+impl JjBackend {
+    fn read_file_content(
+        &self,
+        file_path: &Path,
+        file_status: FileStatus,
+        ref_commit: Option<&str>,
+    ) -> Result<String> {
+        let fileset = jj_fileset_arg(file_path);
+        if let Some(commit) = ref_commit {
+            run_jj_command(
+                &self.info.root_path,
+                ["file", "show", "-r", commit, &fileset],
+            )
+        } else if file_status == FileStatus::Deleted {
+            if is_merge(&self.info.root_path, "@")? {
+                // `@-` resolves to multiple revisions on a merge working copy,
+                // so `jj file show -r @-` fails. Probe each parent individually
+                // and degrade to empty content if no single parent holds it.
+                for parent in parent_commit_ids(&self.info.root_path, "@")? {
+                    if let Ok(content) = run_jj_command(
+                        &self.info.root_path,
+                        ["file", "show", "-r", &parent, &fileset],
+                    ) {
+                        return Ok(content);
+                    }
+                }
+                Ok(String::new())
+            } else {
+                run_jj_command(&self.info.root_path, ["file", "show", "-r", "@-", &fileset])
+            }
+        } else {
+            crate::vcs::read_workdir_file(&self.info.root_path, file_path).ok_or_else(|| {
+                TuicrError::VcsCommand(format!(
+                    "failed to read {} from the working tree",
+                    file_path.to_string_lossy()
+                ))
+            })
+        }
+    }
+}
+
+fn parent_commit_ids(root: &Path, rev: &str) -> Result<Vec<String>> {
     let revset = format!("parents({})", rev);
     let output = run_jj_command(
         root,
@@ -561,7 +579,18 @@ fn is_merge(root: &Path, rev: &str) -> Result<bool> {
             "commit_id ++ \"\\n\"",
         ],
     )?;
-    Ok(output.lines().filter(|l| !l.trim().is_empty()).count() > 1)
+    Ok(output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Whether `rev` has more than one parent, so that `{rev}-` names several
+/// revisions and can't be passed where jj expects exactly one.
+fn is_merge(root: &Path, rev: &str) -> Result<bool> {
+    Ok(parent_commit_ids(root, rev)?.len() > 1)
 }
 
 /// `jj_show_batch`, except that a merge's base has no single revision to
@@ -614,7 +643,7 @@ mod tests {
     use crate::model::LineOrigin;
     use crate::vcs::RevisionDiffTarget;
     use std::fs;
-    use std::sync::Once;
+    use std::sync::OnceLock;
 
     /// Check if jj command is available
     fn jj_available() -> bool {
@@ -640,9 +669,13 @@ mod tests {
     /// contributors with `signing.behavior = "own"` configured globally
     /// from being prompted to sign throwaway commits in temp repos.
     fn disable_jj_signing_for_tests() {
-        static INIT: Once = Once::new();
-        INIT.call_once(|| {
-            let config_path = std::env::temp_dir().join("tuicr-test-jj-config.toml");
+        static CONFIG_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+        CONFIG_DIR.get_or_init(|| {
+            let dir = tempfile::Builder::new()
+                .prefix("tuicr-test-jj-config-")
+                .tempdir()
+                .expect("failed to create temp dir for jj test config");
+            let config_path = dir.path().join("jj-config.toml");
             fs::write(
                 &config_path,
                 "signing.behavior = \"drop\"\n\
@@ -650,12 +683,16 @@ mod tests {
                  user.email = \"tuicr@example.com\"\n",
             )
             .expect("failed to write throwaway jj test config");
-            // SAFETY: guarded by `Once`, so this runs exactly once, before
-            // any test spawns a `jj` child process; nothing else in this
-            // crate reads or writes `JJ_CONFIG`.
+            let _env_guard = crate::TEST_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            // SAFETY: serialized via `TEST_ENV_LOCK` and `OnceLock`, so this
+            // runs once per process without racing against other env-mutating
+            // tests; nothing else in this crate reads or writes `JJ_CONFIG`.
             unsafe {
                 std::env::set_var("JJ_CONFIG", &config_path);
             }
+            dir
         });
     }
 
@@ -1738,6 +1775,11 @@ mod tests {
             .get_recent_commits(0, 10)
             .expect("Failed to get commits");
 
+        assert!(
+            !commits.is_empty(),
+            "Expected at least one commit from setup_test_repo_with_commits"
+        );
+
         for commit in commits {
             assert!(
                 !commit.id.contains('\x1b'),
@@ -1751,5 +1793,67 @@ mod tests {
                 commit.short_id
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_jj_context_and_line_count_do_not_follow_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let Some(temp) = setup_test_repo() else {
+            eprintln!("Skipping test: jj command not available");
+            return;
+        };
+
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        fs::write(
+            &secret,
+            "TOP_SECRET
+line 2
+",
+        )
+        .unwrap();
+        symlink(&secret, temp.path().join("link.txt")).unwrap();
+
+        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
+            .expect("Failed to create backend");
+
+        assert!(
+            backend
+                .file_line_count(Path::new("link.txt"), FileStatus::Added, None)
+                .is_err(),
+            "file_line_count must not follow symlinks"
+        );
+        assert!(
+            backend
+                .fetch_context_lines(Path::new("link.txt"), FileStatus::Added, None, 1, 2)
+                .is_err(),
+            "fetch_context_lines must not follow symlinks"
+        );
+    }
+
+    #[test]
+    fn test_jj_deleted_file_context_and_line_count_on_merge_working_copy() {
+        let Some(temp) = setup_test_repo_with_merge() else {
+            eprintln!("Skipping test: jj command not available");
+            return;
+        };
+        // Delete a file that came from one of the merge parents while @ is a merge.
+        fs::remove_file(temp.path().join("right.txt")).unwrap();
+
+        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
+            .expect("Failed to create jj backend");
+
+        let count = backend
+            .file_line_count(Path::new("right.txt"), FileStatus::Deleted, None)
+            .expect("file_line_count on deleted file in merge working copy should succeed");
+        assert_eq!(count, 1);
+
+        let lines = backend
+            .fetch_context_lines(Path::new("right.txt"), FileStatus::Deleted, None, 1, 1)
+            .expect("fetch_context_lines on deleted file in merge working copy should succeed");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].content, "right");
     }
 }

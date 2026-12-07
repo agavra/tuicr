@@ -34,7 +34,7 @@ use crate::forge::submit::{GhSide, InlineComment, SubmitEvent};
 use crate::forge::traits::{
     CreateReviewRequest, ForgeBackend, ForgeFileLinesRequest, ForgeRepository,
     GhCreateReviewResponse, PagedPullRequests, PullRequestCommit, PullRequestDetails,
-    PullRequestListQuery, PullRequestListScope, PullRequestTarget,
+    PullRequestListQuery, PullRequestListScope, PullRequestTarget, single_branch_match,
 };
 use crate::forge::{forge_path, percent_encode_component};
 use crate::model::FilePatch;
@@ -110,6 +110,7 @@ impl HttpsGerrit {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
             .http_status_as_error(false)
+            .tls_config(crate::forge::platform_tls_config())
             .build();
         Self {
             auth_header,
@@ -166,6 +167,7 @@ impl GerritHttp for HttpsGerrit {
         // the body-carrying methods share one arm and GET gets its own.
         let result = match method.to_ascii_uppercase().as_str() {
             "GET" => self.authorized(self.agent.get(url)).call(),
+            "DELETE" => self.authorized(self.agent.delete(url)).call(),
             verb @ ("POST" | "PUT") => {
                 let builder = match verb {
                     "POST" => self.agent.post(url),
@@ -586,6 +588,42 @@ impl ForgeBackend for GerritBackend {
         })
     }
 
+    /// Gerrit ties a change to the `Change-Id` trailer of the commit, not to a
+    /// branch name (`head_ref_name` is `refs/changes/..`), so the lookup reads
+    /// the trailer from the checkout's `HEAD`.
+    fn find_pull_request_for_branch(
+        &self,
+        repository: &ForgeRepository,
+        branch: &str,
+    ) -> Result<u64> {
+        let root = self
+            .local_checkout
+            .as_deref()
+            .ok_or_else(missing_checkout)?;
+        let message =
+            run_command_output("git", Some(root), ["log", "-1", "--format=%B"]).map_err(|err| {
+                TuicrError::Forge(format!(
+                    "Cannot read the HEAD commit: {}",
+                    err.stderr.trim()
+                ))
+            })?;
+        let change_id = change_id_from_message(&message).ok_or_else(|| {
+            TuicrError::Forge(
+                "The HEAD commit has no Change-Id trailer, so its Gerrit change cannot be \
+                 found. Pass a target: tuicr pr <number>."
+                    .to_string(),
+            )
+        })?;
+        let project = gerrit_project(repository);
+        let path = format!(
+            "/changes/?q=change:{change_id}+project:{}+status:open&n=10",
+            encode_query_term(&project)
+        );
+        let changes: Vec<GerritChange> = self.get_json(repository, &path)?;
+        let numbers = changes.into_iter().map(|change| change.number).collect();
+        single_branch_match(repository, branch, numbers)
+    }
+
     fn get_pull_request(&self, target: PullRequestTarget) -> Result<PullRequestDetails> {
         let repository = self.resolve_repository(&target)?;
         let change = self.fetch_change(&repository, target.number)?;
@@ -641,6 +679,46 @@ impl ForgeBackend for GerritBackend {
 
     fn list_review_summaries(&self, pr: &PullRequestDetails) -> Result<Vec<RemoteReviewSummary>> {
         Ok(summaries_from_drafts(self.fetch_drafts(pr)?, &pr.url))
+    }
+
+    fn can_delete_draft_comments(&self) -> bool {
+        true
+    }
+
+    fn delete_draft_comment(&self, pr: &PullRequestDetails, comment_id: &str) -> Result<()> {
+        if !self.http.is_authenticated() {
+            return Err(TuicrError::Forge(format!(
+                "Deleting a Gerrit draft needs credentials. Set {USER_ENV_VAR} and \
+                 {PASSWORD_ENV_VAR} (Settings → HTTP Credentials in Gerrit)."
+            )));
+        }
+        // Gerrit addresses a draft by the patch set it was written on, which
+        // can be older than the one on screen. Reading it back from the
+        // caller's own drafts also means a published comment's id, or a draft
+        // that is already gone, stops here instead of reaching the DELETE.
+        let drafts = self.fetch_drafts(pr)?;
+        let draft = drafts
+            .values()
+            .flatten()
+            .find(|comment| comment.id == comment_id)
+            .ok_or_else(|| {
+                TuicrError::Forge(format!(
+                    "Gerrit has no draft comment {comment_id} on change {}. \
+                     It may already be deleted or published; reload with :e.",
+                    pr.number
+                ))
+            })?;
+        let revision = match draft.patch_set {
+            0 => pr.head_sha.clone(),
+            patch_set => patch_set.to_string(),
+        };
+        let path = format!(
+            "/changes/{}/revisions/{revision}/drafts/{}",
+            pr.number,
+            encode_path(comment_id)
+        );
+        self.send(&pr.repository, "DELETE", &path, "")?;
+        Ok(())
     }
 
     fn list_pull_request_commits(&self, pr: &PullRequestDetails) -> Result<Vec<PullRequestCommit>> {
@@ -865,6 +943,25 @@ fn revision_present(root: &Path, pr: &PullRequestDetails) -> bool {
 }
 
 /// Name of the remote in `root` that points at `repo`, preferring `origin`.
+/// The `Change-Id` trailer Gerrit's commit-msg hook adds: `I` plus 40 hex
+/// digits. The last trailer wins, and anything else is rejected because the
+/// value goes into a query string.
+fn change_id_from_message(message: &str) -> Option<String> {
+    message
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim()
+                .eq_ignore_ascii_case("Change-Id")
+                .then(|| value.trim())
+        })
+        .filter(|id| {
+            id.len() == 41 && id.starts_with('I') && id[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(str::to_string)
+}
+
 fn remote_for_repository(root: &Path, repo: &ForgeRepository) -> Option<String> {
     crate::forge::remotes(root)
         .into_iter()
@@ -1091,9 +1188,11 @@ fn malformed_target<T>(input: &str) -> Result<T> {
 /// `host/path` passes through untouched.
 fn strip_scheme_and_userinfo(value: &str) -> &str {
     let without_scheme = strip_scheme(value).unwrap_or(value);
-    without_scheme
-        .rsplit_once('@')
-        .map_or(without_scheme, |(_, rest)| rest)
+    let authority_end = without_scheme.find('/').unwrap_or(without_scheme.len());
+    match without_scheme[..authority_end].rfind('@') {
+        Some(at) => &without_scheme[at + 1..],
+        None => without_scheme,
+    }
 }
 
 /// Split an authority into its host and its port, if it carries a numeric one.
@@ -1124,9 +1223,78 @@ mod tests {
     use super::*;
     use crate::forge::remote_comments::RemoteReviewState;
 
-    /// `GERRIT_*` env vars are process-global, so the tests that set them run
-    /// one at a time.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    /// RAII guard for `GERRIT_URL` that serializes env access across modules
+    /// and restores the previous value even if a test panics.
+    struct GerritUrlGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        saved: Option<std::ffi::OsString>,
+    }
+
+    impl GerritUrlGuard {
+        fn set(value: &str) -> Self {
+            let lock = crate::TEST_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let saved = std::env::var_os(URL_ENV_VAR);
+            unsafe { std::env::set_var(URL_ENV_VAR, value) };
+            Self { _lock: lock, saved }
+        }
+
+        fn unset() -> Self {
+            let lock = crate::TEST_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let saved = std::env::var_os(URL_ENV_VAR);
+            unsafe { std::env::remove_var(URL_ENV_VAR) };
+            Self { _lock: lock, saved }
+        }
+    }
+
+    impl Drop for GerritUrlGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.saved {
+                    Some(v) => std::env::set_var(URL_ENV_VAR, v),
+                    None => std::env::remove_var(URL_ENV_VAR),
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    struct SshEnvGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        saved: [(&'static str, Option<std::ffi::OsString>); 2],
+    }
+
+    #[cfg(unix)]
+    impl SshEnvGuard {
+        fn set(stub: &Path) -> Self {
+            let lock = crate::forge::GIT_SSH_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let saved = ["GIT_SSH_COMMAND", "GIT_SSH_VARIANT"].map(|k| (k, std::env::var_os(k)));
+            unsafe {
+                std::env::set_var("GIT_SSH_COMMAND", stub);
+                std::env::set_var("GIT_SSH_VARIANT", "ssh");
+            }
+            Self { _lock: lock, saved }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for SshEnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in &self.saved {
+                unsafe {
+                    match value {
+                        Some(v) => std::env::set_var(key, v),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+    }
 
     fn gerrit_repo() -> ForgeRepository {
         ForgeRepository::gerrit("gerrit.example.com", "platform/base")
@@ -1158,6 +1326,7 @@ mod tests {
 
     #[test]
     fn should_parse_ssh_remotes_on_the_canonical_gerrit_port() {
+        let _guard = GerritUrlGuard::unset();
         // given/when — the host says nothing; port 29418 does
         let repo = parse_gerrit_remote_url("ssh://jdoe@review.internal:29418/platform/base");
         // then
@@ -1169,6 +1338,7 @@ mod tests {
 
     #[test]
     fn should_parse_https_remotes_on_a_gerrit_hostname() {
+        let _guard = GerritUrlGuard::unset();
         for url in [
             "https://gerrit.example.com/platform/base",
             "https://gerrit.example.com/platform/base.git",
@@ -1183,7 +1353,29 @@ mod tests {
     }
 
     #[test]
+    fn should_preserve_at_sign_in_gerrit_project_paths() {
+        let expected = ForgeRepository::gerrit("gerrit.example.com", "team@org/repo");
+        for url in [
+            "https://gerrit.example.com/team@org/repo",
+            "https://jdoe@gerrit.example.com/a/team@org/repo.git",
+        ] {
+            assert_eq!(
+                parse_gerrit_remote_url(url),
+                Some(expected.clone()),
+                "{url} should parse"
+            );
+        }
+
+        let target =
+            parse_pull_request_target_gerrit("https://gerrit.example.com/c/team@org/repo/+/42")
+                .unwrap();
+        assert_eq!(target.number, 42);
+        assert_eq!(target.repository, Some(expected));
+    }
+
+    #[test]
     fn should_find_gerrit_remote_in_a_repo_libgit2_cannot_open() {
+        let _guard = GerritUrlGuard::unset();
         let dir = std::env::temp_dir().join(format!("tuicr-gerrit-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str]| {
@@ -1212,8 +1404,7 @@ mod tests {
 
     #[test]
     fn should_reject_remotes_that_do_not_look_like_gerrit() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         assert_eq!(
             parse_gerrit_remote_url("https://github.com/agavra/tuicr"),
             None
@@ -1227,8 +1418,7 @@ mod tests {
     #[test]
     fn should_recognize_a_configured_host_and_strip_its_path_prefix() {
         // given — Gerrit served under a subdirectory on a neutral hostname
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::set_var(URL_ENV_VAR, "https://review.internal/gerrit/") };
+        let _guard = GerritUrlGuard::set("https://review.internal/gerrit/");
         // when
         let repo = parse_gerrit_remote_url("https://review.internal/gerrit/platform/base");
         // then — the prefix belongs to the server URL, not the project
@@ -1240,14 +1430,12 @@ mod tests {
             web_base(&repo.expect("parsed")),
             "https://review.internal/gerrit"
         );
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
     }
 
     #[test]
     fn should_strip_the_configured_prefix_only_on_a_segment_boundary_and_not_for_ssh() {
         // given
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::set_var(URL_ENV_VAR, "https://review.internal/gerrit/") };
+        let _guard = GerritUrlGuard::set("https://review.internal/gerrit/");
         // when/then — `gerrit-tools` is a project, not the prefix plus `-tools`
         assert_eq!(
             parse_gerrit_remote_url("https://review.internal/gerrit-tools/base"),
@@ -1261,14 +1449,12 @@ mod tests {
             parse_gerrit_remote_url("ssh://jdoe@review.internal:29418/gerrit/base"),
             Some(ForgeRepository::gerrit("review.internal", "gerrit/base"))
         );
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
     }
 
     #[test]
     fn should_parse_change_targets_with_fragments_and_a_prefix_containing_c() {
         // given
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::set_var(URL_ENV_VAR, "https://review.internal/tools/c/") };
+        let _guard = GerritUrlGuard::set("https://review.internal/tools/c/");
         let repo = ForgeRepository::gerrit("review.internal", "platform/base");
         // when/then
         for url in [
@@ -1283,75 +1469,64 @@ mod tests {
         // the legacy hash route still works
         let legacy = parse_pull_request_target_gerrit("https://review.internal/#/c/3965/").unwrap();
         assert_eq!(legacy.number, 3965);
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
     }
 
     #[test]
     fn should_default_a_schemeless_gerrit_url_to_https() {
         // given — a bare host used to reach the HTTP client verbatim, which
         // rejected it with `http: invalid format`
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::set_var(URL_ENV_VAR, "review.internal/gerrit/") };
+        let _guard = GerritUrlGuard::set("review.internal/gerrit/");
         // when/then
         assert_eq!(
             configured_base_url().as_deref(),
             Some("https://review.internal/gerrit")
         );
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
     }
 
     #[test]
     fn should_normalize_an_ssh_gerrit_url_onto_https_without_its_port() {
         // given — an SSH URL pasted from `git remote -v`; 29418 is the SSH
         // port and must not be carried onto HTTPS
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::set_var(URL_ENV_VAR, "ssh://jdoe@review.internal:29418") };
+        let _guard = GerritUrlGuard::set("ssh://jdoe@review.internal:29418");
         // when/then
         assert_eq!(
             configured_base_url().as_deref(),
             Some("https://review.internal")
         );
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
     }
 
     #[test]
     fn should_keep_a_deliberate_port_on_a_schemeless_gerrit_url() {
         // given — only Gerrit's SSH port is meaningless over HTTPS; dropping
         // every port silently turned `127.0.0.1:8731` into `https://127.0.0.1`
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::set_var(URL_ENV_VAR, "review.internal:8443/gerrit") };
+        let _guard = GerritUrlGuard::set("review.internal:8443/gerrit");
         // when/then
         assert_eq!(
             configured_base_url().as_deref(),
             Some("https://review.internal:8443/gerrit")
         );
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
     }
 
     #[test]
     fn should_keep_an_explicit_http_url_with_its_port_and_prefix() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::set_var(URL_ENV_VAR, "http://review.internal:8080/gerrit") };
+        let _guard = GerritUrlGuard::set("http://review.internal:8080/gerrit");
         assert_eq!(
             configured_base_url().as_deref(),
             Some("http://review.internal:8080/gerrit")
         );
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
     }
 
     #[test]
     fn should_use_gerrit_url_when_the_web_host_differs_from_the_git_remote_host() {
         // given — the SSH gateway in the remote is not the web host, the one
         // deployment shape a remote URL cannot describe
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::set_var(URL_ENV_VAR, "https://review.corp.com") };
+        let _guard = GerritUrlGuard::set("https://review.corp.com");
         let repo = parse_gerrit_remote_url("ssh://jdoe@gerrit-ssh.corp.com:29418/platform/base")
             .expect("parsed");
         // when/then — identity still follows the remote, but requests go to
         // the configured server
         assert_eq!(repo.host, "gerrit-ssh.corp.com");
         assert_eq!(web_base(&repo), "https://review.corp.com");
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
     }
 
     // ---- Target parsing ----
@@ -1529,8 +1704,7 @@ mod tests {
     #[test]
     fn should_prefix_authenticated_requests_with_the_gerrit_a_path() {
         // given
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let (backend, http) = backend_with(true, vec![")]}'\n[]"]);
         // when
         let _ = backend.list_pull_requests(PullRequestListQuery::first_page(gerrit_repo(), 10));
@@ -1549,8 +1723,7 @@ mod tests {
     #[test]
     fn should_scope_the_requested_list_to_the_signed_in_users_attention_set() {
         // given
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let (backend, http) = backend_with(true, vec![")]}'\n[]"]);
         // when
         let _ = backend.list_pull_requests(PullRequestListQuery::first_page_with_scope(
@@ -1571,8 +1744,7 @@ mod tests {
     #[test]
     fn should_omit_the_attention_filter_when_anonymous() {
         // given — `attention:self` is meaningless without a session
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let (backend, http) = backend_with(false, vec![")]}'\n[]"]);
         // when
         let _ = backend.list_pull_requests(PullRequestListQuery::first_page_with_scope(
@@ -1592,8 +1764,7 @@ mod tests {
     #[test]
     fn should_post_one_review_carrying_the_message_vote_and_comments() {
         // given
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let (backend, http) = backend_with(true, vec![")]}'\n{}"]);
         let comments = vec![
             inline_comment(12, None, GhSide::Right),
@@ -1738,8 +1909,7 @@ mod tests {
     #[test]
     fn should_send_draft_reviews_to_the_gerrit_drafts_endpoint() {
         // given
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let (backend, http) = backend_with(true, vec![")]}'\n{}", ")]}'\n{}"]);
         let comments = vec![inline_comment(12, None, GhSide::Right)];
         // when
@@ -1774,8 +1944,7 @@ mod tests {
     #[test]
     fn should_name_how_many_drafts_landed_when_the_sequence_fails_part_way() {
         // given — the body and the first comment store, then the link drops
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let fake = Arc::new(FakeHttp::failing_after(true, 2));
         let backend =
             GerritBackend::with_transport(Some(gerrit_repo()), Box::new(Arc::clone(&fake)));
@@ -1808,8 +1977,7 @@ mod tests {
     #[test]
     fn should_pass_through_a_failure_on_the_very_first_draft_untouched() {
         // given — nothing landed, so there is no partial state to describe
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let fake = Arc::new(FakeHttp::failing_after(true, 0));
         let backend =
             GerritBackend::with_transport(Some(gerrit_repo()), Box::new(Arc::clone(&fake)));
@@ -1835,8 +2003,7 @@ mod tests {
     #[test]
     fn should_read_review_threads_from_the_change_level_comments_endpoint() {
         // given — a comment left on patch set 1 while the change is on 2
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let (backend, http) = backend_with(
             true,
             vec![
@@ -1872,8 +2039,7 @@ mod tests {
     fn should_show_the_callers_drafts_as_threads_after_a_draft_submit() {
         // given — one published thread and two drafts: a reply to it, and a
         // fresh comment of the kind `:submit draft` leaves behind
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let (backend, _http) = backend_with(
             true,
             vec![
@@ -1908,6 +2074,101 @@ mod tests {
         assert!(fresh.is_active(), "an unresolved draft shows by default");
         assert!(fresh.comments[0].is_draft);
         assert_eq!(fresh.comments[0].author.as_deref(), Some("me"));
+    }
+
+    const TWO_DRAFTS: &str = r#")]}'
+        {"src/main.rs": [
+            {"id": "older", "line": 7, "message": "nit", "patch_set": 1,
+             "updated": "2013-02-21 12:00:00.000000000"},
+            {"id": "a/b c", "line": 12, "message": "[ISSUE] looks wrong", "patch_set": 2,
+             "updated": "2013-02-21 12:30:00.000000000"}
+        ]}"#;
+
+    #[test]
+    fn should_delete_a_draft_on_the_patch_set_it_was_written_on() {
+        // given — the caller has two drafts, one on an earlier patch set
+        let _guard = GerritUrlGuard::unset();
+        let (backend, http) = backend_with(true, vec![TWO_DRAFTS, ""]);
+        // when
+        backend
+            .delete_draft_comment(&details(), "older")
+            .expect("delete");
+        // then — the drafts are read once, then the draft is deleted by its own
+        // patch set number, not the head
+        let calls = http.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "https://gerrit.example.com/a/changes/3965/drafts"
+        );
+        assert_eq!(calls[1].0, "DELETE");
+        assert_eq!(
+            calls[1].1,
+            "https://gerrit.example.com/a/changes/3965/revisions/1/drafts/older"
+        );
+    }
+
+    #[test]
+    fn should_percent_encode_the_draft_id_in_the_delete_url() {
+        // given
+        let _guard = GerritUrlGuard::unset();
+        let (backend, http) = backend_with(true, vec![TWO_DRAFTS, ""]);
+        // when
+        backend
+            .delete_draft_comment(&details(), "a/b c")
+            .expect("delete");
+        // then
+        assert_eq!(
+            http.calls()[1].1,
+            "https://gerrit.example.com/a/changes/3965/revisions/2/drafts/a%2Fb%20c"
+        );
+    }
+
+    #[test]
+    fn should_not_delete_an_id_that_is_not_one_of_the_callers_drafts() {
+        // given — a published comment's id is not in the drafts listing
+        let _guard = GerritUrlGuard::unset();
+        let (backend, http) = backend_with(true, vec![TWO_DRAFTS]);
+        // when
+        let err = backend
+            .delete_draft_comment(&details(), "published")
+            .expect_err("a published comment is not deletable");
+        // then — nothing but the read went out
+        assert!(err.to_string().contains("no draft comment published"));
+        assert_eq!(http.calls().len(), 1);
+        assert_eq!(http.calls()[0].0, "GET");
+    }
+
+    #[test]
+    fn should_ask_for_credentials_before_deleting_a_draft_anonymously() {
+        // given
+        let _guard = GerritUrlGuard::unset();
+        let (backend, http) = backend_with(false, vec![]);
+        // when
+        let err = backend
+            .delete_draft_comment(&details(), "older")
+            .expect_err("anonymous");
+        // then
+        assert!(err.to_string().contains(USER_ENV_VAR));
+        assert!(http.calls().is_empty());
+    }
+
+    #[test]
+    fn should_surface_a_failed_delete_and_report_the_capability() {
+        // given — the DELETE itself is refused after the drafts were read
+        let _guard = GerritUrlGuard::unset();
+        let fake = Arc::new(FakeHttp::failing_after(true, 1));
+        fake.responses.lock().unwrap().push(TWO_DRAFTS.to_string());
+        let backend =
+            GerritBackend::with_transport(Some(gerrit_repo()), Box::new(Arc::clone(&fake)));
+        // when
+        let err = backend
+            .delete_draft_comment(&details(), "older")
+            .expect_err("delete fails");
+        // then
+        assert!(err.to_string().contains("connection closed"));
+        assert!(backend.can_delete_draft_comments());
     }
 
     #[test]
@@ -2022,25 +2283,14 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let _guard = crate::forge::GIT_SSH_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        unsafe {
-            std::env::set_var("GIT_SSH_COMMAND", &stub);
-            std::env::set_var("GIT_SSH_VARIANT", "ssh");
-        }
+        let _ssh_guard = SshEnvGuard::set(&stub);
         let mut pr = details();
         pr.head_sha = head;
         pr.base_sha = EMPTY_TREE_SHA.to_string();
         let (backend, _http) = backend_with(true, vec![]);
         let backend = backend.with_local_checkout(Some(checkout.path().to_path_buf()));
         // when
-        let result = backend.get_pull_request_diff(&pr);
-        unsafe {
-            std::env::remove_var("GIT_SSH_COMMAND");
-            std::env::remove_var("GIT_SSH_VARIANT");
-        }
-        let patches = result.expect("diff");
+        let patches = backend.get_pull_request_diff(&pr).expect("diff");
         // then — the fetch ran and the root base did not make it fail
         assert_eq!(patches.len(), 1);
         assert_eq!(patches[0].new_path.as_deref(), Some(Path::new("a.txt")));
@@ -2049,8 +2299,7 @@ mod tests {
     #[test]
     fn should_not_ask_for_drafts_when_reading_anonymously() {
         // given
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let (backend, http) = backend_with(false, vec![")]}'\n{}"]);
         // when
         let threads = backend.list_review_threads(&details()).expect("threads");
@@ -2071,8 +2320,7 @@ mod tests {
     #[test]
     fn should_show_a_patch_set_level_draft_as_a_pending_review_summary() {
         // given — where `:submit draft` puts the review body
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let (backend, http) = backend_with(
             true,
             vec![
@@ -2109,8 +2357,7 @@ mod tests {
     #[test]
     fn should_fetch_file_content_by_project_and_commit() {
         // given — a request with no local checkout to read the blob from
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let (backend, http) = backend_with(true, vec![&BASE64.encode("one\ntwo\nthree\n")]);
         let request = ForgeFileLinesRequest {
             repository: gerrit_repo(),
@@ -2167,8 +2414,7 @@ mod tests {
     #[test]
     fn should_read_file_content_through_the_trait_byte_faithfully() {
         // given — the editor calls `fetch_file_content`, not `fetch_file_lines`
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        unsafe { std::env::remove_var(URL_ENV_VAR) };
+        let _guard = GerritUrlGuard::unset();
         let (backend, http) = backend_with(true, vec![&BASE64.encode("a\tb\n\tc\n")]);
         let request = ForgeFileLinesRequest {
             repository: gerrit_repo(),
@@ -2196,5 +2442,116 @@ mod tests {
             forge_path(Path::new("src/a\\b.rs")),
             "src/a\\b.rs".to_string()
         );
+    }
+
+    // ---- tuicr pr with no target ----
+
+    const CHANGE_ID: &str = "I8473b95934b5732ac55d26311a706c9c2bde9940";
+
+    #[test]
+    fn should_read_the_last_change_id_trailer() {
+        let message = format!(
+            "Fix it\n\nbody\n\nChange-Id: Iaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nChange-Id: {CHANGE_ID}\n"
+        );
+        assert_eq!(change_id_from_message(&message).as_deref(), Some(CHANGE_ID));
+    }
+
+    #[test]
+    fn should_reject_missing_or_malformed_change_ids() {
+        for message in [
+            "Fix it\n",
+            "Fix it\n\nChange-Id: nope\n",
+            "Fix it\n\nChange-Id: I8473b95934b5732ac55d26311a706c9c2bde994\n",
+            "Fix it\n\nChange-Id: I8473b95934b5732ac55d26311a706c9c2bde99zz+x\n",
+        ] {
+            assert_eq!(change_id_from_message(message), None, "{message:?}");
+        }
+    }
+
+    fn checkout_with_head_message(message: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(&args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+        dir
+    }
+
+    #[test]
+    fn should_find_the_change_for_the_head_change_id() {
+        let checkout = checkout_with_head_message(&format!("Fix it\n\nChange-Id: {CHANGE_ID}"));
+        let (backend, fake) = backend_with(true, vec![r#"[{"_number": 3965}]"#]);
+        let backend = backend.with_local_checkout(Some(checkout.path().to_path_buf()));
+
+        let number = backend
+            .find_pull_request_for_branch(&gerrit_repo(), "topic")
+            .unwrap();
+
+        assert_eq!(number, 3965);
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].1.contains(&format!(
+                "/changes/?q=change:{CHANGE_ID}+project:platform/base+status:open"
+            )),
+            "{}",
+            calls[0].1
+        );
+    }
+
+    #[test]
+    fn should_error_when_no_open_change_has_the_head_change_id() {
+        let checkout = checkout_with_head_message(&format!("Fix it\n\nChange-Id: {CHANGE_ID}"));
+        let (backend, _fake) = backend_with(true, vec!["[]"]);
+        let backend = backend.with_local_checkout(Some(checkout.path().to_path_buf()));
+
+        let err = backend
+            .find_pull_request_for_branch(&gerrit_repo(), "topic")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("No open pull request found"), "{err}");
+    }
+
+    #[test]
+    fn should_explain_a_head_commit_without_a_change_id() {
+        let checkout = checkout_with_head_message("No trailer here");
+        let (backend, fake) = backend_with(true, vec![]);
+        let backend = backend.with_local_checkout(Some(checkout.path().to_path_buf()));
+
+        let err = backend
+            .find_pull_request_for_branch(&gerrit_repo(), "topic")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no Change-Id trailer"), "{err}");
+        assert!(fake.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn should_need_a_checkout_to_find_the_change() {
+        let (backend, _fake) = backend_with(true, vec![]);
+        let err = backend
+            .find_pull_request_for_branch(&gerrit_repo(), "topic")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("local clone"), "{err}");
     }
 }

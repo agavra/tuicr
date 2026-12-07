@@ -1,6 +1,6 @@
 use super::render_perf_tests::{app_with, file};
 use crate::app::*;
-use crate::handler::handle_paste;
+use crate::handler::{handle_key, handle_paste};
 use crate::model::{LineRange, LineSide};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -167,19 +167,19 @@ fn should_keep_pasting_into_an_open_comment() {
 fn should_cancel_a_pending_prefix_when_a_paste_opens_a_comment() {
     // The main loop's half of this (`Z`, paste, `Z` types into the comment)
     // is covered against the real binary in `tests/paste_comment.rs`.
-    for prefix in [
-        PendingPrefix::Z,
-        PendingPrefix::ShiftZ,
-        PendingPrefix::D,
-        PendingPrefix::Leader,
-    ] {
+    // `;` is the leader in these test apps.
+    for prefix in ['z', 'Z', 'd', ';'] {
         let mut app = app_on_line_3();
-        app.pending_prefix = Some(prefix);
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char(prefix), KeyModifiers::NONE),
+        );
+        assert!(!app.pending_keys.is_empty(), "{prefix} did not wait");
 
         handle_paste(&mut app, "dictated".to_string());
 
         assert_eq!(app.input_mode, InputMode::Comment);
-        assert_eq!(app.pending_prefix, None, "{prefix:?} survived the paste");
+        assert!(app.pending_keys.is_empty(), "{prefix} survived the paste");
     }
 }
 

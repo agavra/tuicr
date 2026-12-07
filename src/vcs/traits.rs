@@ -125,6 +125,26 @@ impl DiffWhitespaceMode {
     }
 }
 
+/// Diff options a backend is opened with by `detect_vcs` and
+/// `GitBackend::discover`.
+///
+/// The default compares whitespace normally and includes untracked files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VcsDiffOptions {
+    pub whitespace_mode: DiffWhitespaceMode,
+    /// Whether untracked files appear in Git unstaged and working-tree diffs.
+    pub include_untracked: bool,
+}
+
+impl Default for VcsDiffOptions {
+    fn default() -> Self {
+        Self {
+            whitespace_mode: DiffWhitespaceMode::Normal,
+            include_untracked: true,
+        }
+    }
+}
+
 /// Commit information for commit selection UI
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitInfo {
@@ -219,7 +239,7 @@ pub struct VcsChangeStatus {
 pub enum ChangeKind {
     /// HEAD vs index — paths that would land in `get_staged_diff`.
     Staged,
-    /// Index vs workdir, including untracked — paths that would land in
+    /// Index vs workdir, including untracked when enabled — paths that would land in
     /// `get_unstaged_diff`.
     Unstaged,
 }
@@ -350,6 +370,17 @@ pub trait VcsBackend: Send {
         ))
     }
 
+    /// Combined diff from the range's base through to the working tree. A range from a revision
+    /// expression uses its own base, so `A...B` keeps its merge base across a merge. By default the
+    /// base is the parent of the oldest commit.
+    fn get_working_tree_with_range_diff(
+        &self,
+        revision_range: &ResolvedRevisionRange<'_>,
+        highlighter: &SyntaxHighlighter,
+    ) -> Result<Vec<DiffFile>> {
+        self.get_working_tree_with_commits_diff(&revision_range.commit_ids, highlighter)
+    }
+
     /// Stage a file (add to index).
     fn stage_file(&self, _path: &Path) -> Result<()> {
         Err(crate::error::TuicrError::UnsupportedOperation(
@@ -378,59 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn vcs_type_equality() {
-        assert_eq!(VcsType::Git, VcsType::Git);
-        assert_eq!(VcsType::Mercurial, VcsType::Mercurial);
-        assert_ne!(VcsType::Git, VcsType::Mercurial);
-        assert_eq!(VcsType::Jujutsu, VcsType::Jujutsu);
-        assert_ne!(VcsType::Git, VcsType::Jujutsu);
-    }
-
-    #[test]
-    fn vcs_info_clone() {
-        let info = VcsInfo {
-            root_path: PathBuf::from("/test/repo"),
-            head_commit: "abc123".to_string(),
-            branch_name: Some("main".to_string()),
-            vcs_type: VcsType::Git,
-        };
-
-        let cloned = info.clone();
-        assert_eq!(cloned.root_path, PathBuf::from("/test/repo"));
-        assert_eq!(cloned.head_commit, "abc123");
-        assert_eq!(cloned.branch_name, Some("main".to_string()));
-        assert_eq!(cloned.vcs_type, VcsType::Git);
-    }
-
-    #[test]
-    fn vcs_info_without_branch() {
-        let info = VcsInfo {
-            root_path: PathBuf::from("/detached"),
-            head_commit: "def456".to_string(),
-            branch_name: None,
-            vcs_type: VcsType::Git,
-        };
-
-        assert!(info.branch_name.is_none());
-    }
-
-    #[test]
-    fn commit_info_clone() {
-        let commit = CommitInfo {
-            id: "abc123def456".to_string(),
-            short_id: "abc123d".to_string(),
-            branch_name: Some("main".to_string()),
-            summary: "Fix bug".to_string(),
-            body: None,
-            author: "Test User".to_string(),
-            time: Utc::now(),
-        };
-
-        let cloned = commit.clone();
-        assert_eq!(cloned.id, "abc123def456");
-        assert_eq!(cloned.short_id, "abc123d");
-        assert_eq!(cloned.branch_name, Some("main".to_string()));
-        assert_eq!(cloned.summary, "Fix bug");
-        assert_eq!(cloned.author, "Test User");
+    fn vcs_type_display_file() {
+        assert_eq!(format!("{}", VcsType::File), "file");
     }
 }

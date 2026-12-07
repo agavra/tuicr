@@ -223,12 +223,26 @@ fn delete_session_if_empty_unlocked(path: &Path, reviews_dir: &Path) -> Result<b
 /// Whether a live tuicr has `path` open. The caller must hold the reviews-dir
 /// lock, which [`mark_session_active_in_dir`] also takes.
 fn is_session_active_unlocked(reviews_dir: &Path, path: &Path) -> bool {
+    is_session_active_for_other_pid_unlocked(reviews_dir, path, None)
+}
+
+/// Whether a live tuicr *other than* `own_pid` has `path` open. `None` counts
+/// every live process.
+fn is_session_active_for_other_pid_unlocked(
+    reviews_dir: &Path,
+    path: &Path,
+    own_pid: Option<u32>,
+) -> bool {
     let target = normalize_active_path(path);
     load_active_sessions_unlocked(reviews_dir)
         .unwrap_or_default()
         .sessions
         .iter()
-        .any(|entry| entry.is_fresh() && normalize_active_path(&entry.path) == target)
+        .any(|entry| {
+            entry.is_fresh()
+                && Some(entry.pid) != own_pid
+                && normalize_active_path(&entry.path) == target
+        })
 }
 
 /// Delete a session file and its manifest entry, even one with reviewed-file
@@ -276,17 +290,60 @@ pub(crate) fn delete_inactive_session_in_dir(
     path: &Path,
     reviews_dir: &Path,
 ) -> Result<DeleteOutcome> {
+    delete_inactive_session_except_pid_in_dir(path, reviews_dir, None)
+}
+
+/// Like [`delete_inactive_session_in_dir`], but a registration owned by this
+/// very process does not block the delete. The owning TUI calls this from its
+/// Sessions tab after dropping its in-memory copy of the review: without it,
+/// the review the TUI itself loaded could never be deleted. Other live tuicr
+/// processes still block.
+pub(crate) fn delete_inactive_session_except_own_pid_in_dir(
+    path: &Path,
+    reviews_dir: &Path,
+) -> Result<DeleteOutcome> {
+    delete_inactive_session_except_pid_in_dir(path, reviews_dir, Some(std::process::id()))
+}
+
+fn delete_inactive_session_except_pid_in_dir(
+    path: &Path,
+    reviews_dir: &Path,
+    own_pid: Option<u32>,
+) -> Result<DeleteOutcome> {
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
-        if is_session_active_unlocked(reviews_dir, path) {
+        if is_session_active_for_other_pid_unlocked(reviews_dir, path, own_pid) {
             return Ok(DeleteOutcome::Active);
         }
-        Ok(if delete_session_unlocked(path, reviews_dir)? {
+        // Normalize before deleting so symlink canonicalization still succeeds.
+        let target = normalize_active_path(path);
+        let deleted = delete_session_unlocked(path, reviews_dir)?;
+        if let Some(pid) = own_pid {
+            clear_active_session_for_pid_and_path_unlocked(reviews_dir, pid, &target)?;
+        }
+        Ok(if deleted {
             DeleteOutcome::Deleted
         } else {
             DeleteOutcome::Missing
         })
     })
+}
+
+fn clear_active_session_for_pid_and_path_unlocked(
+    reviews_dir: &Path,
+    pid: u32,
+    target: &Path,
+) -> Result<()> {
+    let mut active = load_active_sessions_unlocked(reviews_dir).unwrap_or_default();
+    let before = active.sessions.len();
+    active.sessions.retain(|entry| {
+        !(entry.pid == pid
+            && (entry.path == target || normalize_active_path(&entry.path) == target))
+    });
+    if active.sessions.len() != before {
+        save_active_sessions_unlocked(reviews_dir, &active)?;
+    }
+    Ok(())
 }
 
 /// Remove the session at `path` and its manifest entry. The caller must hold
@@ -339,13 +396,33 @@ pub(crate) fn mark_session_active_in_dir(
     path: &Path,
     reviews_dir: &Path,
 ) -> Result<()> {
+    mark_session_active_as_in_dir(std::process::id(), session, path, reviews_dir)
+}
+
+/// [`mark_session_active_in_dir`] for an explicit owner pid. Tests use it to
+/// stand in for another live tuicr process.
+#[cfg(test)]
+pub(crate) fn mark_session_active_for_pid_in_dir(
+    session: &ReviewSession,
+    path: &Path,
+    reviews_dir: &Path,
+    pid: u32,
+) -> Result<()> {
+    mark_session_active_as_in_dir(pid, session, path, reviews_dir)
+}
+
+fn mark_session_active_as_in_dir(
+    pid: u32,
+    session: &ReviewSession,
+    path: &Path,
+    reviews_dir: &Path,
+) -> Result<()> {
     maybe_migrate(reviews_dir)?;
     let slug = session_marker_slug(session)?;
     let path = normalize_active_path(path);
     with_reviews_dir_lock(reviews_dir, || {
         let mut active = load_active_sessions_unlocked(reviews_dir).unwrap_or_default();
         active.prune_stale();
-        let pid = std::process::id();
         // Only this process's own entry: another live tuicr may have the same
         // session open, and its entry is what keeps a delete from running.
         active.sessions.retain(|entry| entry.pid != pid);
@@ -1435,6 +1512,16 @@ mod tests {
         fn drop(&mut self) {
             set_test_reviews_dir(None);
             let _ = fs::remove_dir_all(&self.path);
+            if let (Some(parent), Some(stem)) = (self.path.parent(), self.path.file_name()) {
+                let prefix = format!("{}.bak", stem.to_string_lossy());
+                if let Ok(entries) = fs::read_dir(parent) {
+                    for entry in entries.flatten() {
+                        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                            let _ = fs::remove_dir_all(entry.path());
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1678,6 +1765,114 @@ mod tests {
     }
 
     #[test]
+    fn should_delete_a_session_this_process_has_open() {
+        let _g = with_test_reviews_dir();
+        let reviews_dir = get_reviews_dir().unwrap();
+        let session = make_local_session(
+            make_repo(),
+            "abc1234",
+            Some("main"),
+            SessionDiffSource::WorkingTree,
+            None,
+        );
+        let path = save_session(&session).unwrap();
+        mark_session_active_in_dir(&session, &path, &reviews_dir).unwrap();
+
+        let outcome = delete_inactive_session_except_own_pid_in_dir(&path, &reviews_dir).unwrap();
+
+        assert_eq!(outcome, DeleteOutcome::Deleted);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn should_refuse_own_pid_delete_while_another_process_has_it_open() {
+        let _g = with_test_reviews_dir();
+        let reviews_dir = get_reviews_dir().unwrap();
+        let session = make_local_session(
+            make_repo(),
+            "abc1234",
+            Some("main"),
+            SessionDiffSource::WorkingTree,
+            None,
+        );
+        let path = save_session(&session).unwrap();
+        mark_session_active_in_dir(&session, &path, &reviews_dir).unwrap();
+        // A second, live tuicr: pid 1 is running wherever this suite runs.
+        mark_session_active_for_pid_in_dir(&session, &path, &reviews_dir, 1).unwrap();
+
+        let outcome = delete_inactive_session_except_own_pid_in_dir(&path, &reviews_dir).unwrap();
+
+        assert_eq!(outcome, DeleteOutcome::Active);
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn should_remove_own_pid_entry_from_active_sessions_when_deleting_open_session() {
+        let _g = with_test_reviews_dir();
+        let reviews_dir = get_reviews_dir().unwrap();
+        let session = make_local_session(
+            make_repo(),
+            "abc1234",
+            Some("main"),
+            SessionDiffSource::WorkingTree,
+            None,
+        );
+        let path = save_session(&session).unwrap();
+        mark_session_active_in_dir(&session, &path, &reviews_dir).unwrap();
+
+        let outcome = delete_inactive_session_except_own_pid_in_dir(&path, &reviews_dir).unwrap();
+        assert_eq!(outcome, DeleteOutcome::Deleted);
+
+        // Recreate a session at the same deterministic path while this process is still alive:
+        // a stale own-PID entry in active_sessions.json must not resurrect and block deletion.
+        let recreated = save_session(&session).unwrap();
+        assert_eq!(recreated, path);
+        let active = active_session_paths_in_dir(&reviews_dir).unwrap();
+        assert!(
+            !active.contains(&normalize_path_for_comparison(&path)),
+            "deleted session path should not remain in active_sessions.json"
+        );
+        assert_eq!(
+            delete_inactive_session_in_dir(&path, &reviews_dir).unwrap(),
+            DeleteOutcome::Deleted
+        );
+    }
+
+    #[test]
+    fn should_keep_own_pid_active_entry_when_deleting_a_different_session() {
+        let _g = with_test_reviews_dir();
+        let reviews_dir = get_reviews_dir().unwrap();
+        let repo = make_repo();
+        let open_session = make_local_session(
+            repo.clone(),
+            "abc1234",
+            Some("main"),
+            SessionDiffSource::WorkingTree,
+            None,
+        );
+        let other_session = make_local_session(
+            repo,
+            "abc1234",
+            Some("main"),
+            SessionDiffSource::Staged,
+            None,
+        );
+        let open_path = save_session(&open_session).unwrap();
+        let other_path = save_session(&other_session).unwrap();
+        mark_session_active_in_dir(&open_session, &open_path, &reviews_dir).unwrap();
+
+        let outcome =
+            delete_inactive_session_except_own_pid_in_dir(&other_path, &reviews_dir).unwrap();
+        assert_eq!(outcome, DeleteOutcome::Deleted);
+
+        let active = active_session_paths_in_dir(&reviews_dir).unwrap();
+        assert!(
+            active.contains(&normalize_path_for_comparison(&open_path)),
+            "deleting a different session must keep the currently open session active"
+        );
+    }
+
+    #[test]
     fn should_mark_and_clear_active_session() {
         let _g = with_test_reviews_dir();
         let reviews_dir = get_reviews_dir().unwrap();
@@ -1718,6 +1913,24 @@ mod tests {
 
         assert!(path.exists());
         assert!(!reviews_dir.join(STORAGE_LOCK_FILENAME).exists());
+    }
+
+    #[test]
+    fn should_not_remove_live_pid_reviews_dir_lock() {
+        let _g = with_test_reviews_dir();
+        let reviews_dir = get_reviews_dir().unwrap();
+        let lock_path = reviews_dir.join(STORAGE_LOCK_FILENAME);
+        fs::write(
+            &lock_path,
+            format!("{} {}\n", std::process::id(), Utc::now()),
+        )
+        .unwrap();
+
+        assert!(
+            !remove_stale_reviews_dir_lock(&lock_path).unwrap(),
+            "a fresh lock held by a live PID must not be treated as stale"
+        );
+        assert!(lock_path.exists());
     }
 
     #[test]
@@ -1951,10 +2164,20 @@ mod tests {
         );
         save_session(&session).unwrap();
 
+        let same_source = load_latest_session_for_context(
+            &repo,
+            Some("main"),
+            "abc1234",
+            SessionDiffSource::WorkingTree,
+            None,
+        )
+        .unwrap();
+        assert!(same_source.is_some());
+
         let loaded = load_latest_session_for_context(
             &repo,
             Some("main"),
-            "head",
+            "abc1234",
             SessionDiffSource::Staged,
             None,
         )
@@ -2368,11 +2591,20 @@ mod tests {
         assert!(reviews_dir.join(SESSIONS_DIRNAME).exists());
 
         let parent = reviews_dir.parent().unwrap();
-        let backup_exists = fs::read_dir(parent)
+        let stem = reviews_dir.file_name().unwrap().to_string_lossy();
+        let backup_prefix = format!("{stem}.bak");
+        let backups: Vec<_> = fs::read_dir(parent)
             .unwrap()
             .flatten()
-            .any(|e| e.file_name().to_string_lossy().contains(".bak"));
-        assert!(backup_exists, "expected a .bak backup dir under {parent:?}");
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&backup_prefix))
+            .collect();
+        assert!(
+            !backups.is_empty(),
+            "expected a {backup_prefix}* backup dir under {parent:?}"
+        );
+        for backup in backups {
+            let _ = fs::remove_dir_all(backup.path());
+        }
     }
 
     #[test]

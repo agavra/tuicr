@@ -6,7 +6,8 @@
 //! routed `WorkingTree` to the unstaged-only loader, so it guarded nothing.
 
 use crate::app::*;
-use crate::input::keybindings::Action;
+use crate::handler::{CommandAfterDispatch, WriteQuitKey, finish_write_quit};
+use crate::input::Action;
 use crate::model::FileStatus;
 use crate::review_store::{SessionKind, SessionSummary};
 use crate::vcs::traits::{ResolvedRevisionRange, VcsType};
@@ -280,9 +281,14 @@ fn should_resume_working_tree_session_through_the_working_tree_loader() {
 
     // the working-tree diff loaded, not the unstaged one
     let calls = calls.lock().unwrap();
+    // The stage marks also read the unstaged diff, so check what loaded.
     assert_eq!(calls.working_tree, 1, "expected the working-tree diff");
-    assert_eq!(calls.unstaged, 0, "unstaged-only diff is the wrong source");
     assert_eq!(app.diff_files.len(), 1);
+    assert_eq!(
+        app.diff_files[0].display_path(),
+        &PathBuf::from("worktree.py"),
+        "unstaged-only diff is the wrong source"
+    );
     assert!(
         matches!(app.session.diff_source, SessionDiffSource::WorkingTree),
         "session source must survive resume or a different session is written"
@@ -591,7 +597,15 @@ fn should_refuse_to_delete_a_session_open_in_another_tuicr() {
     let summary = stage_session(&mut app, session.clone());
     assert!(!summary.active);
     let path = summary.session_ref.path().to_path_buf();
-    crate::persistence::storage::mark_session_active(&session, &path).expect("mark active");
+    // pid 1 stands in for the other live tuicr: this process's own
+    // registration is deliberately deletable from its Sessions tab.
+    crate::persistence::storage::mark_session_active_for_pid_in_dir(
+        &session,
+        &path,
+        &crate::persistence::storage::get_reviews_dir().expect("reviews dir"),
+        1,
+    )
+    .expect("mark active");
 
     // when
     app.sessions_tab_delete_selected();
@@ -671,6 +685,88 @@ fn should_keep_quit_prompts_quitting() {
     // then — routing delete through Confirm must not have broken this
     assert!(app.should_quit);
     assert_eq!(app.input_mode, InputMode::Normal);
+}
+
+fn app_with_review_comment() -> App {
+    let (mut app, _calls) = build_app(vec![commit("aaa")]);
+    app.session.review_comments.push(crate::model::Comment::new(
+        "looks off".to_string(),
+        crate::model::CommentType::default(),
+        None,
+    ));
+    app
+}
+
+#[test]
+fn should_prompt_on_write_quit_when_copy_on_quit_is_ask() {
+    // given
+    let mut app = app_with_review_comment();
+    app.copy_on_quit = CopyOnQuit::Ask;
+
+    // when
+    let after = finish_write_quit(&mut app, WriteQuitKey::Command);
+
+    // then
+    assert_eq!(after, CommandAfterDispatch::KeepMode);
+    assert_eq!(app.input_mode, InputMode::Confirm);
+    assert_eq!(app.pending_confirm, Some(ConfirmAction::CopyAndQuit));
+    assert!(!app.should_quit);
+}
+
+#[test]
+fn should_quit_without_prompt_when_copy_on_quit_is_never() {
+    // given
+    let mut app = app_with_review_comment();
+    app.copy_on_quit = CopyOnQuit::Never;
+
+    for key in [WriteQuitKey::Command, WriteQuitKey::ZZ] {
+        app.should_quit = false;
+
+        // when
+        let after = finish_write_quit(&mut app, key);
+
+        // then
+        assert_eq!(after, CommandAfterDispatch::ExitCommandMode);
+        assert!(app.should_quit);
+        assert_ne!(app.input_mode, InputMode::Confirm);
+        assert_eq!(app.pending_confirm, None);
+    }
+}
+
+#[test]
+fn should_quit_without_prompt_when_there_are_no_comments() {
+    // given — an empty review never needs the clipboard, whatever the policy
+    let (mut app, _calls) = build_app(vec![commit("aaa")]);
+    app.copy_on_quit = CopyOnQuit::Ask;
+
+    // when
+    let after = finish_write_quit(&mut app, WriteQuitKey::Command);
+
+    // then
+    assert_eq!(after, CommandAfterDispatch::ExitCommandMode);
+    assert!(app.should_quit);
+    assert_ne!(app.input_mode, InputMode::Confirm);
+}
+
+#[test]
+fn should_export_to_stdout_on_write_quit_whatever_copy_on_quit_says() {
+    for policy in [CopyOnQuit::Ask, CopyOnQuit::Always, CopyOnQuit::Never] {
+        for key in [WriteQuitKey::Command, WriteQuitKey::ZZ] {
+            // given — `--stdout` is an explicit request for the export
+            let mut app = app_with_review_comment();
+            app.output_to_stdout = true;
+            app.copy_on_quit = policy;
+
+            // when
+            let after = finish_write_quit(&mut app, key);
+
+            // then
+            assert_eq!(after, CommandAfterDispatch::ExitCommandMode);
+            assert!(app.pending_stdout_output.is_some(), "{policy:?} {key:?}");
+            assert!(app.should_quit, "{policy:?} {key:?}");
+            assert_eq!(app.pending_confirm, None);
+        }
+    }
 }
 
 #[test]
@@ -812,11 +908,12 @@ fn should_restore_the_working_tree_rows_when_resuming_a_range_with_working_tree(
     // when
     app.sessions_tab_select().expect("resume");
 
-    // then — the staged row sits above the commits, newest first
+    // then — both Git rows sit above the commits, newest first
     let ids: Vec<&str> = app.review_commits.iter().map(|c| c.id.as_str()).collect();
-    assert_eq!(app.review_commits.len(), 3);
-    assert!(App::is_staged_commit(&app.review_commits[0]), "{ids:?}");
-    assert_eq!(&ids[1..], ["bbb", "aaa"]);
+    assert_eq!(app.review_commits.len(), 4);
+    assert!(App::is_unstaged_commit(&app.review_commits[0]), "{ids:?}");
+    assert!(App::is_staged_commit(&app.review_commits[1]), "{ids:?}");
+    assert_eq!(&ids[2..], ["bbb", "aaa"]);
     assert!(app.show_commit_selector);
     // and the stored range keeps real ids only
     assert_eq!(
@@ -903,7 +1000,9 @@ fn should_return_focus_to_the_diff_when_a_local_switch_hides_the_focused_pane() 
     // when — the staged target replaces it
     app.enter_target_selector(TargetTab::Local)
         .expect("selector");
-    assert!(App::is_staged_commit(&app.commit_list[0]));
+    assert!(App::is_staged_commit(
+        &app.commit_list[app.commit_list_cursor]
+    ));
     app.confirm_commit_selection().expect("confirm");
 
     // then — keys reach the diff, not the hidden empty selector

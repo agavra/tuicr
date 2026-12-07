@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::io::Write as IoWrite;
+use std::time::{Duration, Instant};
 
 use arboard::Clipboard;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -12,9 +13,12 @@ use crate::forge::remote_comments::{
     PrCommentsVisibility, RemoteReviewComment, RemoteReviewThread, filter_threads,
     group_threads_by_path,
 };
-use crate::model::{CommentType, LineRange, LineSide, ReviewSession};
+use crate::model::{
+    Comment, CommentType, DiffFile, DiffHunk, DiffLine, LineOrigin, LineRange, LineSide,
+    ReviewSession,
+};
 use crate::slug::short_sha;
-/// (file_path, line_range, side, comment_type, content, commit_id)
+/// (file_path, line_range, side, comment_type, content, commit_id, code_block)
 type CommentEntry<'a> = (
     String,
     Option<LineRange>,
@@ -22,7 +26,147 @@ type CommentEntry<'a> = (
     String,
     &'a str,
     Option<&'a str>,
+    Option<String>,
 );
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CopyMethod {
+    // macOS system pasteboard
+    Pbcopy,
+    // xclip / wl-copy — direct Wayland/X11 clipboard
+    SubProcess,
+    // library clipboard
+    Arboard,
+    // tmux load-buffer -w / OSC 52
+    TerminalRelay,
+}
+
+impl CopyMethod {
+    pub(crate) fn from_config_name(name: &str) -> Option<Self> {
+        match name {
+            "pbcopy" => Some(Self::Pbcopy),
+            "subprocess" => Some(Self::SubProcess),
+            "arboard" => Some(Self::Arboard),
+            "osc52" => Some(Self::TerminalRelay),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn config_name(self) -> &'static str {
+        match self {
+            Self::Pbcopy => "pbcopy",
+            Self::SubProcess => "subprocess",
+            Self::Arboard => "arboard",
+            Self::TerminalRelay => "osc52",
+        }
+    }
+}
+
+pub(crate) const CLIPBOARD_MECHANISMS: &[&str] = &["arboard", "pbcopy", "subprocess", "osc52"];
+
+/// Whether a forced mechanism cannot work on the given platform. Used to warn
+/// (not block) at startup; the `TerminalRelay` backstop still guarantees a copy.
+pub(crate) fn mechanism_unsupported(method: CopyMethod, is_macos: bool) -> bool {
+    match method {
+        CopyMethod::Pbcopy => !is_macos,
+        CopyMethod::SubProcess => is_macos,
+        CopyMethod::Arboard | CopyMethod::TerminalRelay => false,
+    }
+}
+
+pub(crate) fn resolve_clipboard_override(names: Option<&[String]>) -> Option<Vec<CopyMethod>> {
+    let methods: Vec<CopyMethod> = names?
+        .iter()
+        .filter_map(|name| CopyMethod::from_config_name(name))
+        .collect();
+    if methods.is_empty() {
+        None
+    } else {
+        Some(methods)
+    }
+}
+
+/// Environment inputs that decide clipboard strategy.
+struct ClipboardEnv {
+    is_macos: bool,
+    ssh: bool,
+    tmux: bool,
+    zellij: bool,
+    rex: bool,
+}
+
+impl ClipboardEnv {
+    fn detect() -> Self {
+        Self {
+            is_macos: cfg!(target_os = "macos"),
+            ssh: std::env::var_os("SSH_TTY").is_some()
+                || std::env::var_os("SSH_CONNECTION").is_some(),
+            tmux: std::env::var_os("TMUX").is_some(),
+            zellij: std::env::var_os("ZELLIJ").is_some(),
+            rex: std::env::var_os("REX_SESSION").is_some()
+                || std::env::var("TERM_PROGRAM").is_ok_and(|program| program == "rex"),
+        }
+    }
+}
+
+fn copy_method_order(env: &ClipboardEnv, override_order: Option<&[CopyMethod]>) -> Vec<CopyMethod> {
+    if let Some(methods) = override_order {
+        return with_terminal_backstop(methods);
+    }
+    if env.is_macos {
+        return vec![
+            CopyMethod::Pbcopy,
+            CopyMethod::Arboard,
+            CopyMethod::TerminalRelay,
+        ];
+    }
+    // Local tools would copy on the remote host, not the user's machine.
+    if env.ssh || env.rex {
+        return vec![CopyMethod::TerminalRelay];
+    }
+    if env.tmux || env.zellij {
+        return vec![CopyMethod::SubProcess, CopyMethod::TerminalRelay];
+    }
+    vec![
+        CopyMethod::SubProcess,
+        CopyMethod::Arboard,
+        CopyMethod::TerminalRelay,
+    ]
+}
+
+/// Append the terminal fallback when the configured order omits it.
+fn with_terminal_backstop(methods: &[CopyMethod]) -> Vec<CopyMethod> {
+    let mut order = methods.to_vec();
+    if !order.contains(&CopyMethod::TerminalRelay) {
+        order.push(CopyMethod::TerminalRelay);
+    }
+    order
+}
+
+/// Diff rows (`+`, `-` or context) shown on either side of the commented lines when
+/// `[export] code_context` is on.
+const CODE_CONTEXT_LINES: usize = 2;
+
+/// The loaded diff that `[export] code_context` reads commented lines from.
+#[derive(Debug, Default)]
+pub struct ExportDiff<'a> {
+    pub files: &'a [DiffFile],
+    /// Whether the inline commit selector narrows the loaded diff to a
+    /// strict subset of the review's commits.
+    pub subset_loaded: bool,
+    /// The loaded single commit; `None` for cumulative or working-tree views.
+    pub single_commit: Option<String>,
+}
+
+pub(crate) fn has_exportable_comments(
+    session: &ReviewSession,
+    diff_source: &DiffSource,
+    remote_threads: &[RemoteReviewThread],
+) -> bool {
+    session.has_comments()
+        || (matches!(diff_source, DiffSource::PullRequest(_))
+            && remote_threads.iter().any(RemoteReviewThread::is_active))
+}
 
 /// Generate markdown content from the review session.
 /// Returns the markdown string or an error if there are no comments.
@@ -33,13 +177,9 @@ pub fn generate_export_content(
     export: &ExportConfig,
     remote_threads: &[RemoteReviewThread],
     session_slug: Option<&str>,
+    diff: &ExportDiff,
 ) -> Result<String> {
-    // In PR mode it's still useful to export PR identity + remote
-    // discussions even if the user has no local drafts. Outside PR mode
-    // we keep the existing behavior of erroring when nothing is to say.
-    let has_remote = matches!(diff_source, DiffSource::PullRequest(_))
-        && !filter_threads(remote_threads, PrCommentsVisibility::Unresolved).is_empty();
-    if !session.has_comments() && !has_remote {
+    if !has_exportable_comments(session, diff_source, remote_threads) {
         return Err(TuicrError::NoComments);
     }
     Ok(generate_markdown(
@@ -49,6 +189,7 @@ pub fn generate_export_content(
         export,
         remote_threads,
         session_slug,
+        diff,
     ))
 }
 
@@ -59,6 +200,58 @@ pub fn export_to_clipboard(
     export: &ExportConfig,
     remote_threads: &[RemoteReviewThread],
     session_slug: Option<&str>,
+    diff: &ExportDiff,
+) -> Result<String> {
+    export_to_clipboard_with(
+        session,
+        diff_source,
+        comment_types,
+        export,
+        remote_threads,
+        session_slug,
+        diff,
+        None,
+        None,
+    )
+    .map(|copy| copy.message("Review"))
+}
+
+/// Export using the configured command and copy order.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn export_to_clipboard_with(
+    session: &ReviewSession,
+    diff_source: &DiffSource,
+    comment_types: &[CommentTypeDefinition],
+    export: &ExportConfig,
+    remote_threads: &[RemoteReviewThread],
+    session_slug: Option<&str>,
+    diff: &ExportDiff,
+    clipboard_override: Option<&[CopyMethod]>,
+    clipboard_command: Option<&str>,
+) -> Result<ClipboardCopy> {
+    let content = generate_export_content(
+        session,
+        diff_source,
+        comment_types,
+        export,
+        remote_threads,
+        session_slug,
+        diff,
+    )?;
+    copy_text_to_clipboard_with(&content, clipboard_override, clipboard_command)
+}
+
+/// Write the same review `:clip` copies to `path`, replacing any file there.
+#[allow(clippy::too_many_arguments)]
+pub fn export_to_file(
+    session: &ReviewSession,
+    diff_source: &DiffSource,
+    comment_types: &[CommentTypeDefinition],
+    export: &ExportConfig,
+    remote_threads: &[RemoteReviewThread],
+    session_slug: Option<&str>,
+    path: &std::path::Path,
+    diff: &ExportDiff,
 ) -> Result<String> {
     let content = generate_export_content(
         session,
@@ -67,57 +260,208 @@ pub fn export_to_clipboard(
         export,
         remote_threads,
         session_slug,
+        diff,
     )?;
-    let via_terminal = copy_text_to_clipboard(&content)?;
-    Ok(if via_terminal {
-        "Review copied to clipboard (via terminal)".to_string()
-    } else {
-        "Review copied to clipboard".to_string()
-    })
+    std::fs::write(path, content)?;
+    Ok(format!("Review written to {}", path.display()))
 }
 
 /// Copy arbitrary text to the system clipboard. Returns `Ok(true)` if the
-/// terminal-based fallback (tmux/OSC 52) was used, `Ok(false)` if the
-/// platform clipboard handled it.
+/// terminal relay (tmux / OSC 52) was used, `Ok(false)` if a direct system
+/// clipboard handled it.
 pub fn copy_text_to_clipboard(text: &str) -> Result<bool> {
-    // On macOS, pbcopy writes straight to the system pasteboard and works even
-    // inside tmux/SSH. OSC 52 (preferred below) instead relies on the outer
-    // terminal honoring the escape, which Terminal.app does not, so the copy
-    // would only reach the tmux buffer. Prefer pbcopy unconditionally here.
-    if cfg!(target_os = "macos") && try_clipboard_cmd("pbcopy", &[], text) {
-        return Ok(false);
-    }
-    if should_prefer_osc52() {
-        copy_osc52(text)?;
-        return Ok(true);
-    }
-    if try_copy_via_subprocess(text) {
-        return Ok(false);
-    }
-    match Clipboard::new().and_then(|mut cb| cb.set_text(text)) {
-        Ok(_) => Ok(false),
-        Err(_) => {
-            copy_osc52(text)?;
-            Ok(true)
+    copy_text_to_clipboard_with(text, None, None).map(|copy| copy.via_terminal)
+}
+
+/// Copy using `clipboard_command`, then the configured order (automatic
+/// detection for `None`).
+pub(crate) fn copy_text_to_clipboard_with(
+    text: &str,
+    clipboard_override: Option<&[CopyMethod]>,
+    clipboard_command: Option<&str>,
+) -> Result<ClipboardCopy> {
+    copy_with_command(text, clipboard_command, CLIPBOARD_COMMAND_TIMEOUT, |text| {
+        copy_with_method_order(text, clipboard_override)
+    })
+}
+
+/// How long `clipboard_command` may run before it is killed. It bounds how
+/// long a stuck command freezes the TUI.
+pub(crate) const CLIPBOARD_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+
+const VIA_TMUX: &str = "tmux load-buffer";
+const VIA_OSC52: &str = "OSC 52";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ClipboardCopy {
+    /// The terminal relay (tmux / OSC 52) copied the text.
+    pub(crate) via_terminal: bool,
+    /// Set when `clipboard_command` failed: the failure and the method that
+    /// copied instead.
+    pub(crate) fallback_warning: Option<String>,
+}
+
+impl ClipboardCopy {
+    pub(crate) fn message(&self, what: &str) -> String {
+        if self.via_terminal {
+            format!("{what} copied to clipboard (via terminal)")
+        } else {
+            format!("{what} copied to clipboard")
         }
     }
 }
 
-/// Try xclip (X11) then wl-copy (Wayland). Returns true if either succeeds.
-fn try_copy_via_subprocess(text: &str) -> bool {
+/// Try `command`, then `fallback` (which returns the method that copied).
+fn copy_with_command(
+    text: &str,
+    command: Option<&str>,
+    timeout: Duration,
+    fallback: impl FnOnce(&str) -> Result<&'static str>,
+) -> Result<ClipboardCopy> {
+    let command = command.filter(|c| !c.trim().is_empty());
+    let failure = match command.map(|command| run_clipboard_command(command, text, timeout)) {
+        Some(Ok(())) => {
+            return Ok(ClipboardCopy {
+                via_terminal: false,
+                fallback_warning: None,
+            });
+        }
+        Some(Err(failure)) => Some(failure),
+        None => None,
+    };
+    let via = fallback(text).map_err(|e| match &failure {
+        Some(failure) => TuicrError::Clipboard(format!("{failure}; fallback failed: {e}")),
+        None => e,
+    })?;
+    Ok(ClipboardCopy {
+        via_terminal: via == VIA_TMUX || via == VIA_OSC52,
+        fallback_warning: failure.map(|failure| format!("{failure}; copied via {via}")),
+    })
+}
+
+fn copy_with_method_order(
+    text: &str,
+    clipboard_override: Option<&[CopyMethod]>,
+) -> Result<&'static str> {
+    for method in copy_method_order(&ClipboardEnv::detect(), clipboard_override) {
+        match method {
+            CopyMethod::Pbcopy if try_clipboard_cmd("pbcopy", &[], text) => return Ok("pbcopy"),
+            CopyMethod::SubProcess => {
+                if let Some(tool) = try_copy_via_subprocess(text) {
+                    return Ok(tool);
+                }
+            }
+            CopyMethod::Arboard
+                if Clipboard::new()
+                    .and_then(|mut cb| cb.set_text(text))
+                    .is_ok() =>
+            {
+                return Ok("arboard");
+            }
+            CopyMethod::TerminalRelay => return copy_osc52(text),
+            _ => {}
+        }
+    }
+    // Breaks loudly if a future branch forgets to add it
+    unreachable!("copy_method_order must end with TerminalRelay")
+}
+
+/// Run the user's `clipboard_command` through the shell with the text on
+/// stdin. Success needs the whole text written and exit 0 within `timeout`.
+fn run_clipboard_command(
+    command: &str,
+    text: &str,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    use std::process::{Command, Stdio};
+    let (shell, flag) = if cfg!(windows) {
+        ("cmd", "/C")
+    } else {
+        ("sh", "-c")
+    };
+    let mut cmd = Command::new(shell);
+    cmd.args([flag, command])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // Own process group, so a timeout also kills what the shell started.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("clipboard_command could not start ({e})"))?;
+    let deadline = Instant::now() + timeout;
+    let timed_out = || format!("clipboard_command timed out after {timeout:?}");
+
+    // Written from a thread so a command that never reads cannot outlast the
+    // timeout. A stdin holder that escapes the group (Windows, setsid) leaves
+    // this detached thread blocked until it exits: at most one per copy.
+    let (written_tx, written_rx) = std::sync::mpsc::channel();
+    let stdin = child.stdin.take();
+    let input = text.to_owned();
+    std::thread::spawn(move || {
+        let written = stdin.is_some_and(|mut stdin| stdin.write_all(input.as_bytes()).is_ok());
+        let _ = written_tx.send(written);
+    });
+
+    let mut poll = Duration::from_millis(1);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(poll);
+                poll = (poll * 2).min(Duration::from_millis(20));
+            }
+            waited => {
+                kill_and_reap(&mut child);
+                return Err(match waited {
+                    Err(e) => format!("clipboard_command failed ({e})"),
+                    _ => timed_out(),
+                });
+            }
+        }
+    };
+    if !status.success() {
+        return Err(format!("clipboard_command failed ({status})"));
+    }
+    // The child is reaped and its group id may be reused, so signal nothing.
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match written_rx.recv_timeout(remaining.max(Duration::from_millis(50))) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("clipboard_command did not read all copied text".to_string()),
+        Err(_) => Err(timed_out()),
+    }
+}
+
+/// Kill the unreaped `child` and its process group, then reap it.
+fn kill_and_reap(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pgid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: plain syscall; the child is not reaped yet, so the group
+        // `process_group(0)` created still belongs to it.
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Try xclip (X11) then wl-copy (Wayland). Returns the tool that succeeded.
+fn try_copy_via_subprocess(text: &str) -> Option<&'static str> {
     let session = std::env::var("XDG_SESSION_TYPE");
     if session.is_err() {
         // Session not specified
-        return false;
+        return None;
     }
     let session = session.unwrap();
     if session == "wayland" {
-        try_clipboard_cmd("wl-copy", &[], text)
+        try_clipboard_cmd("wl-copy", &[], text).then_some("wl-copy")
     } else if session == "x11" {
-        try_clipboard_cmd("xclip", &["-selection", "clipboard"], text)
+        try_clipboard_cmd("xclip", &["-selection", "clipboard"], text).then_some("xclip")
     } else {
         // Session type unsupported
-        false
+        None
     }
 }
 
@@ -134,38 +478,44 @@ fn try_clipboard_cmd(program: &str, args: &[&str], text: &str) -> bool {
     else {
         return false;
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = std::io::Write::write_all(&mut stdin, text.as_bytes());
-    }
-    matches!(child.wait(), Ok(s) if s.success())
-}
-
-/// Returns true if we should prefer OSC 52 over the system clipboard.
-///
-/// In tmux, SSH, Zellij, or Rex sessions, native clipboard tools may "succeed"
-/// but copy to the server's clipboard instead of the terminal client's.
-fn should_prefer_osc52() -> bool {
-    std::env::var("TMUX").is_ok()
-        || std::env::var("SSH_TTY").is_ok()
-        || std::env::var("ZELLIJ").is_ok()
-        || std::env::var("REX_SESSION").is_ok()
-        || std::env::var("TERM_PROGRAM").is_ok_and(|program| program == "rex")
+    let written = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
+    matches!(child.wait(), Ok(s) if s.success()) && written
 }
 
 /// Copy text to clipboard using OSC 52 escape sequence.
 /// In tmux, raw OSC 52 is intercepted and may not reach the outer terminal.
 /// We use `tmux load-buffer -w` which tells tmux to handle the clipboard copy itself.
-fn copy_osc52(text: &str) -> Result<()> {
+fn copy_osc52(text: &str) -> Result<&'static str> {
     if std::env::var("TMUX").is_ok() {
-        copy_via_tmux(text)
+        copy_via_tmux(text).map(|()| VIA_TMUX)
     } else {
         let mut stdout = std::io::stdout().lock();
-        write_osc52(&mut stdout, text)
+        write_osc52(&mut stdout, text).map(|()| VIA_OSC52)
     }
 }
 
 /// Copy text to the system clipboard via `tmux load-buffer -w -`.
-/// The `-w` flag tells tmux to also forward to the outer terminal's clipboard via OSC 52.
+///
+/// The `-w` flag stores the text in tmux's buffer and forwards it to the outer
+/// terminal's clipboard via OSC 52. If any of the following is missing, the copy
+/// only reaches tmux's buffer — the usual cause of "clipboard empty inside tmux":
+///
+/// 1. `set -g set-clipboard on` in `~/.tmux.conf`. `external` and `off` both
+///    stop the outward OSC 52 and the copy fails.
+/// 2. tmux must know the terminal supports the `Ms` clipboard capability. In
+///    tmux 3.2+, add `set -as terminal-features ',*:clipboard'`. Without it,
+///    tmux drops the passthrough even with `set-clipboard on`.
+/// 3. The outer terminal must allow OSC 52 writes. On by default in kitty,
+///    WezTerm, iTerm2, and foot; off or opt-in in many VTE terminals and xterm.
+///
+/// Some terminals cap OSC 52 payload size, so large reviews can truncate silently.
+///
+/// On a local Linux desktop this relay is unnecessary: xclip/wl-copy write to
+/// the display server directly. See `copy_method_order`; the relay is the
+/// fallback and the preferred path only for SSH.
 fn copy_via_tmux(text: &str) -> Result<()> {
     use std::process::{Command, Stdio};
 
@@ -196,8 +546,12 @@ fn copy_via_tmux(text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Write OSC 52 escape sequence to the given writer.
-/// Separated for testability.
+/// Write the OSC 52 clipboard escape sequence to `writer`.
+///
+/// The direct (non-tmux) relay: the escape travels the terminal stream and the
+/// outer terminal sets the clipboard. Only works when that terminal allows OSC 52
+/// writes (see `copy_via_tmux` for which terminals do). Separated from I/O for
+/// testability.
 fn write_osc52<W: IoWrite>(writer: &mut W, text: &str) -> Result<()> {
     let encoded = BASE64.encode(text);
     write!(writer, "\x1b]52;c;{encoded}\x07")
@@ -223,6 +577,7 @@ fn review_scope_label(diff_source: &DiffSource) -> String {
             pr.key.repository.display_name(),
             pr.key.number
         ),
+        DiffSource::Piped => "piped diff".to_string(),
     };
 
     format!("Review Comment (scope: {scope})")
@@ -241,7 +596,7 @@ fn scope_banner(diff_source: &DiffSource) -> Option<String> {
     }
 
     match diff_source {
-        DiffSource::WorkingTree | DiffSource::PullRequest(_) => None,
+        DiffSource::WorkingTree | DiffSource::PullRequest(_) | DiffSource::Piped => None,
         DiffSource::Staged => Some("Reviewing staged changes".to_string()),
         DiffSource::Unstaged => Some("Reviewing unstaged changes".to_string()),
         DiffSource::StagedAndUnstaged => Some("Reviewing staged + unstaged changes".to_string()),
@@ -266,6 +621,7 @@ fn generate_markdown(
     export: &ExportConfig,
     remote_threads: &[RemoteReviewThread],
     session_slug: Option<&str>,
+    diff: &ExportDiff,
 ) -> String {
     let mut md = String::new();
 
@@ -365,6 +721,7 @@ fn generate_markdown(
             resolve_comment_type_label(&comment.comment_type, comment_types),
             &comment.content,
             None,
+            None,
         ));
     }
 
@@ -374,6 +731,10 @@ fn generate_markdown(
 
     for (path, review) in files {
         let path_str = path.display().to_string();
+        let diff_file = export
+            .code_context()
+            .then(|| diff.files.iter().find(|f| f.display_path() == path))
+            .flatten();
 
         // File comments (no line number)
         for comment in &review.file_comments {
@@ -384,6 +745,7 @@ fn generate_markdown(
                 resolve_comment_type_label(&comment.comment_type, comment_types),
                 &comment.content,
                 comment.commit_id.as_deref(),
+                None,
             ));
         }
 
@@ -396,14 +758,20 @@ fn generate_markdown(
                 // Use comment's line_range if available, otherwise use the key line
                 let line_range = comment
                     .line_range
-                    .or_else(|| Some(LineRange::single(*line)));
+                    .unwrap_or_else(|| LineRange::single(*line));
+                let code_block = diff_file
+                    .filter(|_| comment_addresses_loaded_diff(comment, diff))
+                    .and_then(|file| {
+                        code_context_block(file, line_range, comment.side.unwrap_or(LineSide::New))
+                    });
                 all_comments.push((
                     path_str.clone(),
-                    line_range,
+                    Some(line_range),
                     comment.side,
                     resolve_comment_type_label(&comment.comment_type, comment_types),
                     &comment.content,
                     comment.commit_id.as_deref(),
+                    code_block,
                 ));
             }
         }
@@ -420,7 +788,7 @@ fn generate_markdown(
         }
         local_section_written = true;
     }
-    for (i, (file, line_range, side, comment_type, content, commit_id)) in
+    for (i, (file, line_range, side, comment_type, content, commit_id, code_block)) in
         all_comments.iter().enumerate()
     {
         let number = i + 1;
@@ -464,6 +832,13 @@ fn generate_markdown(
         );
         for line in content_lines {
             let _ = writeln!(md, "{continuation_indent}{line}");
+        }
+        // Indented to the list marker's width so the fence nests inside
+        // this list item rather than ending the list.
+        if let Some(block) = code_block {
+            for line in block.lines() {
+                let _ = writeln!(md, "{continuation_indent}{line}");
+            }
         }
     }
 
@@ -534,6 +909,114 @@ fn write_remote_body(md: &mut String, prefix: &str, indent: &str, body: &str) {
     let _ = writeln!(md, "{prefix}{}", lines.next().unwrap_or_default());
     for line in lines {
         let _ = writeln!(md, "{indent}{line}");
+    }
+}
+
+/// Quote code only for the comment's exact diff scope. Visibility alone allows
+/// legacy comments over subsets and stamped comments over wider diffs.
+fn comment_addresses_loaded_diff(comment: &Comment, diff: &ExportDiff) -> bool {
+    match &comment.commit_id {
+        None => !diff.subset_loaded,
+        Some(sha) => diff.single_commit.as_deref() == Some(sha.as_str()),
+    }
+}
+
+/// Quote the range plus [`CODE_CONTEXT_LINES`] rows either side, clipped to
+/// each hunk with its own `@@` header. Skip commit messages and missing anchors.
+fn code_context_block(file: &DiffFile, range: LineRange, side: LineSide) -> Option<String> {
+    if file.is_commit_message {
+        return None;
+    }
+    let lineno = |line: &DiffLine| match side {
+        LineSide::Old => line.old_lineno,
+        LineSide::New => line.new_lineno,
+    };
+    let in_range = |line: &DiffLine| lineno(line).is_some_and(|n| range.contains(n));
+
+    let mut body: Vec<String> = Vec::new();
+    for hunk in &file.hunks {
+        let Some(first) = hunk.lines.iter().position(in_range) else {
+            continue;
+        };
+        let last = hunk.lines.iter().rposition(in_range).unwrap_or(first);
+        let lo = first.saturating_sub(CODE_CONTEXT_LINES);
+        let hi = (last + CODE_CONTEXT_LINES).min(hunk.lines.len() - 1);
+        body.push(slice_header(hunk, lo, hi));
+        for line in &hunk.lines[lo..=hi] {
+            let prefix = match line.origin {
+                LineOrigin::Addition => '+',
+                LineOrigin::Deletion => '-',
+                LineOrigin::Context => ' ',
+            };
+            let text = line.raw_content.as_deref().unwrap_or(&line.content);
+            body.push(format!("{prefix}{}", text.trim_end_matches(['\n', '\r'])));
+        }
+    }
+    if body.is_empty() {
+        return None;
+    }
+
+    // A fence longer than any backtick run in the code, so source that
+    // contains ``` cannot close the block early.
+    let longest_run = body
+        .iter()
+        .flat_map(|line| line.split(|c| c != '`'))
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest_run.max(2) + 1);
+    let mut block = format!("{fence}diff\n");
+    for line in body {
+        block.push_str(&line);
+        block.push('\n');
+    }
+    block.push_str(&fence);
+    Some(block)
+}
+
+/// Unified-diff header for `hunk.lines[lo..=hi]`.
+fn slice_header(hunk: &DiffHunk, lo: usize, hi: usize) -> String {
+    let (old_start, old_count) = side_span(
+        hunk,
+        lo,
+        hi,
+        |l| l.old_lineno,
+        hunk.old_start,
+        hunk.old_count,
+    );
+    let (new_start, new_count) = side_span(
+        hunk,
+        lo,
+        hi,
+        |l| l.new_lineno,
+        hunk.new_start,
+        hunk.new_count,
+    );
+    format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@")
+}
+
+/// Start line and line count one side of a hunk slice covers. A side with
+/// no lines in the slice names the line before it, as unified diffs do.
+fn side_span(
+    hunk: &DiffHunk,
+    lo: usize,
+    hi: usize,
+    lineno: impl Fn(&DiffLine) -> Option<u32>,
+    hunk_start: u32,
+    hunk_count: u32,
+) -> (u32, u32) {
+    let mut numbers = hunk.lines[lo..=hi].iter().filter_map(&lineno);
+    match numbers.next() {
+        Some(first) => (first, 1 + numbers.count() as u32),
+        None => {
+            let before = hunk.lines[..lo].iter().rev().find_map(&lineno);
+            let start = before.unwrap_or(if hunk_count == 0 {
+                hunk_start
+            } else {
+                hunk_start.saturating_sub(1)
+            });
+            (start, 0)
+        }
     }
 }
 
@@ -621,6 +1104,7 @@ mod tests {
                 false,
             )],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(markdown.contains("## Comments"));
@@ -652,6 +1136,7 @@ mod tests {
                 false,
             )],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(!markdown.contains("## Local tuicr Comments"));
@@ -676,6 +1161,7 @@ mod tests {
             &export,
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(!markdown.contains("Reviewing unstaged changes"));
@@ -698,6 +1184,7 @@ mod tests {
             &export,
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(!markdown.contains("Reviewing pull request"));
@@ -720,6 +1207,7 @@ mod tests {
             &export,
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(markdown.contains("Reviewing pull request agavra/tuicr#125"));
@@ -744,6 +1232,7 @@ mod tests {
             &export,
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(!markdown.contains("Reviewing pull request"));
@@ -769,6 +1258,7 @@ mod tests {
             &export,
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(markdown.contains("Code review comments:"));
@@ -790,6 +1280,7 @@ mod tests {
             &export,
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(!markdown.contains("I reviewed your code"));
@@ -859,6 +1350,83 @@ mod tests {
     }
 
     #[test]
+    fn should_write_the_clipboard_text_to_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("review.md");
+        let session = create_test_session();
+        let args = (
+            &DiffSource::WorkingTree,
+            &comment_types(),
+            &ExportConfig::default(),
+        );
+
+        let message = export_to_file(
+            &session,
+            args.0,
+            args.1,
+            args.2,
+            &[],
+            None,
+            &path,
+            &ExportDiff::default(),
+        )
+        .unwrap();
+
+        let expected = generate_export_content(
+            &session,
+            args.0,
+            args.1,
+            args.2,
+            &[],
+            None,
+            &ExportDiff::default(),
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected.unwrap());
+        assert_eq!(message, format!("Review written to {}", path.display()));
+    }
+
+    #[test]
+    fn should_fail_to_write_into_a_missing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing").join("review.md");
+        let result = export_to_file(
+            &create_test_session(),
+            &DiffSource::WorkingTree,
+            &comment_types(),
+            &ExportConfig::default(),
+            &[],
+            None,
+            &path,
+            &ExportDiff::default(),
+        );
+        assert!(matches!(result, Err(TuicrError::Io(_))));
+    }
+
+    #[test]
+    fn should_write_no_file_without_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("review.md");
+        let session = ReviewSession::new(
+            PathBuf::from("/tmp/test-repo"),
+            "abc1234def".to_string(),
+            None,
+            SessionDiffSource::WorkingTree,
+        );
+        let result = export_to_file(
+            &session,
+            &DiffSource::WorkingTree,
+            &comment_types(),
+            &ExportConfig::default(),
+            &[],
+            None,
+            &path,
+            &ExportDiff::default(),
+        );
+        assert!(matches!(result, Err(TuicrError::NoComments)));
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn should_include_session_slug_header_when_provided() {
         let session = create_test_session();
         let diff_source = DiffSource::WorkingTree;
@@ -870,6 +1438,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             Some("agavra/tuicr@main/worktree"),
+            &ExportDiff::default(),
         );
 
         assert!(
@@ -894,6 +1463,7 @@ mod tests {
             &export,
             &[],
             Some("agavra/tuicr@main/worktree"),
+            &ExportDiff::default(),
         );
 
         assert!(
@@ -914,6 +1484,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(!markdown.contains("## Session:"));
@@ -933,6 +1504,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -996,6 +1568,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(
@@ -1039,6 +1612,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(markdown.contains("Comment types: QUESTION (ask for clarification)"));
@@ -1059,6 +1633,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1091,6 +1666,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         let expected = "\
@@ -1134,6 +1710,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         let expected = "\
@@ -1162,6 +1739,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(markdown
@@ -1184,6 +1762,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(markdown.contains(
@@ -1214,6 +1793,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(
@@ -1233,6 +1813,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // Existing comments have commit_id = None — no (commit ...) suffix
@@ -1261,6 +1842,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1282,6 +1864,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1311,6 +1894,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1335,6 +1919,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1355,6 +1940,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1423,6 +2009,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
         let mut buffer: Vec<u8> = Vec::new();
 
@@ -1472,6 +2059,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1512,6 +2100,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1552,6 +2141,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1591,6 +2181,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1630,6 +2221,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1648,6 +2240,7 @@ mod tests {
             &legend_off(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(!markdown.contains("Comment types:"));
@@ -1679,6 +2272,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(markdown.contains("Comment types: PRAISE (positive feedback)"));
@@ -1722,6 +2316,7 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         // No `[TYPE]` marker on the comment and no legend line at all.
@@ -1820,6 +2415,7 @@ mod tests {
             &ExportConfig::default(),
             &threads,
             None,
+            &ExportDiff::default(),
         );
 
         // then
@@ -1856,6 +2452,7 @@ mod tests {
             &ExportConfig::default(),
             &[thread],
             None,
+            &ExportDiff::default(),
         );
 
         // then — a reader must not take it for a posted comment
@@ -1902,6 +2499,7 @@ mod tests {
             &ExportConfig::default(),
             &threads,
             None,
+            &ExportDiff::default(),
         );
 
         // then every continuation is indented under its marker; no raw \r
@@ -1954,6 +2552,7 @@ mod tests {
             &ExportConfig::default(),
             &[thread],
             None,
+            &ExportDiff::default(),
         );
 
         // then nothing escapes its list item
@@ -1988,6 +2587,7 @@ mod tests {
             &ExportConfig::default(),
             &threads,
             None,
+            &ExportDiff::default(),
         );
 
         // then — export succeeds even with no local comments
@@ -2026,6 +2626,7 @@ mod tests {
             &ExportConfig::default(),
             &threads,
             None,
+            &ExportDiff::default(),
         );
 
         // then — the section is omitted in non-PR modes
@@ -2071,9 +2672,794 @@ mod tests {
             &ExportConfig::default(),
             &[],
             None,
+            &ExportDiff::default(),
         );
 
         assert!(markdown.contains("Comment types: QUESTION (ask for clarification)"));
         assert!(!markdown.contains("ISSUE"));
+    }
+
+    /// `copy_with_command` with a fake fallback reporting `via`; returns the
+    /// outcome and the text the fallback received.
+    fn copy_with_fake_fallback(
+        command: Option<&str>,
+        text: &str,
+        timeout: Duration,
+        via: &'static str,
+    ) -> (ClipboardCopy, Option<String>) {
+        let mut received = None;
+        let copy = copy_with_command(text, command, timeout, |text| {
+            received = Some(text.to_string());
+            Ok(via)
+        })
+        .unwrap();
+        (copy, received)
+    }
+
+    #[cfg(unix)]
+    const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+    /// Waits for the pid `command` wrote, once the copy has returned.
+    #[cfg(unix)]
+    fn read_pid(path: &std::path::Path) -> libc::pid_t {
+        std::fs::read_to_string(path)
+            .expect("command wrote no pid before the timeout")
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_command_receives_text_on_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.txt");
+        let command = format!("cat > '{}'", out.display());
+        let (copy, fallback) =
+            copy_with_fake_fallback(Some(&command), "hello\nworld", TEST_TIMEOUT, "xclip");
+        assert_eq!(copy.fallback_warning, None);
+        assert_eq!(fallback, None, "fallback ran after the command succeeded");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "hello\nworld");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_command_timeout_kills_reaps_and_falls_back_with_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let command = format!("echo $$ > '{}'; exec sleep 60", pid_file.display());
+        let started = Instant::now();
+        let (copy, fallback) =
+            copy_with_fake_fallback(Some(&command), "hello", TEST_TIMEOUT, "xclip");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(
+            copy.fallback_warning.as_deref(),
+            Some("clipboard_command timed out after 2s; copied via xclip")
+        );
+        assert_eq!(fallback.as_deref(), Some("hello"));
+        let pid = read_pid(&pid_file);
+        // SAFETY: signal 0 only probes the pid; a zombie would still succeed.
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "{pid} not killed and reaped"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_command_timeout_holds_when_command_never_reads_stdin() {
+        // More than a pipe buffer, so the write itself blocks.
+        let text = "x".repeat(4 * 1024 * 1024);
+        let started = Instant::now();
+        let (copy, _) = copy_with_fake_fallback(Some("sleep 60"), &text, TEST_TIMEOUT, VIA_OSC52);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(copy.via_terminal);
+        assert_eq!(
+            copy.fallback_warning.as_deref(),
+            Some("clipboard_command timed out after 2s; copied via OSC 52")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_command_timeout_kills_processes_the_shell_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let command = format!("sleep 60 & echo $! > '{}'; wait", pid_file.display());
+        let (copy, _) = copy_with_fake_fallback(Some(&command), "hello", TEST_TIMEOUT, "arboard");
+        assert!(copy.fallback_warning.is_some());
+        let pid = read_pid(&pid_file).to_string();
+        // init reaps the orphan, so poll until it is gone or a zombie.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let ps = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid])
+                .output()
+                .unwrap();
+            let stat = String::from_utf8_lossy(&ps.stdout);
+            if stat.trim().is_empty() || stat.trim().starts_with('Z') {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{pid} survived the timeout");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_command_partial_stdin_falls_back_with_warning() {
+        let text = "x".repeat(1_000_000);
+        let (copy, fallback) =
+            copy_with_fake_fallback(Some("head -c 1 >/dev/null"), &text, TEST_TIMEOUT, VIA_TMUX);
+        assert!(copy.via_terminal);
+        assert_eq!(
+            copy.fallback_warning.as_deref(),
+            Some("clipboard_command did not read all copied text; copied via tmux load-buffer")
+        );
+        assert_eq!(fallback, Some(text));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_command_nonzero_exit_falls_back_with_warning() {
+        for (command, status) in [("exit 3", 3), ("no-such-tuicr-command", 127)] {
+            let (copy, fallback) =
+                copy_with_fake_fallback(Some(command), "hello", TEST_TIMEOUT, "arboard");
+            assert_eq!(
+                copy.fallback_warning,
+                Some(format!(
+                    "clipboard_command failed (exit status: {status}); copied via arboard"
+                ))
+            );
+            assert_eq!(fallback.as_deref(), Some("hello"));
+        }
+    }
+
+    #[test]
+    fn clipboard_without_command_uses_fallback_without_warning() {
+        for (via, via_terminal) in [("xclip", false), (VIA_TMUX, true)] {
+            let (copy, fallback) =
+                copy_with_fake_fallback(None, "hello", CLIPBOARD_COMMAND_TIMEOUT, via);
+            assert_eq!(
+                copy,
+                ClipboardCopy {
+                    via_terminal,
+                    fallback_warning: None,
+                }
+            );
+            assert_eq!(fallback.as_deref(), Some("hello"));
+        }
+    }
+
+    #[test]
+    fn should_map_config_name_to_copy_method() {
+        assert_eq!(
+            CopyMethod::from_config_name("arboard"),
+            Some(CopyMethod::Arboard)
+        );
+        assert_eq!(
+            CopyMethod::from_config_name("pbcopy"),
+            Some(CopyMethod::Pbcopy)
+        );
+        assert_eq!(
+            CopyMethod::from_config_name("subprocess"),
+            Some(CopyMethod::SubProcess)
+        );
+        assert_eq!(
+            CopyMethod::from_config_name("osc52"),
+            Some(CopyMethod::TerminalRelay)
+        );
+        assert_eq!(CopyMethod::from_config_name("nope"), None);
+    }
+
+    fn env(is_macos: bool, ssh: bool, tmux: bool, zellij: bool) -> ClipboardEnv {
+        ClipboardEnv {
+            is_macos,
+            ssh,
+            tmux,
+            zellij,
+            rex: false,
+        }
+    }
+
+    #[test]
+    fn should_keep_auto_order_when_override_is_none() {
+        // Automatic order covers each environment, including remote-session precedence.
+        let cases = [
+            (
+                env(true, false, false, false),
+                vec![
+                    CopyMethod::Pbcopy,
+                    CopyMethod::Arboard,
+                    CopyMethod::TerminalRelay,
+                ],
+            ),
+            (
+                env(false, true, false, false),
+                vec![CopyMethod::TerminalRelay],
+            ),
+            (
+                env(false, false, true, false),
+                vec![CopyMethod::SubProcess, CopyMethod::TerminalRelay],
+            ),
+            (
+                env(false, false, false, true),
+                vec![CopyMethod::SubProcess, CopyMethod::TerminalRelay],
+            ),
+            (
+                ClipboardEnv {
+                    rex: true,
+                    ..env(false, false, true, false)
+                },
+                vec![CopyMethod::TerminalRelay],
+            ),
+            (
+                env(true, true, true, false),
+                vec![
+                    CopyMethod::Pbcopy,
+                    CopyMethod::Arboard,
+                    CopyMethod::TerminalRelay,
+                ],
+            ),
+            (
+                env(false, true, true, false),
+                vec![CopyMethod::TerminalRelay],
+            ),
+            (
+                env(false, false, false, false),
+                vec![
+                    CopyMethod::SubProcess,
+                    CopyMethod::Arboard,
+                    CopyMethod::TerminalRelay,
+                ],
+            ),
+        ];
+        for (e, want) in cases {
+            assert_eq!(copy_method_order(&e, None), want);
+        }
+    }
+
+    #[test]
+    fn should_prioritize_override_over_environment() {
+        let order = copy_method_order(&env(true, false, true, false), Some(&[CopyMethod::Arboard]));
+        assert_eq!(order[0], CopyMethod::Arboard);
+    }
+
+    #[test]
+    fn should_append_terminal_relay_backstop_when_override_omits_it() {
+        let order = copy_method_order(
+            &env(false, false, false, false),
+            Some(&[CopyMethod::Arboard]),
+        );
+        assert_eq!(order, vec![CopyMethod::Arboard, CopyMethod::TerminalRelay]);
+        assert_eq!(*order.last().unwrap(), CopyMethod::TerminalRelay);
+    }
+
+    #[test]
+    fn should_not_duplicate_terminal_relay_when_override_includes_it() {
+        let order = copy_method_order(
+            &env(false, false, false, false),
+            Some(&[CopyMethod::SubProcess, CopyMethod::TerminalRelay]),
+        );
+        assert_eq!(
+            order,
+            vec![CopyMethod::SubProcess, CopyMethod::TerminalRelay]
+        );
+        assert_eq!(
+            order
+                .iter()
+                .filter(|m| **m == CopyMethod::TerminalRelay)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn should_honor_single_terminal_relay_override() {
+        let order = copy_method_order(
+            &env(false, false, false, false),
+            Some(&[CopyMethod::TerminalRelay]),
+        );
+        assert_eq!(order, vec![CopyMethod::TerminalRelay]);
+    }
+
+    #[test]
+    fn should_resolve_config_names_to_ordered_methods() {
+        let names = vec!["arboard".to_string(), "osc52".to_string()];
+        assert_eq!(
+            resolve_clipboard_override(Some(&names)),
+            Some(vec![CopyMethod::Arboard, CopyMethod::TerminalRelay])
+        );
+        assert_eq!(resolve_clipboard_override(None), None);
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(resolve_clipboard_override(Some(&empty)), None);
+    }
+
+    #[test]
+    fn should_flag_platform_unsupported_mechanisms() {
+        assert!(mechanism_unsupported(CopyMethod::SubProcess, true));
+        assert!(!mechanism_unsupported(CopyMethod::Pbcopy, true));
+        assert!(mechanism_unsupported(CopyMethod::Pbcopy, false));
+        assert!(!mechanism_unsupported(CopyMethod::SubProcess, false));
+        for is_macos in [true, false] {
+            assert!(!mechanism_unsupported(CopyMethod::Arboard, is_macos));
+            assert!(!mechanism_unsupported(CopyMethod::TerminalRelay, is_macos));
+        }
+    }
+
+    #[test]
+    fn config_mechanisms_match_mapping_domain() {
+        use std::collections::HashSet;
+        for name in CLIPBOARD_MECHANISMS {
+            let method = CopyMethod::from_config_name(name)
+                .unwrap_or_else(|| panic!("config mechanism {name} has no CopyMethod mapping"));
+            assert_eq!(
+                method.config_name(),
+                *name,
+                "round-trip mismatch for {name}"
+            );
+        }
+        // Distinct methods, so validation and translation cannot silently diverge.
+        let mapped: HashSet<CopyMethod> = CLIPBOARD_MECHANISMS
+            .iter()
+            .filter_map(|n| CopyMethod::from_config_name(n))
+            .collect();
+        assert_eq!(
+            mapped.len(),
+            CLIPBOARD_MECHANISMS.len(),
+            "every config mechanism must map to a distinct CopyMethod"
+        );
+    }
+
+    // code_context
+
+    fn code_context_on() -> ExportConfig {
+        ExportConfig {
+            code_context: Some(true),
+            ..ExportConfig::default()
+        }
+    }
+
+    fn diff_line(origin: LineOrigin, old: Option<u32>, new: Option<u32>, text: &str) -> DiffLine {
+        DiffLine {
+            origin,
+            content: text.to_string(),
+            raw_content: None,
+            old_lineno: old,
+            new_lineno: new,
+            highlighted_spans: None,
+            stage: None,
+        }
+    }
+
+    /// `src/lib.rs` with one hunk, `@@ -10,6 +10,7 @@`.
+    fn code_context_diff_file() -> DiffFile {
+        use LineOrigin::{Addition, Context, Deletion};
+        let lines = vec![
+            diff_line(Context, Some(10), Some(10), "fn total() -> u32 {"),
+            diff_line(Context, Some(11), Some(11), "    let x = 1;"),
+            diff_line(Deletion, Some(12), None, "    let y = 2;"),
+            diff_line(Addition, None, Some(12), "    let y = 3;"),
+            diff_line(Addition, None, Some(13), "    let z = 4;"),
+            diff_line(Context, Some(13), Some(14), "    x + y + z"),
+            diff_line(Context, Some(14), Some(15), "}"),
+            diff_line(Context, Some(15), Some(16), ""),
+        ];
+        let hunks = vec![DiffHunk {
+            header: "@@ -10,6 +10,7 @@".to_string(),
+            lines,
+            old_start: 10,
+            old_count: 6,
+            new_start: 10,
+            new_count: 7,
+        }];
+        DiffFile {
+            old_path: Some(PathBuf::from("src/lib.rs")),
+            new_path: Some(PathBuf::from("src/lib.rs")),
+            status: FileStatus::Modified,
+            content_hash: DiffFile::compute_content_hash(&hunks),
+            hunks,
+            is_binary: false,
+            is_too_large: false,
+            is_commit_message: false,
+        }
+    }
+
+    /// A session whose `src/lib.rs` holds the given line comments, keyed by
+    /// their range start.
+    fn code_context_session(comments: Vec<Comment>) -> ReviewSession {
+        let mut session = ReviewSession::new(
+            PathBuf::from("/tmp/test-repo"),
+            "abc1234def".to_string(),
+            Some("main".to_string()),
+            SessionDiffSource::WorkingTree,
+        );
+        let path = PathBuf::from("src/lib.rs");
+        session.add_file(path.clone(), FileStatus::Modified, 0);
+        let review = session.get_file_mut(&path).unwrap();
+        for comment in comments {
+            let line = comment.line_range.map(|r| r.start).unwrap();
+            review.add_line_comment(line, comment);
+        }
+        session
+    }
+
+    fn line_comment(text: &str, side: LineSide, start: u32, end: u32) -> Comment {
+        Comment::new_with_range(
+            text.to_string(),
+            CommentType::from_id("issue"),
+            Some(side),
+            LineRange::new(start, end),
+        )
+    }
+
+    fn export_with_code(session: &ReviewSession, files: &[DiffFile]) -> String {
+        generate_markdown(
+            session,
+            &DiffSource::WorkingTree,
+            &comment_types(),
+            &code_context_on(),
+            &[],
+            None,
+            &ExportDiff {
+                files,
+                subset_loaded: false,
+                single_commit: None,
+            },
+        )
+    }
+
+    #[test]
+    fn should_add_code_context_under_line_comment() {
+        let session = code_context_session(vec![line_comment("Name this", LineSide::New, 13, 13)]);
+        let md = export_with_code(&session, &[code_context_diff_file()]);
+        assert!(md.contains(
+            "1. **[ISSUE]** `src/lib.rs:13` - Name this\n\
+             \x20  ```diff\n\
+             \x20  @@ -12,3 +12,4 @@\n\
+             \x20  -    let y = 2;\n\
+             \x20  +    let y = 3;\n\
+             \x20  +    let z = 4;\n\
+             \x20       x + y + z\n\
+             \x20   }\n\
+             \x20  ```\n"
+        ));
+    }
+
+    #[test]
+    fn should_add_code_context_under_range_comment_clipped_at_hunk_end() {
+        // Only one line follows the range inside the hunk, so the trailing
+        // context stops there instead of reaching for lines the diff lacks.
+        let session = code_context_session(vec![line_comment("Simplify", LineSide::New, 14, 15)]);
+        let md = export_with_code(&session, &[code_context_diff_file()]);
+        assert!(md.contains(
+            "1. **[ISSUE]** `src/lib.rs:14-15` - Simplify\n\
+             \x20  ```diff\n\
+             \x20  @@ -13,3 +12,5 @@\n\
+             \x20  +    let y = 3;\n\
+             \x20  +    let z = 4;\n\
+             \x20       x + y + z\n\
+             \x20   }\n\
+             \x20   \n\
+             \x20  ```\n"
+        ));
+    }
+
+    #[test]
+    fn should_clip_code_context_at_hunk_start() {
+        let session = code_context_session(vec![line_comment("Rename", LineSide::New, 10, 10)]);
+        let md = export_with_code(&session, &[code_context_diff_file()]);
+        assert!(md.contains(
+            "   ```diff\n\
+             \x20  @@ -10,3 +10,2 @@\n\
+             \x20   fn total() -> u32 {\n\
+             \x20       let x = 1;\n\
+             \x20  -    let y = 2;\n\
+             \x20  ```\n"
+        ));
+    }
+
+    #[test]
+    fn should_read_deleted_line_context_from_old_side() {
+        let session =
+            code_context_session(vec![line_comment("Why drop this?", LineSide::Old, 12, 12)]);
+        let md = export_with_code(&session, &[code_context_diff_file()]);
+        assert!(md.contains(
+            "1. **[ISSUE]** `src/lib.rs:~12` - Why drop this?\n\
+             \x20  ```diff\n\
+             \x20  @@ -10,3 +10,4 @@\n\
+             \x20   fn total() -> u32 {\n\
+             \x20       let x = 1;\n\
+             \x20  -    let y = 2;\n\
+             \x20  +    let y = 3;\n\
+             \x20  +    let z = 4;\n\
+             \x20  ```\n"
+        ));
+    }
+
+    #[test]
+    fn should_not_add_code_context_to_file_or_review_comments() {
+        let mut session = code_context_session(Vec::new());
+        session.review_comments.push(Comment::new(
+            "Overall fine".to_string(),
+            CommentType::from_id("note"),
+            None,
+        ));
+        session
+            .get_file_mut(&PathBuf::from("src/lib.rs"))
+            .unwrap()
+            .add_file_comment(Comment::new(
+                "Add docs".to_string(),
+                CommentType::from_id("suggestion"),
+                None,
+            ));
+        let md = export_with_code(&session, &[code_context_diff_file()]);
+        assert!(md.contains("Add docs"));
+        assert!(md.contains("Overall fine"));
+        assert!(!md.contains("```"));
+    }
+
+    #[test]
+    fn should_keep_export_byte_identical_when_code_context_is_off() {
+        let session = code_context_session(vec![
+            line_comment("Name this", LineSide::New, 13, 13),
+            line_comment("Why drop this?", LineSide::Old, 12, 12),
+        ]);
+        let files = [code_context_diff_file()];
+        let without_diff = generate_markdown(
+            &session,
+            &DiffSource::WorkingTree,
+            &comment_types(),
+            &ExportConfig::default(),
+            &[],
+            None,
+            &ExportDiff::default(),
+        );
+        let with_diff = generate_markdown(
+            &session,
+            &DiffSource::WorkingTree,
+            &comment_types(),
+            &ExportConfig::default(),
+            &[],
+            None,
+            &ExportDiff {
+                files: &files,
+                subset_loaded: false,
+                single_commit: None,
+            },
+        );
+        assert_eq!(with_diff, without_diff);
+        assert!(!with_diff.contains("```"));
+    }
+
+    fn export_scoped(
+        session: &ReviewSession,
+        subset_loaded: bool,
+        single_commit: Option<&str>,
+    ) -> String {
+        let files = [code_context_diff_file()];
+        generate_markdown(
+            session,
+            &DiffSource::WorkingTree,
+            &comment_types(),
+            &code_context_on(),
+            &[],
+            None,
+            &ExportDiff {
+                files: &files,
+                subset_loaded,
+                single_commit: single_commit.map(str::to_string),
+            },
+        )
+    }
+
+    fn stamped(mut comment: Comment, sha: &str) -> Comment {
+        comment.commit_id = Some(sha.to_string());
+        comment
+    }
+
+    #[test]
+    fn should_skip_code_context_for_comments_scoped_to_unloaded_commit() {
+        let session = code_context_session(vec![
+            stamped(
+                line_comment("Shown commit", LineSide::New, 13, 13),
+                "aaaaaaaaaaaa",
+            ),
+            stamped(
+                line_comment("Other commit", LineSide::New, 10, 10),
+                "bbbbbbbbbbbb",
+            ),
+        ]);
+        let md = export_scoped(&session, true, Some("aaaaaaaaaaaa"));
+        // Both comments still export; only the one whose commit is loaded
+        // carries code.
+        assert!(md.contains("`src/lib.rs:10` (commit bbbbbbb) - Other commit\n2. "));
+        assert!(md.contains("Shown commit\n   ```diff\n   @@ -12,3 +12,4 @@\n"));
+    }
+
+    #[test]
+    fn should_skip_code_context_for_unscoped_comment_over_commit_subset() {
+        // Written against the full diff, so a single commit's lines at the
+        // same number may be different code.
+        let session = code_context_session(vec![line_comment("Full diff", LineSide::New, 13, 13)]);
+        let md = export_scoped(&session, true, Some("aaaaaaaaaaaa"));
+        assert!(md.contains("`src/lib.rs:13` - Full diff\n"));
+        assert!(!md.contains("```"));
+        // The same comment over the full diff does get its code.
+        let md = export_scoped(&session, false, None);
+        assert!(md.contains("Full diff\n   ```diff\n"));
+    }
+
+    #[test]
+    fn should_skip_code_context_for_stamped_comment_inside_wider_subset() {
+        let session = code_context_session(vec![stamped(
+            line_comment("One commit", LineSide::New, 13, 13),
+            "aaaaaaaaaaaa",
+        )]);
+        let md = export_scoped(&session, true, None);
+        assert!(md.contains("(commit aaaaaaa) - One commit\n"));
+        assert!(!md.contains("```"));
+        // Nor over the full multi-commit diff.
+        let md = export_scoped(&session, false, None);
+        assert!(!md.contains("```"));
+    }
+
+    fn lib_file(hunks: Vec<DiffHunk>, status: FileStatus) -> DiffFile {
+        DiffFile {
+            old_path: (status != FileStatus::Added).then(|| PathBuf::from("src/lib.rs")),
+            new_path: Some(PathBuf::from("src/lib.rs")),
+            status,
+            content_hash: DiffFile::compute_content_hash(&hunks),
+            hunks,
+            is_binary: false,
+            is_too_large: false,
+            is_commit_message: false,
+        }
+    }
+
+    fn hunk(old: (u32, u32), new: (u32, u32), lines: Vec<DiffLine>) -> DiffHunk {
+        DiffHunk {
+            header: format!("@@ -{},{} +{},{} @@", old.0, old.1, new.0, new.1),
+            lines,
+            old_start: old.0,
+            old_count: old.1,
+            new_start: new.0,
+            new_count: new.1,
+        }
+    }
+
+    fn context_lines(range: std::ops::RangeInclusive<u32>) -> Vec<DiffLine> {
+        range
+            .map(|n| diff_line(LineOrigin::Context, Some(n), Some(n), &format!("line {n}")))
+            .collect()
+    }
+
+    #[test]
+    fn should_give_each_hunk_its_own_header_when_range_spans_hunks() {
+        let file = lib_file(
+            vec![
+                hunk((1, 3), (1, 3), context_lines(1..=3)),
+                hunk((10, 3), (10, 3), context_lines(10..=12)),
+            ],
+            FileStatus::Modified,
+        );
+        let session = code_context_session(vec![line_comment("Span", LineSide::New, 2, 11)]);
+        let md = export_with_code(&session, &[file]);
+        assert!(md.contains(
+            "1. **[ISSUE]** `src/lib.rs:2-11` - Span\n\
+             \x20  ```diff\n\
+             \x20  @@ -1,3 +1,3 @@\n\
+             \x20   line 1\n\
+             \x20   line 2\n\
+             \x20   line 3\n\
+             \x20  @@ -10,3 +10,3 @@\n\
+             \x20   line 10\n\
+             \x20   line 11\n\
+             \x20   line 12\n\
+             \x20  ```\n"
+        ));
+    }
+
+    #[test]
+    fn should_count_both_sides_of_interleaved_slice() {
+        use LineOrigin::{Addition, Context, Deletion};
+        let file = lib_file(
+            vec![hunk(
+                (1, 7),
+                (1, 8),
+                vec![
+                    diff_line(Context, Some(1), Some(1), "fn total() -> u32 {"),
+                    diff_line(Context, Some(2), Some(2), "    let x = 1;"),
+                    diff_line(Deletion, Some(3), None, "    let y = 2;"),
+                    diff_line(Deletion, Some(4), None, "    x + y"),
+                    diff_line(Addition, None, Some(3), "    let y = 3;"),
+                    diff_line(Addition, None, Some(4), "    let z = 4;"),
+                    diff_line(Addition, None, Some(5), "    x + y + z"),
+                    diff_line(Context, Some(5), Some(6), "}"),
+                    diff_line(Context, Some(6), Some(7), ""),
+                    diff_line(Context, Some(7), Some(8), "fn other() {}"),
+                ],
+            )],
+            FileStatus::Modified,
+        );
+        let session = code_context_session(vec![line_comment("Name this", LineSide::New, 4, 4)]);
+        let md = export_with_code(&session, &[file]);
+        assert!(md.contains(
+            "   ```diff\n\
+             \x20  @@ -4,2 +3,4 @@\n\
+             \x20  -    x + y\n\
+             \x20  +    let y = 3;\n\
+             \x20  +    let z = 4;\n\
+             \x20  +    x + y + z\n\
+             \x20   }\n\
+             \x20  ```\n"
+        ));
+    }
+
+    #[test]
+    fn should_name_line_zero_for_old_side_of_new_file() {
+        let lines = (1..=3)
+            .map(|n| diff_line(LineOrigin::Addition, None, Some(n), &format!("line {n}")))
+            .collect();
+        let file = lib_file(vec![hunk((0, 0), (1, 3), lines)], FileStatus::Added);
+        let session = code_context_session(vec![line_comment("New", LineSide::New, 2, 2)]);
+        let md = export_with_code(&session, &[file]);
+        assert!(md.contains("   @@ -0,0 +1,3 @@\n   +line 1\n   +line 2\n   +line 3\n   ```\n"));
+    }
+
+    #[test]
+    fn should_name_line_before_for_side_with_no_lines_in_slice() {
+        // Six additions between old lines 5 and 6. A slice that holds only
+        // additions names old line 5, the one before it, with a zero count.
+        let mut lines = vec![diff_line(LineOrigin::Context, Some(5), Some(5), "line 5")];
+        lines.extend(
+            (6..=11).map(|n| diff_line(LineOrigin::Addition, None, Some(n), &format!("add {n}"))),
+        );
+        lines.push(diff_line(LineOrigin::Context, Some(6), Some(12), "line 6"));
+        let file = lib_file(vec![hunk((5, 2), (5, 8), lines)], FileStatus::Modified);
+        let session = code_context_session(vec![line_comment("Mid", LineSide::New, 8, 8)]);
+        let md = export_with_code(&session, &[file]);
+        assert!(md.contains(
+            "   @@ -5,0 +6,5 @@\n   +add 6\n   +add 7\n   +add 8\n   +add 9\n   +add 10\n   ```\n"
+        ));
+    }
+
+    #[test]
+    fn should_indent_code_context_under_double_digit_list_marker() {
+        let mut session =
+            code_context_session(vec![line_comment("Name this", LineSide::New, 13, 13)]);
+        let review = session.get_file_mut(&PathBuf::from("src/lib.rs")).unwrap();
+        for n in 1..=9 {
+            review.add_file_comment(Comment::new(
+                format!("File note {n}"),
+                CommentType::from_id("note"),
+                None,
+            ));
+        }
+        let md = export_with_code(&session, &[code_context_diff_file()]);
+        assert!(md.contains(
+            "10. **[ISSUE]** `src/lib.rs:13` - Name this\n    ```diff\n    @@ -12,3 +12,4 @@\n"
+        ));
+        assert!(md.contains("\n         x + y + z\n     }\n    ```\n"));
+    }
+
+    #[test]
+    fn should_skip_code_context_when_line_is_not_in_loaded_diff() {
+        let session = code_context_session(vec![line_comment("Stale", LineSide::New, 99, 99)]);
+        let md = export_with_code(&session, &[code_context_diff_file()]);
+        assert!(md.contains("`src/lib.rs:99` - Stale\n"));
+        assert!(!md.contains("```"));
+    }
+
+    #[test]
+    fn should_lengthen_fence_past_backticks_in_code() {
+        let mut file = code_context_diff_file();
+        file.hunks[0].lines[4].content = "    let z = \"```\";".to_string();
+        let session = code_context_session(vec![line_comment("Odd", LineSide::New, 13, 13)]);
+        let md = export_with_code(&session, &[file]);
+        assert!(md.contains("   ````diff\n"));
+        assert!(md.contains("+    let z = \"```\";\n"));
+        assert!(md.contains("\n   ````\n"));
     }
 }

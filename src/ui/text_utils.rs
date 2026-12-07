@@ -27,14 +27,19 @@ pub(super) fn truncate_str(s: &str, max_width: usize) -> String {
     format!("{kept}...")
 }
 
-/// Truncate or pad a string to a specific width
+/// Truncate or pad a string to exactly `width` display cells, so wide glyphs
+/// (CJK, emoji) do not push the next column out of line. Columns too narrow
+/// for `...` keep only what fits.
 pub(super) fn truncate_or_pad(s: &str, width: usize) -> String {
-    let char_count = s.chars().count();
-    if char_count > width {
-        s.chars().take(width.saturating_sub(3)).collect::<String>() + "..."
-    } else {
-        format!("{s:width$}")
+    let s_width = s.width();
+    if s_width <= width {
+        return format!("{s}{}", " ".repeat(width - s_width));
     }
+    let ellipsis = if width < 3 { "" } else { "..." };
+    let kept = prefix_within_width(s, width - ellipsis.len());
+    // A wide glyph that did not fit leaves the cell short; pad it back.
+    let pad = width.saturating_sub(kept.width() + ellipsis.len());
+    format!("{kept}{ellipsis}{}", " ".repeat(pad))
 }
 
 /// Truncate or pad highlighted spans to a specific display width
@@ -282,6 +287,42 @@ pub(super) fn apply_search_highlight_text<P: SearchMatcher + ?Sized>(
         ranges,
         highlight,
     ))
+}
+
+/// Patch `emphasis` over the byte `ranges` of the pairs' joined text, the
+/// changed words found by `word_diff`. The ranges index `DiffLine::content`,
+/// so pairs whose text does not line up with them are returned unchanged
+/// rather than split mid-character.
+pub(super) fn apply_word_emphasis_pairs(
+    pairs: Vec<(Style, String)>,
+    ranges: &[std::ops::Range<usize>],
+    emphasis: Style,
+) -> Vec<(Style, String)> {
+    let text: String = pairs.iter().map(|(_, t)| t.as_str()).collect();
+    let fits = ranges.iter().all(|r| {
+        r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end)
+    });
+    if ranges.is_empty() || !fits {
+        return pairs;
+    }
+    let ranges = ranges.iter().map(|r| (r.start, r.end)).collect();
+    split_pairs_at_ranges(&pairs, ranges, emphasis)
+}
+
+/// `apply_word_emphasis_pairs` over spans.
+pub(super) fn apply_word_emphasis_spans(
+    spans: Vec<Span<'static>>,
+    ranges: &[std::ops::Range<usize>],
+    emphasis: Style,
+) -> Vec<Span<'static>> {
+    let pairs = spans
+        .into_iter()
+        .map(|span| (span.style, span.content.into_owned()))
+        .collect();
+    apply_word_emphasis_pairs(pairs, ranges, emphasis)
+        .into_iter()
+        .map(|(style, text)| Span::styled(text, style))
+        .collect()
 }
 
 pub(super) fn apply_search_highlight_spans<P: SearchMatcher + ?Sized>(
@@ -700,8 +741,31 @@ mod tests {
         // when
         let result = truncate_str(s, 5);
         // then
-        assert!(result.ends_with("..."));
-        assert!(result.is_char_boundary(result.len()));
+        assert_eq!(result, "éé...");
+        assert!(unicode_width::UnicodeWidthStr::width(result.as_str()) <= 5);
+    }
+
+    #[test]
+    fn should_truncate_or_pad_wide_chars_to_exact_display_width() {
+        // given - titles of two-cell CJK glyphs, one short and one too long
+        let short = "界".repeat(3);
+        let long = "界".repeat(10);
+        // when
+        let padded = truncate_or_pad(&short, 10);
+        let truncated = truncate_or_pad(&long, 10);
+        // then - both take exactly ten cells, the long one with an ellipsis
+        assert_eq!(padded, format!("{short}    "));
+        assert_eq!(truncated, "界界界... ");
+        assert_eq!(truncated.width(), 10);
+    }
+
+    #[test]
+    fn should_not_overrun_columns_too_narrow_for_an_ellipsis() {
+        // given - budgets of zero to two cells
+        // when / then - each result is exactly the budget, with no "..."
+        assert_eq!(truncate_or_pad("abc", 0), "");
+        assert_eq!(truncate_or_pad("abc", 2), "ab");
+        assert_eq!(truncate_or_pad("界界", 1), " ");
     }
 
     fn row_texts(rows: &[Vec<Span<'_>>]) -> Vec<String> {

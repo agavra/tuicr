@@ -1,6 +1,6 @@
 use crate::app::*;
 use crate::handler::handle_file_picker_action;
-use crate::input::keybindings::Action;
+use crate::input::Action;
 use crate::model::{DiffFile, DiffHunk, DiffLine, FileStatus, LineOrigin};
 use crate::vcs::traits::{VcsBackend, VcsInfo, VcsType};
 use std::path::PathBuf;
@@ -47,6 +47,7 @@ fn hunk() -> DiffHunk {
                 new_lineno: Some(1),
                 raw_content: None,
                 highlighted_spans: None,
+                stage: None,
             },
             DiffLine {
                 origin: LineOrigin::Addition,
@@ -55,6 +56,7 @@ fn hunk() -> DiffHunk {
                 new_lineno: Some(2),
                 raw_content: None,
                 highlighted_spans: None,
+                stage: None,
             },
         ],
         old_start: 1,

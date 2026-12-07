@@ -105,16 +105,14 @@ pub(crate) fn local_merge_base(repo_root: &Path, base_sha: &str, head_sha: &str)
     use std::ffi::OsStr;
 
     for sha in [base_sha, head_sha] {
-        crate::process::run_command_output(
-            "git",
-            Some(repo_root),
+        local_git::run_git_probe(
+            repo_root,
             ["cat-file", "-e", sha].iter().map(|s| OsStr::new(*s)),
         )
         .ok()?;
     }
-    let output = crate::process::run_command_output(
-        "git",
-        Some(repo_root),
+    let output = local_git::run_git_probe(
+        repo_root,
         ["merge-base", base_sha, head_sha]
             .iter()
             .map(|s| OsStr::new(*s)),
@@ -131,18 +129,46 @@ pub(crate) fn local_range_diff(
     start_sha: &str,
     end_sha: &str,
 ) -> Option<Vec<crate::model::FilePatch>> {
+    local_has_commits(repo_root, start_sha, end_sha)?;
+    let range = format!("{start_sha}..{end_sha}");
+    crate::vcs::git::raw::run_git_diff(repo_root, &[range.as_str()]).ok()
+}
+
+/// Return `Some(diff)` for `git diff <base>...<head>`, the PR diff a forge
+/// shows, when the checkout holds both commits and every blob of the diff.
+/// Three dots keep the diff correct when `base_sha` is still the base tip.
+pub(crate) fn local_pr_diff(
+    repo_root: &Path,
+    base_sha: &str,
+    head_sha: &str,
+) -> Option<Vec<crate::model::FilePatch>> {
+    local_has_commits(repo_root, base_sha, head_sha)?;
+    let range = format!("{base_sha}...{head_sha}");
+    crate::vcs::git::raw::run_git_diff_without_lazy_fetch(repo_root, &[range.as_str()]).ok()
+}
+
+fn local_has_commits(repo_root: &Path, first_sha: &str, second_sha: &str) -> Option<()> {
     use std::ffi::OsStr;
 
-    for sha in [start_sha, end_sha] {
-        crate::process::run_command_output(
-            "git",
-            Some(repo_root),
+    for sha in [first_sha, second_sha] {
+        local_git::run_git_probe(
+            repo_root,
             ["cat-file", "-e", sha].iter().map(|s| OsStr::new(*s)),
         )
         .ok()?;
     }
-    let range = format!("{start_sha}..{end_sha}");
-    crate::vcs::git::raw::run_git_diff(repo_root, &[range.as_str()]).ok()
+    Some(())
+}
+
+/// TLS settings for agents that talk to forge hosts directly over HTTPS.
+///
+/// Self-hosted Gerrit and Azure DevOps Server instances are often signed by a
+/// corporate CA installed in the OS trust store but absent from the bundled
+/// Mozilla roots, so verify against the platform's trust store instead.
+pub(crate) fn platform_tls_config() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build()
 }
 
 /// Try to detect a GitHub forge repository for the local checkout at `repo_root`.
@@ -254,7 +280,7 @@ pub fn parse_any_remote_url(url: &str) -> Option<ForgeRepository> {
 /// For hot paths such as [`crate::slug::resolve_owner_repo`], which runs on
 /// every session save, and only where an unrecognized remote has a usable
 /// fallback. Prefer [`parse_any_remote_url`] everywhere else: it recognizes
-/// more remotes, at the cost of a `glab config get host` spawn and up to three
+/// more remotes, at the cost of `glab config get` spawns and up to three
 /// `~/.ssh/config` reads per call.
 ///
 /// GitHub is excluded on purpose. Its parser accepts any host and reads the
@@ -309,6 +335,68 @@ pub(crate) static GIT_SSH_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forge::local_git::test_support::{clone_without_blobs, git, init_repo_with_commit};
+
+    #[test]
+    fn local_merge_base_does_not_lazy_fetch_a_missing_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin");
+        std::fs::create_dir(&origin).unwrap();
+        let first = init_repo_with_commit(&origin, &["one"]);
+        let clone = dir.path().join("clone");
+        clone_without_blobs(&origin, &clone);
+
+        std::fs::write(origin.join("file.txt"), "three\n").unwrap();
+        git(&origin, &["commit", "-qam", "two"]);
+        let second = git(&origin, &["rev-parse", "HEAD"]).trim().to_string();
+
+        // Without GIT_NO_LAZY_FETCH=1 the probe fetches `second` from origin,
+        // then merge-base returns `first`. The probe must fail fast instead.
+        assert_eq!(local_merge_base(&clone, &first, &second), None);
+    }
+
+    #[test]
+    fn local_pr_diff_does_not_lazy_fetch_missing_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin");
+        std::fs::create_dir(&origin).unwrap();
+        let base = init_repo_with_commit(&origin, &["one"]);
+        std::fs::write(origin.join("file.txt"), "three\n").unwrap();
+        git(&origin, &["commit", "-qam", "two"]);
+        let head = git(&origin, &["rev-parse", "HEAD"]).trim().to_string();
+        let clone = dir.path().join("clone");
+        clone_without_blobs(&origin, &clone);
+
+        // The clone holds both commits but no blobs. A lazy fetch would make
+        // the diff succeed; it must fail so the caller falls back to the forge.
+        assert!(local_pr_diff(&clone, &base, &head).is_none());
+        assert!(local_pr_diff(&origin, &base, &head).is_some());
+    }
+
+    #[test]
+    fn local_pr_diff_ignores_base_branch_commits_after_the_fork_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let fork_point = init_repo_with_commit(root, &["one"]);
+        git(root, &["checkout", "-qb", "feature"]);
+        std::fs::write(root.join("feature.txt"), "feature\n").unwrap();
+        git(root, &["add", "feature.txt"]);
+        git(root, &["commit", "-qm", "feature"]);
+        let head = git(root, &["rev-parse", "HEAD"]).trim().to_string();
+        git(root, &["checkout", "-q", &fork_point]);
+        std::fs::write(root.join("base.txt"), "base\n").unwrap();
+        git(root, &["add", "base.txt"]);
+        git(root, &["commit", "-qm", "base moved"]);
+        let base_tip = git(root, &["rev-parse", "HEAD"]).trim().to_string();
+
+        // With two dots, `base.txt` would show as a deletion in the PR.
+        let patches = local_pr_diff(root, &base_tip, &head).expect("both shas exist");
+        assert_eq!(patches.len(), 1);
+        assert_eq!(
+            patches[0].new_path.as_deref(),
+            Some(Path::new("feature.txt"))
+        );
+    }
 
     #[test]
     fn local_range_diff_needs_both_shas_in_the_checkout() {
@@ -363,6 +451,9 @@ mod tests {
 
     #[test]
     fn detects_github_repository_from_origin() {
+        let _env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let dir = init_repo_with_origin("https://github.com/agavra/tuicr");
         assert_eq!(
             detect_forge_repository(dir.path()),
@@ -372,6 +463,9 @@ mod tests {
 
     #[test]
     fn hostname_only_parser_claims_azure_but_leaves_other_hosts_alone() {
+        let _env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         assert_eq!(
             parse_any_remote_url_by_hostname("https://dev.azure.com/myorg/myproject/_git/myrepo"),
             Some(ForgeRepository::azure(
@@ -399,6 +493,9 @@ mod tests {
 
     #[test]
     fn detects_gerrit_repository_from_a_canonical_ssh_port_remote() {
+        let _env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         // A neutral hostname on port 29418 is unambiguously Gerrit; without
         // this arm the GitHub catch-all would claim it as `platform/base`.
         let dir =
@@ -414,6 +511,9 @@ mod tests {
 
     #[test]
     fn leaves_github_enterprise_remotes_to_the_github_catch_all() {
+        let _env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         // Gerrit sits ahead of GitHub in the chain, so it must not claim a
         // self-hosted host that shows none of its signals.
         let dir = init_repo_with_origin("https://code.example.com/owner/repo.git");
@@ -425,6 +525,9 @@ mod tests {
 
     #[test]
     fn local_checkout_matches_when_origin_equals_target() {
+        let _env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let dir = init_repo_with_origin("https://github.com/agavra/tuicr");
         let target = ForgeRepository::github("github.com", "agavra", "tuicr");
         assert_eq!(
@@ -435,6 +538,9 @@ mod tests {
 
     #[test]
     fn local_checkout_rejects_mismatched_repo() {
+        let _env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let dir = init_repo_with_origin("https://github.com/contributor/tuicr");
         let target = ForgeRepository::github("github.com", "agavra", "tuicr");
         assert_eq!(local_checkout_for_repo(dir.path(), &target), None);
@@ -449,6 +555,9 @@ mod tests {
 
     #[test]
     fn local_checkout_matches_upstream_remote_in_fork_workflow() {
+        let _env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let dir = init_repo_with_origin("https://github.com/contributor/tuicr");
         let repo = Repository::open(dir.path()).expect("open repo");
         repo.remote("upstream", "https://github.com/agavra/tuicr")

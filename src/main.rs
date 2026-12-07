@@ -1,7 +1,7 @@
 use std::fs::File;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crossterm::{
     event::{self, Event, KeyEventKind},
@@ -9,19 +9,16 @@ use crossterm::{
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
 
-use tuicr::app::{self, App, AppStartupOptions, FocusedPanel, InputMode, PendingPrefix};
+use tuicr::app::{self, App, AppStartupOptions, FocusedPanel};
 use tuicr::cli::parse_cli_args;
 use tuicr::config::IgnoreWhitespaceConfig;
 use tuicr::editor::{EditorCommand, EditorError, EditorLaunch, EditorSurface, EditorTarget};
 use tuicr::handler::{handle_mouse_event, handle_paste};
-use tuicr::input::Action;
 use tuicr::terminal_state::{TerminalFeatures, TerminalSession};
 use tuicr::theme::{is_syntax_theme_fallback_warning, resolve_theme_with_config};
 use tuicr::vcs::{DiffWhitespaceMode, GitBackendPreference, WhitespaceAutoPolicy};
 use tuicr::{config, handler, profile, syntax, ui, update};
 
-/// Timeout for the "press Ctrl+C again to exit" feature
-const CTRL_C_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Hide the file list by default on narrow terminals.
 const MIN_WIDTH_FOR_FILE_LIST: u16 = 100;
 
@@ -47,6 +44,19 @@ fn event_drain_timeout(drained: usize) -> Option<Duration> {
         n if n < EVENT_DRAIN_LIMIT => Some(Duration::ZERO),
         _ => None,
     }
+}
+
+/// Room for a full repaint of a large terminal, so a frame leaves in one write.
+const TTY_WRITE_BUFFER: usize = 1 << 16;
+
+/// The `/dev/tty` writer under `--stdout`, buffered like `io::stdout()` is.
+/// ratatui queues every cell's escape sequences separately, so a bare `File`
+/// turns one frame into thousands of write(2) calls. Frames then take long
+/// enough that zellij, which does not present a pane mid synchronized update,
+/// shows nothing while a wheel scroll keeps tuicr redrawing. `terminal.draw`
+/// and the `execute!` that ends each frame flush it.
+fn buffered_tty<W: Write>(tty: W) -> io::BufWriter<W> {
+    io::BufWriter::with_capacity(TTY_WRITE_BUFFER, tty)
 }
 
 fn should_probe_keyboard_enhancement(output_to_stdout: bool, stdin_is_terminal: bool) -> bool {
@@ -95,6 +105,22 @@ fn main() -> anyhow::Result<()> {
     if cli_args.path_filter.is_some() && !cli_args.working_tree && cli_args.revisions.is_none() {
         cli_args.working_tree = true;
     }
+
+    // Piped diff: only on explicit --stdin.
+    let stdin_diff = if cli_args.stdin {
+        if io::stdin().is_terminal() {
+            eprintln!(
+                "Error: --stdin expects a diff piped on stdin, e.g. `git diff | tuicr --stdin`"
+            );
+            std::process::exit(2);
+        }
+        let mut buf = Vec::new();
+        io::stdin().read_to_end(&mut buf)?;
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    } else {
+        None
+    };
+
     let mut startup_warnings = Vec::new();
     let config_outcome = profile::time("startup.load_config", || match config::load_config() {
         Ok(outcome) => outcome,
@@ -183,11 +209,20 @@ fn main() -> anyhow::Result<()> {
         None => DiffWhitespaceMode::Normal,
     };
 
+    let include_untracked = config_outcome
+        .config
+        .as_ref()
+        .and_then(|cfg| cfg.include_untracked)
+        .unwrap_or(true);
+
     let repo_url_override = match cli_args.remote.as_deref() {
         Some(name) => {
             let vcs = tuicr::vcs::GitBackend::discover(
                 git_backend_preference,
-                diff_whitespace_mode.clone(),
+                tuicr::vcs::VcsDiffOptions {
+                    whitespace_mode: diff_whitespace_mode.clone(),
+                    include_untracked,
+                },
             )?;
             Some(tuicr::forge::resolve_remote_repository(&vcs, name)?)
         }
@@ -224,7 +259,7 @@ fn main() -> anyhow::Result<()> {
     };
 
     let mut app = match profile::time("startup.app_init", || {
-        App::new(
+        App::new_with_revision_drafts(
             theme,
             config_outcome
                 .config
@@ -235,7 +270,11 @@ fn main() -> anyhow::Result<()> {
                 revisions: cli_args.revisions.as_deref(),
                 working_tree: cli_args.working_tree,
                 path_filter: cli_args.path_filter.as_deref(),
-                file_path: cli_args.file_path.as_deref(),
+                file_path: if cli_args.revisions.is_none() {
+                    cli_args.file_paths.first().map(String::as_str)
+                } else {
+                    None
+                },
                 all_files: cli_args.all_files,
                 show_pr_checks: config_outcome
                     .config
@@ -250,9 +289,22 @@ fn main() -> anyhow::Result<()> {
                 pr_comments_visibility,
                 git_backend_preference,
                 diff_whitespace_mode,
+                include_untracked,
+                staged_markers: config_outcome
+                    .config
+                    .as_ref()
+                    .and_then(|cfg| cfg.staged_markers)
+                    .unwrap_or(false),
                 commit_selection,
                 pr_target: cli_args.pr_target.as_deref(),
+                pr_current_branch: cli_args.pr_current_branch,
                 repo_url_override,
+                stdin_diff: stdin_diff.as_deref(),
+            },
+            if cli_args.revisions.is_some() {
+                &cli_args.file_paths
+            } else {
+                &[]
             },
         )
     }) {
@@ -266,9 +318,15 @@ fn main() -> anyhow::Result<()> {
                 }
                 if let Some(leader) = cfg.leader {
                     app.leader_key = leader;
+                    app.keymap = tuicr::input::Keymap::with_defaults(leader);
                 }
                 app.comment_vim_enabled = cfg.comment_vim.unwrap_or(false);
                 app.q_quits = cfg.q_quits.unwrap_or(false);
+                app.copy_on_quit = cfg
+                    .copy_on_quit
+                    .as_deref()
+                    .and_then(app::CopyOnQuit::from_config)
+                    .unwrap_or_default();
                 app.editor_override = cfg.editor.clone();
                 if let Some(w) = cfg.comment_tab_width {
                     app.comment_tab_width = w;
@@ -326,7 +384,7 @@ fn main() -> anyhow::Result<()> {
 
     // When --stdout is used, render TUI to /dev/tty so stdout is free for export output
     let tty_output: Box<dyn Write> = if cli_args.output_to_stdout {
-        Box::new(File::options().write(true).open("/dev/tty")?)
+        Box::new(buffered_tty(File::options().write(true).open("/dev/tty")?))
     } else {
         Box::new(io::stdout())
     };
@@ -338,6 +396,7 @@ fn main() -> anyhow::Result<()> {
     let mut terminal = TerminalFeatures::new()
         .mouse_enabled(mouse_enabled)
         .keyboard_enhancements_supported(keyboard_enhancement_supported)
+        .use_dev_tty(cli_args.output_to_stdout)
         .enter(tty_output)?;
 
     // Apply config-driven defaults
@@ -353,13 +412,15 @@ fn main() -> anyhow::Result<()> {
             app.show_file_list = false;
             app.focused_panel = FocusedPanel::Diff;
         }
-        // Start with the commit selector pane hidden. `(` / `)` still cycle the
-        // selected commit while hidden; `<leader>s` / `:set commits!` reveal it.
-        if cfg.show_commits == Some(false) {
-            app.show_commit_selector = false;
-            if app.focused_panel == FocusedPanel::CommitSelector {
-                app.focused_panel = FocusedPanel::Diff;
-            }
+        if cfg.minimal_ui == Some(true) {
+            app.minimal_ui = true;
+        }
+        // Keep the commit selector pane hidden for every multi-commit review,
+        // including ones opened later from the selector or a PR. `(` / `)`
+        // still cycle the selected commit while hidden; `<leader>s` /
+        // `:set commits!` reveal it for the current review.
+        if let Some(show) = cfg.show_commits {
+            app.apply_show_commits_config(show);
         }
         // Start with files already marked reviewed hidden. `init_` rather than
         // `set_` so startup leaves no status message behind; `H` /
@@ -379,13 +440,23 @@ fn main() -> anyhow::Result<()> {
             app.wrap_style = app::WrapStyle::Gutter;
         }
         app.relative_line_numbers = cfg.relative_line_numbers.unwrap_or(false);
+        app.word_diff = cfg.word_diff.unwrap_or(true);
         // Open in single-file view when the user opts in. Pristine
         // `--all-files` already turned it on inside `App::new`, so we
         // only toggle if it's still off.
         if cfg.single_file_view == Some(true) && !app.is_single_file_view {
             app.toggle_single_file_view();
         }
+        // Build ran before this flag existed on the app, so the opening
+        // cursor is still the overview landing. Queue the move onto the
+        // first file; it lands after the first render measures the viewport.
+        if app.minimal_ui {
+            app.apply_minimal_ui_start();
+        }
         app.export = cfg.resolved_export();
+        startup_warnings.extend(app.apply_clipboard_config(cfg.clipboard.as_deref()));
+        app.clipboard_command = cfg.clipboard_command.clone();
+        app.apply_generated_config(&cfg.generated.clone().unwrap_or_default());
         if cfg.cursor_line == Some(false) {
             app.cursor_line_highlight = false;
         }
@@ -394,6 +465,11 @@ fn main() -> anyhow::Result<()> {
         }
         if let Some(scroll_offset) = cfg.scroll_offset {
             app.scroll_offset = scroll_offset;
+        }
+        match cfg.hunk_jump_align.as_deref() {
+            Some("top") => app.hunk_jump_align = app::HunkJumpAlign::Top,
+            Some("center") => app.hunk_jump_align = app::HunkJumpAlign::Center,
+            _ => {}
         }
         if let Some(lines) = cfg.mouse_scroll_lines {
             app.mouse_scroll_lines = lines;
@@ -418,8 +494,6 @@ fn main() -> anyhow::Result<()> {
         app.set_warning(message);
     }
 
-    // Track pending Ctrl+C for "press twice to exit" (with timestamp for 2s timeout)
-    let mut pending_ctrl_c: Option<Instant> = None;
     // Only re-render when state actually changed; the diff renderer rebuilds
     // every line on each draw, so idle redraws are expensive on large diffs.
     let mut needs_redraw = true;
@@ -438,13 +512,7 @@ fn main() -> anyhow::Result<()> {
         }
 
         // Auto-clear expired pending Ctrl+C state and message
-        if let Some(first_press) = pending_ctrl_c
-            && first_press.elapsed() >= CTRL_C_EXIT_TIMEOUT
-        {
-            pending_ctrl_c = None;
-            app.message = None;
-            needs_redraw = true;
-        }
+        needs_redraw |= handler::clear_expired_ctrl_c(&mut app);
 
         needs_redraw |= app.clear_expired_message();
 
@@ -458,6 +526,7 @@ fn main() -> anyhow::Result<()> {
         app.poll_pr_range_reload_events();
         app.poll_pr_threads_events();
         app.poll_pr_submit_events();
+        app.poll_pr_draft_delete_events();
         needs_redraw |= app.poll_editor_launches();
         needs_redraw |= app.poll_persisted_session_changes();
         needs_redraw |= app.poll_diff_watch_changes();
@@ -478,10 +547,13 @@ fn main() -> anyhow::Result<()> {
             terminal.draw(|frame| {
                 ui::render(frame, &mut app);
             })?;
-            // `--line` needs the viewport measured by the render above. When
-            // it moves the cursor, repaint inside the same synchronized
-            // update so the unpositioned frame is never presented.
-            if app.apply_pending_start_line() {
+            // Minimal mode's first-file landing and `--line` both need the
+            // viewport measured by the render above. When either moves the
+            // cursor, repaint inside the same synchronized update so the
+            // unpositioned frame is never presented. `--line` runs second so
+            // an explicit target wins.
+            let landed = app.apply_pending_minimal_ui_start();
+            if app.apply_pending_start_line() || landed {
                 terminal.draw(|frame| {
                     ui::render(frame, &mut app);
                 })?;
@@ -500,310 +572,21 @@ fn main() -> anyhow::Result<()> {
             && event::poll(timeout)?
         {
             drained += 1;
-            // Set before reading so the many `continue` paths below (leader
-            // keys, zz/ZZ, dd, {count}G, …) still schedule a redraw on the
-            // next iteration even though they short-circuit past the match.
+            // Set before reading so every event schedules a redraw,
+            // including a key that `handle_key` returns early on.
             needs_redraw = true;
             let event = event::read()?;
-            // Down/Up Release flips the `*_released_since_arm` flag so the
-            // primed two-press file walk in single-file view requires a
-            // deliberate release + press; held-key auto-repeat (Repeat
-            // events) never satisfies the gate. Terminals without kitty
-            // REPORT_EVENT_TYPES support never emit Release, in which case
-            // `supports_keyboard_enhancement` is false and `cursor_down` /
-            // `cursor_up` never walk: j/k stop at the file's edges.
             if let Event::Key(key) = &event
                 && key.kind == KeyEventKind::Release
             {
-                if matches!(
-                    key.code,
-                    crossterm::event::KeyCode::Down | crossterm::event::KeyCode::Char('j')
-                ) {
-                    app.down_released_since_arm = true;
-                }
-                if matches!(
-                    key.code,
-                    crossterm::event::KeyCode::Up | crossterm::event::KeyCode::Char('k')
-                ) {
-                    app.up_released_since_arm = true;
-                }
+                handler::handle_key_release(&mut app, *key);
             }
             match event {
                 Event::Key(key)
                     if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                 {
-                    // Handle Ctrl+C twice to exit (works across all input modes)
-                    // In Comment mode, first Ctrl+C also cancels the comment
-                    if key.code == crossterm::event::KeyCode::Char('c')
-                        && key
-                            .modifiers
-                            .contains(crossterm::event::KeyModifiers::CONTROL)
-                    {
-                        // If in comment mode, cancel the comment first
-                        if app.input_mode == InputMode::Comment {
-                            app.exit_comment_mode();
-                        }
-
-                        if let Some(first_press) = pending_ctrl_c
-                            && first_press.elapsed() < CTRL_C_EXIT_TIMEOUT
-                        {
-                            // Second Ctrl+C within timeout - exit immediately
-                            app.should_quit = true;
-                            continue;
-                        }
-                        // First Ctrl+C (or timeout expired) - show warning and start timer
-                        pending_ctrl_c = Some(Instant::now());
-                        app.set_message("Press Ctrl+C again to exit");
-                        continue;
-                    }
-
-                    // Any other key clears the pending Ctrl+C state and message
-                    if pending_ctrl_c.is_some() {
-                        pending_ctrl_c = None;
-                        app.message = None;
-                    }
-
-                    // Keys that work the same in every mode (`Ctrl-l` redraw).
-                    // Checked before the pending-prefix and vim-editor routing
-                    // so they never reach a text buffer.
-                    if handler::handle_global_key(&mut app, key) {
-                        continue;
-                    }
-
-                    // This key either completes the pending prefix or cancels it.
-                    let pending_prefix = app.pending_prefix.take();
-
-                    // Handle pending z command for zz/zt/zb viewport positioning
-                    if pending_prefix == Some(PendingPrefix::Z) {
-                        match key.code {
-                            crossterm::event::KeyCode::Char('z') => {
-                                app.center_cursor();
-                                continue;
-                            }
-                            crossterm::event::KeyCode::Char('t') => {
-                                app.cursor_to_top();
-                                continue;
-                            }
-                            crossterm::event::KeyCode::Char('b') => {
-                                app.cursor_to_bottom();
-                                continue;
-                            }
-                            _ => {} // Fall through to normal handling
-                        }
-                    }
-
-                    // Handle pending Z command for ZZ (export+quit) / ZQ (quit)
-                    if pending_prefix == Some(PendingPrefix::ShiftZ) {
-                        match key.code {
-                            crossterm::event::KeyCode::Char('Z') => {
-                                // ZZ: save session, export, and quit (same as :wq)
-                                handler::handle_write_and_quit(&mut app);
-                                continue;
-                            }
-                            crossterm::event::KeyCode::Char('Q') => {
-                                // ZQ: quit without exporting (same as q)
-                                app.should_quit = true;
-                                continue;
-                            }
-                            _ => {} // Fall through to normal handling
-                        }
-                    }
-
-                    // Handle pending d command for dd delete comment
-                    if pending_prefix == Some(PendingPrefix::D)
-                        && key.code == crossterm::event::KeyCode::Char('d')
-                        && key.modifiers == crossterm::event::KeyModifiers::NONE
-                    {
-                        // In the target selector `dd` deletes the saved
-                        // review under the cursor, not a comment.
-                        if app.input_mode == InputMode::CommitSelect {
-                            handler::handle_commit_select_action(
-                                &mut app,
-                                Action::SessionsTabDelete,
-                            );
-                            continue;
-                        }
-                        if app.input_mode == InputMode::Summary {
-                            if !app.delete_selected_summary_comment() {
-                                app.set_warning(
-                                    "Selected comment is no longer editable or available",
-                                );
-                            }
-                            // Refresh IDs and clamp selection before another queued dd.
-                            break;
-                        }
-                        if app.cursor_on_locked_comment() {
-                            let forge = app.forge_display_name();
-                            app.set_message(format!(
-                                "Comment already pushed to {forge} — read only in tuicr"
-                            ));
-                        } else if !app.delete_comment_at_cursor() {
-                            if app.cursor_on_remote_thread() {
-                                let forge = app.forge_display_name();
-                                app.set_message(format!("{forge} comment — read only in tuicr"));
-                            } else {
-                                app.set_message("No comment at cursor");
-                            }
-                        }
-                        continue;
-                    }
-                    // Otherwise fall through to normal handling
-
-                    // Handle pending leader command for panel focus, file list toggle, and review comments.
-                    if pending_prefix == Some(PendingPrefix::Leader) {
-                        match key.code {
-                            crossterm::event::KeyCode::Char('e') => {
-                                app.toggle_file_list();
-                                continue;
-                            }
-                            crossterm::event::KeyCode::Char('h') => {
-                                app.focus_pane_left();
-                                continue;
-                            }
-                            crossterm::event::KeyCode::Char('l') => {
-                                app.focus_pane_right();
-                                continue;
-                            }
-                            crossterm::event::KeyCode::Char('k') => {
-                                if app.focused_panel == app::FocusedPanel::Comments {
-                                    app.focused_panel = app::FocusedPanel::FileList;
-                                } else if app.has_inline_commit_selector() {
-                                    app.focused_panel = app::FocusedPanel::CommitSelector;
-                                }
-                                continue;
-                            }
-                            crossterm::event::KeyCode::Char('j') => {
-                                if app.focused_panel == app::FocusedPanel::FileList
-                                    && app.has_comment_navigator_items()
-                                {
-                                    app.focused_panel = app::FocusedPanel::Comments;
-                                } else {
-                                    app.focused_panel = app::FocusedPanel::Diff;
-                                }
-                                continue;
-                            }
-                            crossterm::event::KeyCode::Char('c') => {
-                                app.enter_review_comment_mode();
-                                continue;
-                            }
-                            // `<leader>s` toggles the commit selector pane.
-                            crossterm::event::KeyCode::Char('s') => {
-                                app.toggle_commit_selector();
-                                continue;
-                            }
-                            crossterm::event::KeyCode::Char('f') => {
-                                app.toggle_single_file_view();
-                                continue;
-                            }
-                            crossterm::event::KeyCode::Char('n') => {
-                                app.relative_line_numbers = !app.relative_line_numbers;
-                                continue;
-                            }
-                            crossterm::event::KeyCode::Char('p') => {
-                                app.enter_file_picker_mode();
-                                continue;
-                            }
-                            _ => {}
-                        }
-                        // Otherwise fall through to normal handling
-                    }
-
-                    // Vim modal editing: route comment-box keys to the edtui
-                    // overlay (app-level keys handled inside).
-                    if app.input_mode == InputMode::Comment && app.comment_vim_enabled {
-                        app.ensure_comment_vim_editor();
-                        if handle_comment_vim_key(&mut app, key) {
-                            continue;
-                        }
-                    }
-
-                    // Editing the PR-tab filter is a sub-state of CommitSelect;
-                    // route through the filter-specific key map so typed
-                    // characters update the filter buffer rather than driving
-                    // commit-list navigation.
-                    let mut action = handler::map_normal_path_key(&app, key);
-
-                    // Handle pending command setters (these work in any mode)
-                    match action {
-                        Action::PendingZCommand => {
-                            app.pending_prefix = Some(PendingPrefix::Z);
-                            app.pending_count = None;
-                            continue;
-                        }
-                        Action::PendingShiftZCommand => {
-                            app.pending_prefix = Some(PendingPrefix::ShiftZ);
-                            app.pending_count = None;
-                            continue;
-                        }
-                        Action::PendingDCommand => {
-                            app.pending_prefix = Some(PendingPrefix::D);
-                            app.pending_count = None;
-                            continue;
-                        }
-                        Action::PendingLeaderCommand => {
-                            app.pending_prefix = Some(PendingPrefix::Leader);
-                            app.pending_count = None;
-                            continue;
-                        }
-                        _ => {}
-                    }
-
-                    // Vim-style {count}{motion} (Normal mode only): digits accumulate
-                    // into `pending_count`, then a following motion either scales its
-                    // inner count parameter or is dispatched repeatedly. `{count}G`
-                    // jumps to source line `count` (already existing behaviour).
-                    if app.input_mode == InputMode::Normal {
-                        match action {
-                            Action::Digit(d) => {
-                                let n = app.pending_count.unwrap_or(0);
-                                app.pending_count = Some(
-                                    (n.saturating_mul(10).saturating_add(d as usize)).min(999_999),
-                                );
-                                continue;
-                            }
-                            Action::GoToBottom if app.pending_count.is_some() => {
-                                let count = app.pending_count.unwrap().max(1);
-                                app.pending_count = None;
-                                app.go_to_source_line(count as u32, tuicr::model::LineSide::New);
-                                continue;
-                            }
-                            _ => {
-                                if let Some(count) = app.pending_count.take() {
-                                    let count = count.max(1);
-                                    match &mut action {
-                                        Action::CursorDown(n)
-                                        | Action::CursorUp(n)
-                                        | Action::ScrollLeft(n)
-                                        | Action::ScrollRight(n)
-                                        | Action::ScrollViewDown(n)
-                                        | Action::ScrollViewUp(n) => {
-                                            *n = n.saturating_mul(count);
-                                        }
-                                        Action::NextFile
-                                        | Action::PrevFile
-                                        | Action::NextHunk
-                                        | Action::PrevHunk => {
-                                            // Dispatch `count - 1` extra times; the
-                                            // last one runs through normal dispatch
-                                            // below.
-                                            for _ in 1..count {
-                                                handler::dispatch_action(&mut app, action.clone());
-                                            }
-                                        }
-                                        _ => {
-                                            // Count silently discarded for non-motion
-                                            // actions (mode changes, edits, etc.).
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    let previous_mode = app.input_mode;
-                    handler::dispatch_action(&mut app, action);
-                    if previous_mode != InputMode::Summary && app.input_mode == InputMode::Summary {
-                        // Summary identities are populated by rendering before queued input.
+                    if handler::handle_key(&mut app, key) {
+                        // The frame is drawn before the next queued key is read.
                         break;
                     }
                     if let Some(target) = app.take_pending_editor_target() {
@@ -825,28 +608,7 @@ fn main() -> anyhow::Result<()> {
                                 app.set_message(format!("Opened {}{hint}", target.label));
                             }
                             Ok(Ok(EditorOutcome::Finished)) => {
-                                if app.diff_source.includes_worktree_changes() {
-                                    match app.reload_diff_files() {
-                                        Ok((count, invalidated)) => {
-                                            let invalidated_suffix = if invalidated > 0 {
-                                                format!(", {invalidated} changed since last review")
-                                            } else {
-                                                String::new()
-                                            };
-                                            app.set_message(format!(
-                                                "Opened {} and reloaded {count} files{invalidated_suffix}",
-                                                target.label
-                                            ));
-                                        }
-                                        Err(err) => {
-                                            app.set_error(format!(
-                                                "Reload after editor failed: {err}"
-                                            ));
-                                        }
-                                    }
-                                } else {
-                                    app.set_message(format!("Opened {}", target.label));
-                                }
+                                app.reload_after_editor(&target.label);
                             }
                             Ok(Err(err)) => app.set_error(err.to_string()),
                             Err(err) => app.set_error(format!("Failed to restore terminal: {err}")),
@@ -859,12 +621,6 @@ fn main() -> anyhow::Result<()> {
                 // can leave stale cells it would never rewrite.
                 Event::Resize(..) => app.request_full_redraw(),
                 Event::Paste(text) => {
-                    // Like any key but Ctrl+C, a paste disarms the
-                    // press-twice exit; `handle_paste` drops the other
-                    // half-typed sequences.
-                    if pending_ctrl_c.take().is_some() {
-                        app.message = None;
-                    }
                     handle_paste(&mut app, text);
                 }
                 _ => {}
@@ -884,6 +640,9 @@ fn main() -> anyhow::Result<()> {
     if let Err(e) = app.clear_active_session_marker() {
         eprintln!("Warning: failed to clear active review session marker: {e}");
     }
+    if let Some(warning) = &app.pending_exit_warning {
+        eprintln!("Warning: {warning}");
+    }
 
     // Always report how the review ended, even with zero comments, so a
     // human or agent watching the pane can tell "reviewed everything, had
@@ -900,83 +659,6 @@ fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
-}
-
-/// Handle a comment-mode key while vim is active: app-level keys keep their
-/// semantics, everything else feeds the overlay. Always returns `true`.
-fn handle_comment_vim_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-
-    // An open `:` command-line captures all input until Enter/Esc.
-    if app.comment_vim_command_active() {
-        match key.code {
-            KeyCode::Enter => app.run_comment_vim_command(),
-            KeyCode::Esc => app.comment_vim_command_cancel(),
-            KeyCode::Backspace => app.comment_vim_command_backspace(),
-            KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-                app.comment_vim_command_push(c)
-            }
-            _ => {}
-        }
-        return true;
-    }
-
-    // Alt+Enter (Option+Enter) accepts (save) and Alt+Esc discards (cancel)
-    // directly, in any mode — no double-press. Alt is the one modified Enter/Esc
-    // that reaches the app across terminals, including browser/web terminals
-    // like zellij web (where Shift/Cmd+Enter get stripped or grabbed). Plain
-    // Enter still inserts a newline in Insert mode, so Alt+Enter is free here.
-    if key.modifiers.contains(KeyModifiers::ALT) {
-        match key.code {
-            KeyCode::Enter => {
-                app.save_comment();
-                return true;
-            }
-            KeyCode::Esc => {
-                app.exit_comment_mode();
-                return true;
-            }
-            _ => {}
-        }
-    }
-
-    let normal = app.comment_vim_in_normal_mode();
-
-    // In Normal mode a first plain Enter/Esc arms a confirm (header shows the
-    // hint); a second consecutive press saves (`:w`) / cancels (`:q`).
-    if normal && key.modifiers.is_empty() {
-        match key.code {
-            KeyCode::Enter => {
-                app.comment_vim_enter_normal();
-                return true;
-            }
-            // `q` behaves exactly like Esc here (arm/confirm cancel).
-            KeyCode::Esc | KeyCode::Char('q') => {
-                app.comment_vim_esc_normal();
-                return true;
-            }
-            _ => {}
-        }
-    }
-    // Any other key breaks a pending double-press sequence.
-    app.comment_vim_reset_pending();
-
-    match key.code {
-        // Save shortcut in any mode (Ctrl-C cancel is handled earlier).
-        KeyCode::Char('s') if ctrl => app.save_comment(),
-        KeyCode::Enter if ctrl => app.save_comment(),
-        // Tab cycles the comment type in Normal mode; in Insert it inserts a
-        // soft tab (`comment_tab_width` spaces).
-        KeyCode::Tab | KeyCode::Char('\t') if normal => app.cycle_comment_type(),
-        KeyCode::Tab | KeyCode::Char('\t') => app.comment_vim_insert_soft_tab(),
-        KeyCode::BackTab if normal => app.cycle_comment_type_reverse(),
-        // `:` opens the command-line in Normal mode (`:w` saves, `:q` cancels).
-        // Esc/Enter in Normal fall through to edtui (Esc is a no-op there).
-        KeyCode::Char(':') if normal => app.start_comment_vim_command(),
-        _ => app.comment_vim_feed_key(key),
-    }
-    true
 }
 
 /// How the editor handoff ended, so the caller knows whether the file could
@@ -1048,6 +730,60 @@ mod tests {
             event_drain_timeout(EVENT_DRAIN_LIMIT),
             None,
             "a capped burst must repaint instead of draining forever"
+        );
+    }
+
+    /// A tty stand-in that keeps each write it receives, one entry per write(2).
+    #[derive(Clone, Default)]
+    struct RecordingTty(std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>);
+
+    impl Write for RecordingTty {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().push(buf.to_vec());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stdout_mode_frame_reaches_the_tty_whole() {
+        use ratatui::layout::Rect;
+        use ratatui::{Terminal, TerminalOptions, Viewport, backend::CrosstermBackend};
+
+        let tty = RecordingTty::default();
+        let mut terminal = Terminal::with_options(
+            CrosstermBackend::new(buffered_tty(tty.clone())),
+            TerminalOptions {
+                viewport: Viewport::Fixed(Rect::new(0, 0, 160, 45)),
+            },
+        )
+        .unwrap();
+        let rows = vec![ratatui::text::Line::from("x".repeat(160)); 45];
+
+        // The main loop's frame: every cell changes, as when a scroll moves the diff.
+        queue!(terminal.backend_mut(), BeginSynchronizedUpdate).unwrap();
+        terminal
+            .draw(|frame| {
+                frame.render_widget(ratatui::widgets::Paragraph::new(rows), frame.area());
+            })
+            .unwrap();
+        execute!(terminal.backend_mut(), EndSynchronizedUpdate).unwrap();
+
+        let writes = tty.0.borrow();
+        let frame = &writes[0];
+        assert!(
+            frame.starts_with(b"\x1b[?2026h")
+                && frame.iter().filter(|b| **b == b'x').count() == 160 * 45,
+            "the first write must carry the whole repaint ({} writes in total)",
+            writes.len()
+        );
+        assert_eq!(
+            writes.last().map(Vec::as_slice),
+            Some(b"\x1b[?2026l".as_slice()),
+            "the frame must end with the synchronized-update close"
         );
     }
 

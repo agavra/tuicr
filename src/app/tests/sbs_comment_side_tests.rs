@@ -335,6 +335,7 @@ fn visual_suggestion_prefills_selected_side_in_both_views() {
                         .starts_with("    ")
                         .then(|| content.replacen("    ", "\t", 1)),
                     highlighted_spans: None,
+                    stage: None,
                 })
                 .collect();
                 app.diff_files = vec![DiffFile {
@@ -407,12 +408,10 @@ fn visual_suggestion_prefills_selected_side_in_both_views() {
                     }
                 });
                 app.input_mode = InputMode::VisualSelect;
-                let action = crate::input::map_key_to_action(
+                crate::handler::handle_key(
+                    &mut app,
                     KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
-                    InputMode::VisualSelect,
-                    crate::config::DEFAULT_LEADER_KEY,
                 );
-                crate::handler::handle_visual_action(&mut app, action);
 
                 if side == LineSide::Old {
                     assert_eq!(app.input_mode, InputMode::VisualSelect);
@@ -628,40 +627,123 @@ fn visual_suggestion_uses_gitlab_offsets_relative_to_range_end() {
 }
 
 #[test]
-fn visual_suggestion_rejects_deleted_line_gaps_inside_a_hunk() {
-    for view in [DiffViewMode::Unified, DiffViewMode::SideBySide] {
-        let mut app = suggestion_app_from_patch("@@ -1,3 +1,2 @@\n before\n-deleted\n after\n");
-        app.diff_view_mode = view;
-        app.rebuild_annotations();
-        let indices: Vec<_> = app
-            .line_annotations
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, ann)| {
-                matches!(
-                    ann,
-                    AnnotatedLine::DiffLine {
-                        new_lineno: Some(_),
-                        ..
-                    } | AnnotatedLine::SideBySideLine {
-                        new_lineno: Some(_),
-                        ..
-                    }
-                )
-                .then_some(idx)
-            })
-            .collect();
-        let selection = app.visual_selection.as_mut().unwrap();
-        selection.anchor.annotation_idx = indices[0];
-        selection.head.annotation_idx = *indices.last().unwrap();
+fn visual_suggestion_rejects_deleted_line_gaps_inside_a_unified_hunk() {
+    let mut app = suggestion_app_from_patch("@@ -1,3 +1,2 @@\n before\n-deleted\n after\n");
+    let indices: Vec<_> = app
+        .line_annotations
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, ann)| {
+            matches!(
+                ann,
+                AnnotatedLine::DiffLine {
+                    new_lineno: Some(_),
+                    ..
+                }
+            )
+            .then_some(idx)
+        })
+        .collect();
+    let selection = app.visual_selection.as_mut().unwrap();
+    selection.anchor.annotation_idx = indices[0];
+    selection.head.annotation_idx = *indices.last().unwrap();
 
-        crate::handler::handle_visual_action(&mut app, Action::AddRangeSuggestion);
+    crate::handler::handle_visual_action(&mut app, Action::AddRangeSuggestion);
 
-        assert_eq!(app.input_mode, InputMode::VisualSelect);
-        assert!(app.visual_selection.is_some());
-        assert!(app.comment_buffer.is_empty());
-        assert!(app.comment_line_range.is_none());
-    }
+    assert_eq!(app.input_mode, InputMode::VisualSelect);
+    assert!(app.visual_selection.is_some());
+    assert!(app.comment_buffer.is_empty());
+    assert!(app.comment_line_range.is_none());
+    assert_eq!(
+        app.message.as_ref().map(|m| m.content.as_str()),
+        Some("Suggestions must stay within one diff hunk, without gaps or expanded context")
+    );
+}
+
+#[test]
+fn sbs_visual_suggestion_spans_a_deletion_run_between_new_lines() {
+    // Rows: (before, before), (deleted, empty), (after, after). The helper's
+    // range runs from the first to the last new-side row, so the deletion-only
+    // row sits inside the selection with nothing on the new pane.
+    let mut app = suggestion_app_from_patch_in_view(
+        "@@ -1,3 +1,2 @@\n before\n-deleted\n after\n",
+        DiffViewMode::SideBySide,
+    );
+
+    app.enter_suggestion_from_visual();
+
+    assert_eq!(app.input_mode, InputMode::Comment, "{:?}", app.message);
+    assert!(
+        app.message.is_none(),
+        "unexpected warning: {:?}",
+        app.message
+    );
+    assert_eq!(app.comment_buffer, "\n```suggestion\nbefore\nafter\n```");
+    assert_eq!(
+        app.comment_line_range,
+        Some((LineRange::new(1, 2), LineSide::New))
+    );
+    assert_eq!(app.comment_line, Some((2, LineSide::New)));
+}
+
+#[test]
+fn sbs_visual_suggestion_rejects_a_selection_spanning_two_hunks() {
+    let mut app = suggestion_app_from_patch_in_view(
+        "@@ -1,2 +1,2 @@\n same\n-old\n+new\n@@ -10,2 +10,2 @@\n same2\n-old2\n+new2\n",
+        DiffViewMode::SideBySide,
+    );
+
+    app.enter_suggestion_from_visual();
+
+    assert_eq!(app.input_mode, InputMode::VisualSelect);
+    assert!(app.comment_buffer.is_empty());
+    assert!(app.comment_line_range.is_none());
+    assert_eq!(
+        app.message.as_ref().map(|m| m.content.as_str()),
+        Some("Suggestions must stay within one diff hunk, without gaps or expanded context")
+    );
+}
+
+#[test]
+fn sbs_visual_suggestion_rejects_a_selection_of_only_deleted_rows() {
+    // Rows: (a, d), (b, empty), (c, empty): no annotated row carries a
+    // new-side line number, so there is no range to replace.
+    let mut app = suggestion_app_from_patch_in_view(
+        "@@ -1,3 +1 @@\n-a\n-b\n-c\n+d\n",
+        DiffViewMode::SideBySide,
+    );
+    let deletion_rows: Vec<_> = app
+        .line_annotations
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, ann)| {
+            matches!(
+                ann,
+                AnnotatedLine::SideBySideLine {
+                    new_lineno: None,
+                    ..
+                }
+            )
+            .then_some(idx)
+        })
+        .collect();
+    assert!(
+        deletion_rows.len() >= 2,
+        "fixture needs two deletion-only rows"
+    );
+    let selection = app.visual_selection.as_mut().unwrap();
+    selection.anchor.annotation_idx = deletion_rows[0];
+    selection.head.annotation_idx = *deletion_rows.last().unwrap();
+
+    crate::handler::handle_visual_action(&mut app, Action::AddRangeSuggestion);
+
+    assert_eq!(app.input_mode, InputMode::VisualSelect);
+    assert!(app.comment_buffer.is_empty());
+    assert!(app.comment_line_range.is_none());
+    assert_eq!(
+        app.message.as_ref().map(|m| m.content.as_str()),
+        Some("Invalid visual selection")
+    );
 }
 
 #[test]
@@ -741,4 +823,200 @@ fn visual_comment_rejects_selection_spanning_two_files() {
 
     assert_ne!(app.input_mode, InputMode::Comment);
     assert!(app.comment_line_range.is_none());
+}
+
+/// `-old-a / -old-b / +new-a`, then ` same`: side-by-side rows are
+/// (old-a, new-a), (old-b, empty), (same, same).
+fn sbs_visual_app() -> App {
+    suggestion_app_from_patch_in_view(
+        "@@ -1,3 +1,2 @@\n-old-a\n-old-b\n+new-a\n same\n",
+        DiffViewMode::SideBySide,
+    )
+}
+
+fn sbs_row_index(app: &App, matches: impl Fn(&AnnotatedLine) -> bool) -> usize {
+    app.line_annotations
+        .iter()
+        .position(|ann| matches!(ann, AnnotatedLine::SideBySideLine { .. }) && matches(ann))
+        .expect("no side-by-side row matched")
+}
+
+#[test]
+fn sbs_content_for_side_leaves_an_empty_pane_empty() {
+    let app = sbs_visual_app();
+    let paired = sbs_row_index(&app, |ann| {
+        matches!(
+            ann,
+            AnnotatedLine::SideBySideLine {
+                new_lineno: Some(1),
+                ..
+            }
+        )
+    });
+    let old_only = sbs_row_index(&app, |ann| {
+        matches!(
+            ann,
+            AnnotatedLine::SideBySideLine {
+                new_lineno: None,
+                ..
+            }
+        )
+    });
+
+    assert_eq!(app.content_for_side(paired, LineSide::New), Some("new-a"));
+    assert_eq!(app.content_for_side(old_only, LineSide::New), None);
+    assert_eq!(app.content_for_side(old_only, LineSide::Old), Some("old-b"));
+}
+
+#[test]
+fn sbs_visual_selection_skips_rows_empty_on_its_side() {
+    let mut app = sbs_visual_app();
+    let paired = sbs_row_index(&app, |ann| {
+        matches!(
+            ann,
+            AnnotatedLine::SideBySideLine {
+                new_lineno: Some(1),
+                ..
+            }
+        )
+    });
+    let old_only = sbs_row_index(&app, |ann| {
+        matches!(
+            ann,
+            AnnotatedLine::SideBySideLine {
+                new_lineno: None,
+                ..
+            }
+        )
+    });
+    let context = sbs_row_index(&app, |ann| {
+        matches!(
+            ann,
+            AnnotatedLine::SideBySideLine {
+                new_lineno: Some(2),
+                ..
+            }
+        )
+    });
+    assert!(paired < old_only && old_only < context);
+
+    app.diff_state.cursor_line = paired;
+    app.cursor_side = LineSide::New;
+    app.enter_visual_mode_at_cursor();
+
+    crate::handler::handle_visual_action(&mut app, Action::CursorDown(1));
+
+    assert_eq!(app.input_mode, InputMode::VisualSelect);
+    assert_eq!(
+        app.diff_state.cursor_line, context,
+        "visual j stopped on a row with no new-side content"
+    );
+    let sel = app.visual_selection.expect("selection dropped");
+    assert_eq!(
+        app.visual_selection_text(&sel),
+        "new-a\nsame",
+        "selection copied text from the old pane"
+    );
+
+    crate::handler::handle_visual_action(&mut app, Action::CursorUp(1));
+    assert_eq!(
+        app.diff_state.cursor_line, paired,
+        "visual k stopped on a row with no new-side content"
+    );
+}
+
+#[test]
+fn normal_j_still_visits_sbs_rows_empty_on_the_cursor_side() {
+    let mut app = sbs_visual_app();
+    let paired = sbs_row_index(&app, |ann| {
+        matches!(
+            ann,
+            AnnotatedLine::SideBySideLine {
+                new_lineno: Some(1),
+                ..
+            }
+        )
+    });
+    let old_only = sbs_row_index(&app, |ann| {
+        matches!(
+            ann,
+            AnnotatedLine::SideBySideLine {
+                new_lineno: None,
+                ..
+            }
+        )
+    });
+
+    app.diff_state.cursor_line = paired;
+    app.cursor_side = LineSide::New;
+    app.cursor_down(1);
+
+    assert_eq!(app.diff_state.cursor_line, old_only);
+}
+
+#[test]
+fn range_comment_ignores_a_head_row_empty_on_the_selection_side() {
+    let mut app = sbs_visual_app();
+    let paired = sbs_row_index(&app, |ann| {
+        matches!(
+            ann,
+            AnnotatedLine::SideBySideLine {
+                new_lineno: Some(1),
+                ..
+            }
+        )
+    });
+    let old_only = sbs_row_index(&app, |ann| {
+        matches!(
+            ann,
+            AnnotatedLine::SideBySideLine {
+                new_lineno: None,
+                ..
+            }
+        )
+    });
+    app.input_mode = InputMode::VisualSelect;
+    app.visual_selection = Some(VisualSelection {
+        anchor: SelPoint {
+            annotation_idx: paired,
+            char_offset: 0,
+            side: LineSide::New,
+        },
+        head: SelPoint {
+            annotation_idx: old_only,
+            char_offset: 0,
+            side: LineSide::New,
+        },
+    });
+
+    crate::handler::handle_visual_action(&mut app, Action::AddRangeComment);
+
+    assert_eq!(
+        app.input_mode,
+        InputMode::Comment,
+        "c dropped a new-side selection whose head sits on an old-only row"
+    );
+    assert_eq!(
+        app.comment_line_range,
+        Some((LineRange::new(1, 1), LineSide::New))
+    );
+}
+
+#[test]
+fn visual_page_motions_skip_rows_empty_on_the_selection_side() {
+    // (patch, text the selection must end on)
+    for (patch, last) in [
+        ("@@ -1,5 +1,2 @@\n a\n-x\n-y\n-z\n b\n", "b"),
+        ("@@ -1,4 +1,1 @@\n a\n-x\n-y\n-z\n", "a"),
+    ] {
+        let mut app = suggestion_app_from_patch_in_view(patch, DiffViewMode::SideBySide);
+        app.diff_state.viewport_height = 4;
+        let anchor = app.visual_selection.unwrap().anchor.annotation_idx;
+        app.move_cursor_to_annotation(anchor);
+
+        crate::handler::handle_visual_action(&mut app, Action::HalfPageDown);
+
+        let head = app.visual_selection.unwrap().head.annotation_idx;
+        assert_eq!(app.content_for_side(head, LineSide::New), Some(last));
+    }
 }

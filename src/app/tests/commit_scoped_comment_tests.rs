@@ -194,6 +194,33 @@ fn commit_id_for_new_comment_is_sha_for_single_commit() {
 }
 
 #[test]
+fn draft_file_comments_stay_unscoped_on_a_single_commit() {
+    let mut app = build_app_with_review_commits(vec![commit("aaa"), commit("bbb")]);
+    let commit_ids = vec!["aaa".to_string(), "bbb".to_string()];
+    app.diff_source = DiffSource::CommitRange(commit_ids.clone());
+    app.revision_review = Some(RevisionReview {
+        range: ResolvedRevisionRange {
+            commit_ids: std::borrow::Cow::Owned(commit_ids),
+            diff_target: RevisionDiffTarget::CommitList,
+        },
+        draft_paths: vec![PathBuf::from("notes.md")],
+        spec: None,
+    });
+    app.commit_selection_range = Some((1, 1));
+
+    assert_eq!(
+        app.commit_id_for_new_comment_on(Path::new("notes.md")),
+        None,
+        "draft files stay visible on every commit, so their comments must too"
+    );
+    assert_eq!(
+        app.commit_id_for_new_comment_on(Path::new("src/lib.rs")),
+        Some("bbb".to_string()),
+        "revision files keep the single-commit stamp"
+    );
+}
+
+#[test]
 fn add_comment_to_session_stamps_commit_id_when_provided() {
     use crate::review_store::{AddCommentRequest, CommentTarget, add_comment_to_session};
     use std::path::PathBuf;
@@ -299,5 +326,26 @@ fn legacy_session_json_deserializes_comment_without_commit_id() {
     assert_eq!(
         comment.commit_id, None,
         "legacy JSON without commit_id must deserialize as None"
+    );
+}
+
+#[test]
+fn export_diff_reports_the_loaded_commit_scope() {
+    let mut app = build_app_with_review_commits(vec![commit("aaa"), commit("bbb"), commit("ccc")]);
+    let scope = |app: &App| {
+        let diff = app.export_diff();
+        (diff.subset_loaded, diff.single_commit)
+    };
+
+    assert_eq!(scope(&app), (false, None), "no selector");
+    app.commit_selection_range = Some((0, 2));
+    assert_eq!(scope(&app), (false, None), "full range");
+    app.commit_selection_range = Some((0, 1));
+    assert_eq!(scope(&app), (true, None), "multi-commit subset");
+    app.commit_selection_range = Some((1, 1));
+    assert_eq!(
+        scope(&app),
+        (true, Some("bbb".to_string())),
+        "exactly one commit"
     );
 }
