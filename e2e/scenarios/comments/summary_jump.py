@@ -18,7 +18,7 @@ def main(s: Scenario) -> None:
     tui.wait_gone("SUMMARY")
     # the cursor left the top and landed on the second comment: the navigator follows it to 2/2
     tui.wait_for(r"Comments · 2/2").wait_gone(TOP).expect("summary two")
-    tui.keys("g").wait_for(TOP)  # the navigator keeps its selection (2/2) off a comment
+    tui.keys("g").wait_for(TOP).settle()  # the navigator keeps its selection (2/2) off a comment
     top = tui.cursor_row()
     tui.cmd("summary").wait_for("SUMMARY")
     tui.keys("Escape").wait_gone("SUMMARY")

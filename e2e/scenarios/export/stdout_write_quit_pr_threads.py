@@ -15,6 +15,8 @@ def main(s: Scenario) -> None:
             env={"E2E_VARIANT": variant},
         )
         tui.wait_for("PR Description", 20)
+        if variant == "threads_and_commits":
+            tui.wait_for("remote open thread")
         tui.cmd("wq").wait_exit()
         text = out.read_text()
         if variant == "default":
