@@ -17,6 +17,7 @@ mod find_source_line_tests;
 mod generated_tests;
 mod hunk_jump_align_tests;
 mod locked_comment_tests;
+mod paste_comment_tests;
 mod persistence_merge_tests;
 mod pr_identity_tests;
 mod pr_info_tests;

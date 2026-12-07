@@ -976,22 +976,42 @@ fn should_paste_into_the_open_text_input() {
 /// Pasted text must not run as keys: `:q` would otherwise open the command line.
 #[test]
 fn should_ignore_a_paste_outside_a_text_input() {
-    let modes = [
-        InputMode::Normal,
-        InputMode::VisualSelect,
-        InputMode::Help,
-        InputMode::CommitSelect,
-        InputMode::ThemePicker,
-        InputMode::FilePicker,
+    let apps = [
+        focused(FocusedPanel::FileList),
+        in_mode(InputMode::Help),
+        in_mode(InputMode::CommitSelect),
+        in_mode(InputMode::ThemePicker),
+        in_mode(InputMode::FilePicker),
     ];
-    for mode in modes {
-        let mut app = in_mode(mode);
+    for mut app in apps {
+        let mode = app.input_mode;
         let before = position(&app);
 
         handle_paste(&mut app, "jj:q\n".into());
 
         assert_eq!(app.input_mode, mode);
         assert_eq!(position(&app), before, "{mode:?}");
+        assert!(app.command_buffer.is_empty(), "{mode:?}");
+    }
+}
+
+/// On the diff, a paste opens a comment that holds the text (#808); it still
+/// never runs as keys.
+#[test]
+fn should_hold_a_paste_on_the_diff_in_a_comment() {
+    let mut visual = review();
+    visual.enter_visual_mode_at_cursor();
+    for mut app in [review(), visual] {
+        let mode = app.input_mode;
+        let before = position(&app);
+
+        handle_paste(&mut app, "jj:q\n".into());
+
+        assert_eq!(app.input_mode, InputMode::Comment, "{mode:?}");
+        assert!(app.comment_buffer.starts_with("jj:q"), "{mode:?}");
+        // `jj` did not move the cursor. Opening the comment, like `c`, may
+        // reset the horizontal scroll.
+        assert_eq!(position(&app).0, before.0, "{mode:?}");
         assert!(app.command_buffer.is_empty(), "{mode:?}");
     }
 }
