@@ -38,6 +38,14 @@ pub const STAGED_SELECTION_ID: &str = "__tuicr_staged__";
 pub const UNSTAGED_SELECTION_ID: &str = "__tuicr_unstaged__";
 pub const GAP_EXPAND_BATCH: usize = 20;
 
+/// How much of a commit row's own changes the reviewer has marked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitReviewMark {
+    Unreviewed,
+    PartlyReviewed,
+    Reviewed,
+}
+
 /// Create a forge backend for the given repository.
 /// Routes to the GitHub backend (via `gh`), the GitLab backend (via `glab`),
 /// the Gitea backend (via `tea`), the Bitbucket Cloud backend (via `bkt`),

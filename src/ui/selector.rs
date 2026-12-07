@@ -8,7 +8,7 @@ use ratatui::{
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, TargetTab, sessions_tab};
+use crate::app::{App, CommitReviewMark, TargetTab, sessions_tab};
 use crate::forge::selector::{PrTabStatus, PrTabView};
 use crate::forge::traits::PullRequestListScope;
 use crate::ui::commit_row::{
@@ -227,7 +227,7 @@ fn render_local_target_tab(frame: &mut Frame, app: &mut App, area: Rect) {
                 available_width: area.width,
                 is_cursor: i == app.commit_list_cursor,
                 is_selected: app.is_commit_selected(i),
-                is_reviewed: false,
+                review_mark: CommitReviewMark::Unreviewed,
                 is_empty: app.is_empty_worktree_row(commit),
                 theme: &app.theme,
             })

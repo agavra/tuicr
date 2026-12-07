@@ -37,7 +37,7 @@ pub(super) fn render_inline_commit_selector(frame: &mut Frame, app: &mut App, ar
                 available_width: inner.width,
                 is_cursor: i == app.commit_list_cursor,
                 is_selected: app.is_commit_selected(i),
-                is_reviewed: app.is_commit_reviewed_by_viewer(i),
+                review_mark: app.commit_review_mark(i),
                 is_empty: app.is_empty_worktree_row(commit),
                 theme,
             })
