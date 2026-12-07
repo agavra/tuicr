@@ -342,7 +342,7 @@ impl App {
                 highlighter,
                 diff_load_options,
             )?;
-            let session = Self::load_or_create_commit_range_session(&vcs_info, &commit_ids);
+            let session = Self::load_or_create_revision_session(&vcs_info, &commit_ids, revisions);
             // Get commit info for the inline commit selector
             let review_commits = crate::profile::time_with(
                 "startup.selected_commit_info",
