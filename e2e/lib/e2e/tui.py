@@ -600,7 +600,7 @@ class Tui:
         for f in self.s.session_files(self.name):
             try:
                 sess = json.loads(f.read_text())
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 continue
             out += [c.get("content") for c in sess.get("review_comments") or []]
             for fr in (sess.get("files") or {}).values():
@@ -637,7 +637,7 @@ class Tui:
             # pressing, since a j sent while a slow app still handles the last one would skip a row.
             try:
                 self.wait_screen_change(scr, 0.2 * TIMEOUT, allow_dead)
-            except (NoPane, DeadPane):
+            except NoPane, DeadPane:
                 raise
             except Failure:
                 break

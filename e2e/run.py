@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """e2e/run.py - run the end-to-end scenarios against a real tuicr binary.
 
-    TUICR_BIN=target/release/tuicr uv run --python 3.12 e2e/run.py [-l|--list] [filter...]
+    TUICR_BIN=target/release/tuicr uv run --python 3.14 e2e/run.py [-l|--list] [filter...]
 
 A filter is a substring of `<area>/<behaviour>` (e.g. `pr/submit`, `tree/`, `theme/picker_preview_revert_keep`);
 no filter runs everything. Results: PASS, FAIL (includes timeouts), SKIP (scenario exit 77, e.g. no Mercurial),
@@ -53,7 +53,7 @@ def metadata(script: Path, name: str) -> str | None:
     """A module-level string constant of a scenario (QUARANTINE, EXPECTED), read without running the scenario."""
     try:
         body = ast.parse(script.read_text()).body
-    except (SyntaxError, ValueError):
+    except SyntaxError, ValueError:
         return None  # the scenario itself will fail to start and be reported FAIL; never abort the run
     for node in body:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
@@ -169,7 +169,7 @@ def main(argv: list[str]) -> int:
         (out_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n")
 
     write_results()
-    sys.stdout.reconfigure(line_buffering=True)  # ty: ignore[unresolved-attribute]
+    sys.stdout.reconfigure(line_buffering=True)  # ty: ignore[missing-union-attribute]
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
         for name in selected:

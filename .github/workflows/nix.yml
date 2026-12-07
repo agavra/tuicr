@@ -1,0 +1,33 @@
+name: Nix
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - flake.nix
+      - flake.lock
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - tests/**
+      - README.md
+      - LICENSE
+      - .github/workflows/nix.yml
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Check flake formatting
+        run: nix fmt -- --check flake.nix
+      - name: Build and check the release and debug packages
+        run: nix flake check --print-build-logs --max-jobs 2 --cores 2

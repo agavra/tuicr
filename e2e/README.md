@@ -9,10 +9,10 @@ and the submit → refetch lifecycle.
 ```sh
 cargo build --release
 export TUICR_BIN=target/release/tuicr
-uv run --python 3.12 e2e/run.py                 # everything (~5 min)
-uv run --python 3.12 e2e/run.py pr/submit tree/ # filters: substrings of <area>/<behaviour>
-uv run --python 3.12 e2e/run.py --list          # names only
-uv run --python 3.12 e2e/selftest/run.py        # tests of the harness itself (no tuicr needed)
+uv run --python 3.14 e2e/run.py                 # everything (~5 min)
+uv run --python 3.14 e2e/run.py pr/submit tree/ # filters: substrings of <area>/<behaviour>
+uv run --python 3.14 e2e/run.py --list          # names only
+uv run --python 3.14 e2e/selftest/run.py        # tests of the harness itself (no tuicr needed)
 ```
 
 Exit status is 0 only if at least one scenario ran and none failed. Results per scenario are `PASS`, `FAIL`
@@ -27,7 +27,7 @@ and an exit 0 without that line (a script that never reached `@scenario`, or a b
 | Tool | Version | Notes |
 |---|---|---|
 | tmux | 3.4+ (developed on 3.8) | provides the pty; no display or attached terminal needed |
-| Python | 3.11+, standard library only | runner, scenario library (`lib/e2e/`), fakes, selftest; provision it with [uv](https://docs.astral.sh/uv/): `uv run --python 3.12 e2e/run.py` |
+| Python | 3.14+, standard library only | runner, scenario library (`lib/e2e/`), fakes, selftest; provision it with [uv](https://docs.astral.sh/uv/): `uv run --python 3.14 e2e/run.py` |
 | git | any recent | fixtures; sparse/CLI backend scenarios use the git CLI; `E2E_GIT` picks one (see below) |
 | Mercurial | real `hg` (not Sapling) | `local/hg_*`; SKIP without it, FAIL with `E2E_REQUIRE_HG=1` |
 | Jujutsu | real `jj` (tested with 0.47) | `local/jj_*`; SKIP without it, FAIL with `E2E_REQUIRE_JJ=1`; `E2E_JJ_DIR` names the directory holding it |
@@ -55,7 +55,7 @@ directory that goes first on both the harness's and the child's PATH).
 e2e/
   run.py              runner: select, run each scenario in its own process group, timeout (kills the tree), classify, report
   pyproject.toml      ruff/ty config and the runner defaults ([tool.tuicr-e2e])
-  lib/e2e/            the Python scenario library (stdlib only, Python 3.11+), one module per responsibility
+  lib/e2e/            the Python scenario library (stdlib only, Python 3.14+), one module per responsibility
     core.py             environment, git/hg/locale isolation, Scenario (start, cli, sessions), @scenario, Failure/NoPane
     tui.py              terminal driver: Tui keys/type/click/paste/resize, screen, wait_for/wait_gone/reject/settle/wait_exit,
                         cursor_on, comment/cmd/save/quit, fake-forge call log readers
@@ -90,9 +90,9 @@ from e2e import scenario
 
 
 @scenario
-def main(s):                                    # s: the Scenario (name, scratch dir, environment, cleanups)
-    tui = s.diff()                              # fixture repo, range of 2 commits, focus on the diff
-    tui.keys(";h").settle()                     # focus the file tree
+def main(s):  # s: the Scenario (name, scratch dir, environment, cleanups)
+    tui = s.diff()  # fixture repo, range of 2 commits, focus on the diff
+    tui.keys(";h").settle()  # focus the file tree
     tui.keys("i", "^src/", "Enter")
     tui.wait_for("Files · 0/2").wait_gone(r"README\.md")
     tui.quit()
@@ -196,7 +196,7 @@ Which fake answers is decided by the repository's origin URL (`s.forge_open(url)
 
 1. Read `$E2E_OUT/<area>/<behaviour>.log`: it names the failed step (`at <scenario>:<line>`) and prints the evidence, e.g. the screen it saw.
 2. `$E2E_OUT/<area>_<behaviour>.screen.txt` is the final screen; `*.forge.log` the fake-forge calls.
-3. Re-run only that scenario with the scratch dir kept: `E2E_ROOT=/tmp/e2e E2E_KEEP_ROOT=1 uv run --python 3.12 e2e/run.py area/behaviour`.
+3. Re-run only that scenario with the scratch dir kept: `E2E_ROOT=/tmp/e2e E2E_KEEP_ROOT=1 uv run --python 3.14 e2e/run.py area/behaviour`.
 4. Watch it live: run the scenario by hand (`PYTHONPATH=e2e/lib TUICR_BIN=... python3 e2e/scenarios/<area>/<behaviour>.py`), then
    `tmux -L <socket> attach -t e2e-<area>_<behaviour>` (the socket name is `$E2E_SOCKET`, printed by `ps`).
 5. A timeout sends SIGTERM to the scenario's process tree (so its teardown still saves screenshots and forge logs), then
@@ -204,4 +204,4 @@ Which fake answers is decided by the repository's origin URL (`s.forge_open(url)
 
 ## CI
 
-`.github/workflows/e2e.yml` runs the suite on ubuntu-24.04 and macos-latest with real Mercurial and Jujutsu (`E2E_REQUIRE_HG=1`, `E2E_REQUIRE_JJ=1`) and `E2E_REQUIRE_SKIPS_ZERO=1`, so any SKIP fails the job. It runs the harness self-test (`e2e/selftest/run.py`) before the suite, provisions Python with `astral-sh/setup-uv` (`uv run --python 3.12`), and uploads `$E2E_OUT` as an artifact on failure. See [COVERAGE.md](COVERAGE.md) for what is covered.
+`.github/workflows/e2e.yml` runs the suite on ubuntu-24.04 and macos-latest with real Mercurial and Jujutsu (`E2E_REQUIRE_HG=1`, `E2E_REQUIRE_JJ=1`) and `E2E_REQUIRE_SKIPS_ZERO=1`, so any SKIP fails the job. It runs the harness self-test (`e2e/selftest/run.py`) before the suite, provisions Python with `astral-sh/setup-uv` (`uv run --python 3.14`), and uploads `$E2E_OUT` as an artifact on failure. See [COVERAGE.md](COVERAGE.md) for what is covered.

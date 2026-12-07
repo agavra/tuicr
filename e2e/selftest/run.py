@@ -2,7 +2,7 @@
 """e2e/selftest/run.py - tests of the harness itself: every way the runner could report a false green must be
 caught here. Needs only tmux, python3 and git (TUICR_BIN is never started; it defaults to `env`).
 
-    uv run --python 3.12 e2e/selftest/run.py
+    uv run --python 3.14 e2e/selftest/run.py
 """
 
 from __future__ import annotations
@@ -150,7 +150,7 @@ def main() -> None:
     global failed
     try:
         pid = int((root / "hung_child.pid").read_text().strip())
-    except (OSError, ValueError):
+    except OSError, ValueError:
         pid = 0
     alive = False
     if pid:
