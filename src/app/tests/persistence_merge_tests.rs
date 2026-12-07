@@ -174,3 +174,62 @@ fn should_merge_an_external_hunk_mark_and_keep_a_local_one() {
 
     assert_eq!(main_hunks(&current), vec!["external", "local"]);
 }
+
+#[test]
+fn should_merge_external_per_diff_marks_without_losing_local_ones() {
+    let path = PathBuf::from("src/main.rs");
+    let base = test_session();
+    let mut current = base.clone();
+    let mut latest = base.clone();
+    current.get_file_mut(&path).unwrap().toggle_diff_reviewed(1);
+    latest.get_file_mut(&path).unwrap().toggle_diff_reviewed(2);
+
+    let changed = App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert_eq!(changed, 1);
+    let marks: Vec<_> = current.files[&path]
+        .reviewed_diffs
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(marks, vec![1, 2]);
+}
+
+/// Another writer reloaded a newer diff (unmarked) of a file marked here:
+/// the whole-review flag must keep following this session's own diff.
+#[test]
+fn should_keep_the_whole_review_flag_in_step_with_per_diff_marks_after_merge() {
+    let path = PathBuf::from("src/main.rs");
+    let mut base = test_session();
+    base.get_file_mut(&path)
+        .unwrap()
+        .toggle_diff_reviewed(SOME_HASH);
+    let mut current = base.clone();
+    let mut latest = base.clone();
+    latest.add_file(path.clone(), FileStatus::Modified, SOME_HASH + 1);
+    assert!(!latest.is_file_reviewed(&path));
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(current.is_file_reviewed(&path));
+}
+
+/// The other writer marked its own, newer diff: that mark must not cover this
+/// session's diff.
+#[test]
+fn should_not_adopt_a_whole_review_flag_made_on_another_diff() {
+    let path = PathBuf::from("src/main.rs");
+    let base = test_session();
+    let mut current = base.clone();
+    let mut latest = base.clone();
+    latest.add_file(path.clone(), FileStatus::Modified, SOME_HASH + 1);
+    latest
+        .get_file_mut(&path)
+        .unwrap()
+        .toggle_diff_reviewed(SOME_HASH + 1);
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(!current.is_file_reviewed(&path));
+    assert!(current.files[&path].is_diff_reviewed(SOME_HASH + 1));
+}

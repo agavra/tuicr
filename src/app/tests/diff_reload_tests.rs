@@ -335,6 +335,27 @@ fn should_stage_both_paths_of_reviewed_rename() {
     assert!(index.get_path(Path::new("old.txt"), 0).is_none());
 }
 
+/// `S` stages what the diff shows as reviewed: a mark made on a narrowed
+/// view's diff, whose hash differs from the whole review's.
+#[test]
+fn should_stage_a_file_marked_on_the_diff_shown() {
+    let _reviews = TestReviewsDir::new();
+    let (_dir, repo, mut app) = renamed_file_app(FileStatus::Renamed);
+    let file_idx = app
+        .diff_files
+        .iter()
+        .position(|file| file.display_path() == Path::new("new.txt"))
+        .unwrap();
+    app.diff_files[file_idx].content_hash ^= 1;
+    app.toggle_reviewed_for_file_idx(file_idx, false);
+
+    app.stage_reviewed_files();
+
+    let mut index = repo.index().unwrap();
+    index.read(true).unwrap();
+    assert!(index.get_path(Path::new("new.txt"), 0).is_some());
+}
+
 #[test]
 fn should_keep_wrap_preference_when_staging_empties_the_diff() {
     let _reviews = TestReviewsDir::new();
