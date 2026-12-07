@@ -1195,6 +1195,78 @@ impl App {
         self.commit_diff_cache.get(&(start, end)).cloned()
     }
 
+    /// Load each commit's own diff into `commit_diff_cache`, so a file's marks
+    /// can be checked commit by commit. Local reviews only: a forge would take
+    /// one request per commit.
+    pub(in crate::app) fn load_single_commit_diffs(&mut self) {
+        if matches!(self.diff_source, DiffSource::PullRequest(_)) || self.review_commits.len() < 2 {
+            return;
+        }
+        for row in 0..self.review_commits.len() {
+            if Self::is_special_commit(&self.review_commits[row])
+                || self.commit_diff_cache.contains_key(&(row, row))
+            {
+                continue;
+            }
+            let source = Self::source_for_commit_subrange(&self.review_commits, row, row);
+            let files = match Self::fetch_diff_files_for_source(
+                self.vcs.as_ref(),
+                &self.vcs_info.root_path,
+                &source,
+                self.revision_review.as_ref().map(|review| &review.range),
+                self.theme.syntax_highlighter(),
+                self.diff_load_options(),
+            ) {
+                Ok(files) => files,
+                Err(TuicrError::NoChanges) => Vec::new(),
+                Err(_) => continue,
+            };
+            self.commit_diff_cache.insert((row, row), files);
+        }
+    }
+
+    /// Partial marks need every commit's own diff. Until some commit holds a
+    /// mark of its own there is nothing to show, so skip the requests.
+    pub(in crate::app) fn load_single_commit_diffs_for_partial_marks(&mut self) {
+        let has_commit_marks = self.session.files.values().any(|review| {
+            review
+                .reviewed_diffs
+                .iter()
+                .any(|hash| Some(*hash) != review.content_hash)
+        });
+        if has_commit_marks {
+            self.load_single_commit_diffs();
+        }
+    }
+
+    /// Hash of each of rows `start..=end`'s own diff of `path`, skipping the
+    /// commits that leave it alone. `None` while a commit's diff is unloaded.
+    pub(in crate::app) fn commit_diff_hashes(
+        &self,
+        path: &Path,
+        start: usize,
+        end: usize,
+    ) -> Option<Vec<u64>> {
+        let mut hashes = Vec::new();
+        for row in start..=end {
+            if self
+                .review_commits
+                .get(row)
+                .is_none_or(Self::is_special_commit)
+            {
+                continue;
+            }
+            let files = self.commit_diff_cache.get(&(row, row))?;
+            hashes.extend(
+                files
+                    .iter()
+                    .find(|file| file.display_path() == path)
+                    .map(|file| file.content_hash),
+            );
+        }
+        Some(hashes)
+    }
+
     /// Reload the diff for the currently selected inline commit subrange.
     pub fn reload_inline_selection(&mut self) -> Result<()> {
         let Some((start, end)) = self.commit_selection_range else {
@@ -1263,6 +1335,7 @@ impl App {
         self.file_list_state = FileListState::default();
         self.expanded_top.clear();
         self.expanded_bottom.clear();
+        self.load_single_commit_diffs_for_partial_marks();
         self.insert_commit_message_if_single();
         self.sort_files_by_directory(true);
         self.expand_all_dirs();
