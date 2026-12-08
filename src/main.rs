@@ -374,10 +374,6 @@ fn main() -> anyhow::Result<()> {
     app.commit_selection_start = commit_selection;
     app.pending_start_line = cli_args.start_line;
 
-    if let Err(e) = app.ensure_ephemeral_session_file() {
-        startup_warnings.push(format!("Failed to initialize review session file: {e}"));
-    }
-
     // Announce the slug for the active session so agents and wrapper scripts
     // can discover it without parsing the markdown export. This is emitted to
     // stderr before the alt-screen swap so the line stays on the user's

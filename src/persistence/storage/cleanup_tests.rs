@@ -245,6 +245,26 @@ fn should_remove_manifest_entry_after_checkout_is_deleted() {
 }
 
 #[test]
+fn should_not_replace_other_owners_when_registry_cannot_be_read() {
+    let temp = tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let reviews = temp.path().join("reviews");
+    let session = test_session(repo);
+    let path = save_session_in_dir(&session, &reviews).unwrap();
+    let registry = active_sessions_path(&reviews);
+    fs::write(&registry, b"{ corrupt registry").unwrap();
+    assert!(
+        active_session_paths_in_dir(&reviews).unwrap().is_empty(),
+        "read-only listing should tolerate a corrupt registry"
+    );
+    assert!(mark_session_active_in_dir(&session, &path, &reviews).is_err());
+    assert_eq!(fs::read(&registry).unwrap(), b"{ corrupt registry");
+    assert!(clear_active_session_for_pid_in_dir(&reviews).is_err());
+    assert_eq!(fs::read(&registry).unwrap(), b"{ corrupt registry");
+}
+
+#[test]
 fn should_refuse_to_delete_a_session_marked_active_after_listing() {
     let temp = tempdir().unwrap();
     let reviews_dir = temp.path().join("reviews");
@@ -306,11 +326,32 @@ fn should_refuse_own_pid_delete_while_another_process_has_it_open() {
     let path = save_session_in_dir(&session, &reviews_dir).unwrap();
     mark_session_active_in_dir(&session, &path, &reviews_dir).unwrap();
     mark_session_active_for_pid_in_dir(&session, &path, &reviews_dir, owner.0.id()).unwrap();
+    // Another registration must retain the other live owner, including when
+    // the TUI is allowed to ignore its own PID for deletion.
+    mark_session_active_in_dir(&session, &path, &reviews_dir).unwrap();
 
     let outcome = delete_inactive_session_except_own_pid_in_dir(&path, &reviews_dir).unwrap();
 
     assert_eq!(outcome, DeleteOutcome::Active);
     assert!(path.exists());
+    assert!(
+        !delete_session_if_empty_in_dir(&path, &reviews_dir).unwrap(),
+        "TUI exit cleanup must preserve another live owner's empty session"
+    );
+    let _configured = ConfiguredReviewsDir::new(&reviews_dir);
+    assert!(
+        delete_session_unless_commented(&path).is_err(),
+        "discard-on-quit must preserve another live owner's review"
+    );
+    assert!(path.exists());
+    owner.0.kill().unwrap();
+    owner.0.wait().unwrap();
+    assert!(!process_is_running(owner.0.id()));
+    assert_eq!(
+        delete_inactive_session_except_own_pid_in_dir(&path, &reviews_dir).unwrap(),
+        DeleteOutcome::Deleted,
+        "a dead owner's registration must be recoverable"
+    );
 }
 
 #[test]
@@ -1472,7 +1513,7 @@ fn should_apply_only_the_backing_review_checked_before_alias_retargeting() {
     let protected_path = save_session_in_dir(&protected, &reviews_dir).unwrap();
     assert_ne!(empty_path, protected_path);
     mark_session_active_in_dir(&protected, &protected_path, &reviews_dir).unwrap();
-    assert!(is_session_active_unlocked(&reviews_dir, &protected_path));
+    assert!(is_session_active_unlocked(&reviews_dir, &protected_path).unwrap());
     assert!(load_session(&protected_path).unwrap().has_comments());
     let protected_before = fs::read(&protected_path).unwrap();
     let active_before = fs::read(active_sessions_path(&reviews_dir)).unwrap();
@@ -1482,7 +1523,7 @@ fn should_apply_only_the_backing_review_checked_before_alias_retargeting() {
     with_reviews_dir_lock(&reviews_dir, || {
         let mut manifest = manifest_for_update(&reviews_dir)?;
         let target = SessionDeletionTarget::resolve(&alias)?;
-        assert!(!is_session_active_unlocked(&reviews_dir, target.identity()));
+        assert!(!is_session_active_unlocked(&reviews_dir, target.identity()).unwrap());
         let checked = load_session_for_deletion(&target)?.unwrap();
         assert_eq!(checked.id, empty.id);
         assert!(!checked.has_comments() && !checked.has_reviewed_state());

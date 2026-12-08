@@ -44,6 +44,26 @@ fn file_options(path: &str) -> AppStartupOptions<'_> {
 }
 
 #[test]
+fn should_fail_startup_when_ownership_registry_is_unreadable() {
+    let reviews = TestReviewsDir::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("review.md");
+    std::fs::write(&path, "content").unwrap();
+    let registry = reviews._dir.path().join("active_sessions.json");
+    std::fs::write(&registry, b"{ damaged registry").unwrap();
+
+    let result = App::new(
+        Theme::dark(),
+        None,
+        false,
+        file_options(path.to_str().unwrap()),
+    );
+
+    assert!(result.is_err(), "startup opened an unprotected review");
+    assert_eq!(std::fs::read(registry).unwrap(), b"{ damaged registry");
+}
+
+#[test]
 fn should_give_sibling_file_reviews_distinct_session_slugs() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first.md");

@@ -1396,14 +1396,22 @@ fn should_render_and_parse_host_qualified_slugs() {
     }
 }
 
-// Reindex covers both files a key can live in, and refuses a foreign occupant.
+// Activation reindexes both possible PR files and refuses a foreign occupant.
 #[test]
-fn should_reindex_legacy_and_new_files_and_refuse_foreign_occupant() {
+fn should_activate_and_reindex_legacy_and_new_files_and_refuse_foreign_occupant() {
     let g = reviews();
     let key = key_on(GHE, HEAD);
     let legacy = write_legacy(&g, &key, "old");
     fs::remove_file(g.path.join(MANIFEST_FILENAME)).unwrap();
-    reindex_session(&session_with(&key, "x"), &legacy).unwrap();
+    activate_session_in_dir(
+        &session_with(&key, "x"),
+        Some(&legacy),
+        None,
+        ActivationMode::Open,
+        &g.path,
+        |_| unreachable!(),
+    )
+    .unwrap();
     assert_eq!(hosts_in(&manifest_of(&g), "gh:o/r/pr/42"), vec![None]);
 
     let other = key_on("ghe3.internal", HEAD);
@@ -1413,8 +1421,92 @@ fn should_reindex_legacy_and_new_files_and_refuse_foreign_occupant() {
         serde_json::to_string_pretty(&session_with(&key_on("ghe3.internal", "zzz"), "f")).unwrap(),
     )
     .unwrap();
-    assert!(reindex_session(&session_with(&other, "x"), &n).is_err());
-    assert!(reindex_session(&session_with(&other, "x"), &legacy).is_err());
+    assert!(
+        activate_session_in_dir(
+            &session_with(&other, "x"),
+            Some(&n),
+            None,
+            ActivationMode::Open,
+            &g.path,
+            |_| unreachable!()
+        )
+        .is_err()
+    );
+    assert!(
+        activate_session_in_dir(
+            &session_with(&other, "x"),
+            Some(&legacy),
+            None,
+            ActivationMode::Open,
+            &g.path,
+            |_| unreachable!()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn should_prefer_outgoing_legacy_head_over_competing_host_aware_head_on_new_head_activation() {
+    let g = reviews();
+    let legacy_key = key_on(GHE, "head-legacy");
+    let legacy_path = write_legacy(&g, &legacy_key, "from-outgoing-legacy");
+    let competing_key = key_on(GHE, "head-competing");
+    save_session_in_dir(&session_with(&competing_key, "from-competing-new"), &g.path).unwrap();
+
+    let incoming_key = key_on(GHE, "head-incoming");
+    let incoming = session_with(&incoming_key, "fresh");
+    let mut carried_from = None;
+    let active = activate_session_in_dir(
+        &incoming,
+        None,
+        Some(PreferredPreviousPr {
+            path: &legacy_path,
+            key: &legacy_key,
+        }),
+        ActivationMode::Open,
+        &g.path,
+        |previous| {
+            carried_from = previous.map(|p| p.review_comments[0].content.clone());
+            incoming.clone()
+        },
+    )
+    .unwrap();
+    assert!(active.created);
+    assert_eq!(carried_from.as_deref(), Some("from-outgoing-legacy"));
+}
+
+#[test]
+fn should_keep_newer_head_manifest_slot_on_delayed_same_head_refresh() {
+    let g = reviews();
+    let older_key = key_on(GHE, "head-older");
+    let newer_key = key_on(GHE, "head-newer");
+    let older_session = session_with(&older_key, "older");
+    let newer_session = session_with(&newer_key, "newer");
+    let older_path = save_session_in_dir(&older_session, &g.path).unwrap();
+    let newer_path = save_session_in_dir(&newer_session, &g.path).unwrap();
+
+    // TUI A finishes a same-head refresh for older_key after TUI B saved newer_key.
+    let active = activate_session_in_dir(
+        &older_session,
+        None,
+        None,
+        ActivationMode::Refresh,
+        &g.path,
+        |_| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(active.path, older_path);
+
+    let bucket = format!("gh:o/r/pr/42@{GHE}");
+    let slot = manifest_of(&g)
+        .get_pr_for(&bucket, Some(GHE))
+        .expect("PR manifest entry")
+        .clone();
+    assert_eq!(
+        g.path.join(&slot.path),
+        newer_path,
+        "delayed same-head refresh must not redirect the PR slug back to an older head"
+    );
 }
 
 // A manifest entry never vouches for a file of another PR: the file's own key

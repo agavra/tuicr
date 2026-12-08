@@ -1111,6 +1111,43 @@ fn should_keep_a_mark_made_while_narrowed_after_widening_back() {
 }
 
 #[test]
+fn should_reconcile_startup_against_the_full_scope_before_showing_a_subset() {
+    let mut app = build_app(vec![normal_commit("c2"), normal_commit("c1")]);
+    app.review_commits = app.commit_list.clone();
+    app.session = App::new_commit_range_session(&app.vcs_info, &["c1".into(), "c2".into()]);
+    let path = PathBuf::from("src/shared.rs");
+    let full = commit_only_file(&path, vec![one_line_hunk()]);
+    let key = full.hunk_review_keys().remove(0);
+    app.session.add_diff_file(&full);
+    let file = app.session.get_file_mut(&path).unwrap();
+    file.reviewed = true;
+    file.reviewed_hunks.insert(key.clone());
+    crate::persistence::storage::save_session(&app.session).unwrap();
+
+    // Preparation has narrowed the view, but has not read the saved review.
+    app.session.files.clear();
+    let mut subset = commit_only_file(&path, Vec::new());
+    subset.content_hash = 99;
+    assert_ne!(subset.content_hash, full.content_hash);
+    app.diff_files = vec![subset];
+    app.range_diff_files = Some(vec![full]);
+    app.commit_selection_range = Some((1, 1));
+
+    app.ensure_ephemeral_session_file().unwrap();
+
+    let restored = &app.session.files[&path];
+    assert!(
+        restored.reviewed,
+        "startup subset erased the saved file mark"
+    );
+    assert!(
+        restored.reviewed_hunks.contains(&key),
+        "startup subset erased a full-scope hunk mark"
+    );
+    assert_eq!(restored.content_hash, Some(7));
+}
+
+#[test]
 fn should_keep_wrap_preference_when_narrowing_the_commit_pane() {
     let path = PathBuf::from("src/only_in_commit.rs");
     let mut app = build_app(vec![normal_commit("c2"), normal_commit("c1")]);

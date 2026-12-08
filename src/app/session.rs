@@ -47,54 +47,71 @@ impl App {
             .collect()
     }
 
-    pub(in crate::app) fn reset_persisted_session_tracking(&mut self) -> Result<()> {
-        // The session now tracked is the one on disk; the previous one's
-        // unsaved state must not make this one look dirty.
-        self.dirty = false;
-        let path = crate::persistence::storage::session_path(&self.session).ok();
-        let state = path
-            .as_deref()
-            .filter(|path| path.exists())
-            .and_then(|path| SessionFileState::from_path(path).ok());
-        let load_path = path.clone();
-        let current = self.session.clone();
-        self.observe_persisted_session(path, state, || {
-            match load_path.as_deref().filter(|path| path.exists()) {
-                Some(path) => crate::persistence::storage::load_session(path),
-                None => Ok(current),
-            }
-        })?;
-        if let Err(e) = self.ensure_ephemeral_session_file() {
-            self.set_warning(format!("Failed to initialize review session file: {e}"));
+    /// Install only after durable registration. Leave the fingerprint unknown:
+    /// a write after the locked read must be noticed by the next watch poll.
+    pub(in crate::app) fn adopt_active_session(
+        &mut self,
+        active: crate::persistence::storage::ActiveSession,
+    ) {
+        if active.created {
+            self.ephemeral_session_paths.insert(active.path.clone());
         }
+        self.session_path = Some(active.path);
+        self.session_file_state = None;
+        self.persisted_session_snapshot = active.session.clone();
+        self.session = active.session;
+        self.dirty = false;
+    }
+
+    pub(in crate::app) fn activate_local_session(
+        &mut self,
+        mut fresh: ReviewSession,
+        selected: Option<(&Path, &ReviewSession)>,
+        diff_files: &[DiffFile],
+    ) -> Result<()> {
+        // Seed the prepared full-scope file map before creation so a freshly
+        // persisted switch immediately accepts CLI file/line comments.
+        Self::register_diff_files(&mut fresh, diff_files, false);
+        let (identity, path) = selected
+            .map(|(path, session)| (session, Some(path)))
+            .unwrap_or((&fresh, None));
+        let active = crate::persistence::storage::activate_session(
+            identity,
+            path,
+            None,
+            crate::persistence::storage::ActivationMode::Open,
+            |_| fresh.clone(),
+        )?;
+        self.adopt_active_session(active);
+        Self::register_diff_files(&mut self.session, diff_files, false);
         Ok(())
     }
 
-    /// After a failed save (`SessionTargetChanged`) the cached path is stale:
-    /// re-resolve it so the next autosave targets the file this identity now
-    /// names. The snapshot and `dirty` are kept, so the next save merges the new
-    /// file's contents in as external changes.
-    pub(in crate::app) fn reresolve_pr_session_path(&mut self) {
+    /// Re-resolve and register under the same lock as the authoritative read.
+    /// Preserve local edits against the previous snapshot when a new-hash file
+    /// has taken over from a legacy PR file.
+    pub(in crate::app) fn reresolve_pr_session_path(&mut self) -> Result<()> {
         if self.session.pr_session_key.is_none() {
-            return;
+            return Ok(());
         }
-        let Some(cached) = self.session_path.clone() else {
-            return;
-        };
-        let Ok(resolved) = crate::persistence::storage::session_path(&self.session) else {
-            return;
-        };
-        if resolved == cached {
-            return;
-        }
-        // Keep the old snapshot as the merge base: the new file's contents are
-        // then external changes to merge, not local deletions.
-        self.session_file_state = None;
-        // Move the active registration with the path (one entry per pid), so
-        // `review delete` still sees the open review as active before the
-        // next save.
-        self.mark_current_session_active_at(&resolved);
-        self.session_path = Some(resolved);
+        let active = crate::persistence::storage::activate_session(
+            &self.session,
+            None,
+            None,
+            crate::persistence::storage::ActivationMode::Refresh,
+            |_| self.session.clone(),
+        )?;
+        let mut current = self.session.clone();
+        Self::merge_external_session_changes(
+            &mut current,
+            &self.persisted_session_snapshot,
+            &active.session,
+        );
+        let dirty = self.dirty;
+        self.adopt_active_session(active);
+        self.session = current;
+        self.dirty = dirty;
+        Ok(())
     }
 
     fn mark_session_saved(&mut self, path: PathBuf, saved: ReviewSession) -> Result<()> {
@@ -129,24 +146,54 @@ impl App {
     }
 
     pub fn ensure_ephemeral_session_file(&mut self) -> Result<Option<PathBuf>> {
-        let path = self.session_path_or_resolve()?;
-
-        if path.exists() {
-            if self.session.pr_session_key.is_some() {
-                crate::persistence::storage::reindex_session(&self.session, &path)?;
-            }
-            if self.ephemeral_session_paths.contains(&path) {
-                let saved_path = self.save_current_session_merging_external()?;
-                return Ok(Some(saved_path));
-            }
-            self.session_file_state = SessionFileState::from_path(&path).ok();
-            self.mark_current_session_active_at(&path);
-            return Ok(None);
+        if let Some(path) = self.session_path.as_ref()
+            && self.ephemeral_session_paths.contains(path)
+            && path.exists()
+        {
+            return self.save_current_session_merging_external().map(Some);
         }
-
-        let saved_path = self.save_current_session_merging_external()?;
-        self.ephemeral_session_paths.insert(saved_path.clone());
-        Ok(Some(saved_path))
+        let active = crate::persistence::storage::activate_session(
+            &self.session,
+            None,
+            None,
+            crate::persistence::storage::ActivationMode::Open,
+            |previous| match previous {
+                Some(previous) if self.session.pr_session_key.is_some() => {
+                    Self::reviewed_state_carried_forward(
+                        previous,
+                        self.session.clone(),
+                        &self.diff_files,
+                        &self.pr_commits,
+                    )
+                }
+                Some(previous) => ReviewSession {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    base_commit: self.session.base_commit.clone(),
+                    commit_range: self.session.commit_range.clone(),
+                    revision_spec: self.session.revision_spec.clone(),
+                    updated_at: Utc::now(),
+                    ..previous.clone()
+                },
+                None => self.session.clone(),
+            },
+        )?;
+        let created = active.created.then(|| active.path.clone());
+        let preserve_hunks = Self::is_strict_commit_selection(
+            self.commit_selection_range,
+            self.review_commits.len(),
+        ) || (self.session.pr_session_key.is_some()
+            && active.session.commit_selection_range.is_some());
+        self.adopt_active_session(active);
+        // Local startup may already show the initial subset. Reconcile the
+        // authoritative session against its full prepared scope first.
+        if self.session.pr_session_key.is_none()
+            && let Some(full_diff) = self.range_diff_files.as_ref()
+        {
+            Self::register_diff_files(&mut self.session, full_diff, false);
+        }
+        Self::register_diff_files(&mut self.session, &self.diff_files, preserve_hunks);
+        self.rebuild_annotations();
+        Ok(created)
     }
 
     pub fn cleanup_empty_ephemeral_sessions(&mut self) -> Result<usize> {
@@ -208,6 +255,10 @@ impl App {
                     );
                     return;
                 }
+                Err(e) => {
+                    self.set_error(format!("Failed to discard review: {e}"));
+                    return;
+                }
                 _ => {}
             }
             self.ephemeral_session_paths.remove(&path);
@@ -236,8 +287,8 @@ impl App {
                 Ok((merged, ()))
             },
         )?;
+        crate::persistence::storage::mark_session_active(&saved, &path)?;
         self.mark_session_saved(path.clone(), saved)?;
-        self.mark_current_session_active_at(&path);
         self.rebuild_annotations();
         Ok(path)
     }
@@ -259,10 +310,10 @@ impl App {
                 Ok((saved, ()))
             },
         )?;
+        crate::persistence::storage::mark_session_active(&saved, &path)?;
         Self::merge_external_session_changes(&mut self.session, &base, &saved);
         let state = SessionFileState::from_path(&path).ok();
         self.observe_persisted_session(Some(path.clone()), state, || Ok(saved))?;
-        self.mark_current_session_active_at(&path);
         Ok(())
     }
 
@@ -308,8 +359,8 @@ impl App {
                 merged.updated_at = Utc::now();
                 Ok((merged, ()))
             })?;
+        crate::persistence::storage::mark_session_active(&saved, &path)?;
         self.mark_session_saved(path.clone(), saved)?;
-        self.mark_current_session_active_at(&path);
         // Move the "created by this process" marker with the file, so an
         // empty refreshed session is still cleaned up on quit. A file that
         // already existed belongs to someone else and is not ours to drop.
@@ -344,12 +395,6 @@ impl App {
         }
     }
 
-    fn mark_current_session_active_at(&mut self, path: &Path) {
-        if let Err(e) = crate::persistence::storage::mark_session_active(&self.session, path) {
-            self.set_warning(format!("Failed to mark active review session: {e}"));
-        }
-    }
-
     /// Re-register the open session so its `active_sessions.json` entry does
     /// not expire while the TUI is running. Scheduled on wall-clock time, so a
     /// refresh is due as soon as a suspended machine wakes. Returns `true` if a
@@ -372,7 +417,6 @@ impl App {
             }
         }
     }
-
     /// Returns `true` if visible state changed (external comments merged or a
     /// warning was raised) so the main loop can schedule a redraw without an
     /// input event.
@@ -672,245 +716,83 @@ impl App {
     }
 
     /// Load or create a session for a commit range (used by revisions and commit selection).
-    pub(in crate::app) fn load_or_create_commit_range_session(
+    pub(in crate::app) fn new_commit_range_session(
         vcs_info: &VcsInfo,
         commit_ids: &[String],
     ) -> ReviewSession {
-        Self::load_or_create_range_session(vcs_info, commit_ids, SessionDiffSource::CommitRange)
+        Self::new_range_session(vcs_info, commit_ids, SessionDiffSource::CommitRange)
     }
 
-    /// Session for a `-r` review: the one saved for these exact commits, else
-    /// the latest one opened with the same expression, carried over to these
-    /// commits. `App::build` then resets the marks of files whose diff changed.
-    pub(in crate::app) fn load_or_create_revision_session(
+    pub(in crate::app) fn new_revision_session(
         vcs_info: &VcsInfo,
         commit_ids: &[String],
         revision_spec: &str,
     ) -> ReviewSession {
-        let newest_commit_id = commit_ids.last().unwrap().clone();
-        let branch_name = vcs_info.branch_name.as_deref();
-        let exact = load_latest_session_for_context(
-            &vcs_info.root_path,
-            branch_name,
-            &newest_commit_id,
-            SessionDiffSource::CommitRange,
-            Some(commit_ids),
-        )
-        .ok()
-        .flatten();
-        let earlier = || {
-            crate::persistence::load_latest_session_for_revision_spec(
-                &vcs_info.root_path,
-                branch_name,
-                SessionDiffSource::CommitRange,
-                revision_spec,
-            )
-            .ok()
-            .flatten()
-        };
-        let mut session = if let Some((_, session)) = exact {
-            session
-        } else if let Some((_, earlier)) = earlier() {
-            ReviewSession {
-                id: uuid::Uuid::new_v4().to_string(),
-                base_commit: newest_commit_id,
-                commit_range: Some(commit_ids.to_vec()),
-                updated_at: Utc::now(),
-                ..earlier
-            }
-        } else {
-            Self::load_or_create_commit_range_session(vcs_info, commit_ids)
-        };
+        let mut session = Self::new_commit_range_session(vcs_info, commit_ids);
         session.revision_spec = Some(revision_spec.to_string());
         session
     }
 
-    pub(in crate::app) fn load_or_create_staged_unstaged_and_commits_session(
+    pub(in crate::app) fn new_staged_unstaged_and_commits_session(
         vcs_info: &VcsInfo,
         commit_ids: &[String],
     ) -> ReviewSession {
-        Self::load_or_create_range_session(
+        Self::new_range_session(
             vcs_info,
             commit_ids,
             SessionDiffSource::StagedUnstagedAndCommits,
         )
     }
 
-    fn load_or_create_range_session(
+    fn new_range_session(
         vcs_info: &VcsInfo,
         commit_ids: &[String],
         diff_source: SessionDiffSource,
     ) -> ReviewSession {
-        let newest_commit_id = commit_ids.last().unwrap().clone();
-        let loaded = load_latest_session_for_context(
-            &vcs_info.root_path,
-            vcs_info.branch_name.as_deref(),
-            &newest_commit_id,
+        let mut session = ReviewSession::new(
+            vcs_info.root_path.clone(),
+            commit_ids.last().expect("non-empty commit range").clone(),
+            vcs_info.branch_name.clone(),
             diff_source,
-            Some(commit_ids),
-        )
-        .ok()
-        .and_then(|found| found.map(|(_path, session)| session));
-
-        let mut session = loaded.unwrap_or_else(|| {
-            let mut s = ReviewSession::new(
-                vcs_info.root_path.clone(),
-                newest_commit_id,
-                vcs_info.branch_name.clone(),
-                diff_source,
-            );
-            s.commit_range = Some(commit_ids.to_vec());
-            s
-        });
-
-        if session.commit_range.is_none() {
-            session.commit_range = Some(commit_ids.to_vec());
-            session.updated_at = chrono::Utc::now();
-        }
+        );
+        session.commit_range = Some(commit_ids.to_vec());
         session
     }
 
-    pub(in crate::app) fn load_or_create_session(
+    pub(in crate::app) fn new_local_session(
         vcs_info: &VcsInfo,
         diff_source: SessionDiffSource,
     ) -> ReviewSession {
-        let new_session = || {
-            ReviewSession::new(
-                vcs_info.root_path.clone(),
-                vcs_info.head_commit.clone(),
-                vcs_info.branch_name.clone(),
-                diff_source,
-            )
-        };
-
-        let Ok(found) = load_latest_session_for_context(
-            &vcs_info.root_path,
-            vcs_info.branch_name.as_deref(),
-            &vcs_info.head_commit,
+        ReviewSession::new(
+            vcs_info.root_path.clone(),
+            vcs_info.head_commit.clone(),
+            vcs_info.branch_name.clone(),
             diff_source,
-            None,
-        ) else {
-            return new_session();
-        };
-
-        let Some((_path, mut session)) = found else {
-            return new_session();
-        };
-
-        let mut updated = false;
-        if session.branch_name.is_none() && vcs_info.branch_name.is_some() {
-            session.branch_name = vcs_info.branch_name.clone();
-            updated = true;
-        }
-
-        if vcs_info.branch_name.is_some() && session.base_commit != vcs_info.head_commit {
-            session.base_commit = vcs_info.head_commit.clone();
-            updated = true;
-        }
-
-        if updated {
-            session.updated_at = chrono::Utc::now();
-        }
-
-        session
+        )
     }
 
-    /// Same PR (host spelling-insensitive) at the same head.
-    fn persisted_key_matches(
-        persisted: &ReviewSession,
-        key: &crate::forge::traits::PrSessionKey,
-    ) -> bool {
-        persisted.pr_session_key.as_ref().is_some_and(|found| {
-            crate::slug::same_pr_identity(found, key) && found.head_sha == key.head_sha
-        })
-    }
-
-    /// Materialize a PR session from an already-opened PR. Reattaches the
-    /// most recent persisted session for the same head SHA when present so
-    /// reviewed markers and local comments survive a reopen.
-    fn load_pr_session_for_opened(
+    pub(in crate::app) fn activate_pr_session(
         opened: &crate::forge::pr_open::OpenedPullRequest,
-    ) -> Result<Option<ReviewSession>> {
-        let key = opened.key.clone();
-        let mut persisted = match crate::persistence::load_pr_session(&key)? {
-            Some((_path, persisted)) if Self::persisted_key_matches(&persisted, &key) => persisted,
-            _ => {
-                let path = crate::persistence::storage::session_path(&opened.session)?;
-                if !path.exists() {
-                    return Ok(None);
-                }
-                let persisted = crate::persistence::storage::load_session(&path).map_err(|e| {
-                    TuicrError::CorruptedSession(format!(
-                        "failed to load PR session {}: {e}",
-                        path.display()
-                    ))
-                })?;
-                if !Self::persisted_key_matches(&persisted, &key) {
-                    return Ok(None);
-                }
-                persisted
-            }
-        };
-
-        // Re-register diff files against the loaded session so any new files
-        // in the PR appear with content_hash tracking, and any deleted files
-        // simply stop appearing in the file list.
-        // Strict subset sessions are reloaded through a full PR diff first, so
-        // pruning here would discard hunk keys hidden by the active selector.
-        let preserve_hunks = Self::is_strict_commit_selection(
-            persisted.commit_selection_range,
-            opened.commits.len(),
-        );
-        Self::register_diff_files(&mut persisted, &opened.diff_files, preserve_hunks);
-        Ok(Some(ReviewSession {
-            pr_session_key: Some(key),
-            diff_source: SessionDiffSource::PullRequest,
-            updated_at: chrono::Utc::now(),
-            ..persisted
-        }))
-    }
-
-    pub(in crate::app) fn opened_pr_with_persisted_session(
-        opened: crate::forge::pr_open::OpenedPullRequest,
-    ) -> Result<crate::forge::pr_open::OpenedPullRequest> {
-        if let Some(session) = Self::load_pr_session_for_opened(&opened)? {
-            return Ok(crate::forge::pr_open::OpenedPullRequest { session, ..opened });
-        }
-        // First open since the head moved: carry the old head's review forward,
-        // as an in-app reload at a new head does. Best-effort: an unreadable
-        // old-head session must not block the PR, so it opens fresh instead.
-        match crate::persistence::load_previous_head_pr_session(&opened.key) {
-            Ok(Some(previous)) => {
-                let session = Self::reviewed_state_carried_forward(
-                    &previous,
-                    opened.session.clone(),
-                    &opened.diff_files,
-                    &opened.commits,
-                );
-                Ok(crate::forge::pr_open::OpenedPullRequest { session, ..opened })
-            }
-            Ok(None) | Err(_) => Ok(opened),
-        }
-    }
-
-    pub(in crate::app) fn opened_pr_with_new_head_session(
-        &mut self,
-        opened: crate::forge::pr_open::OpenedPullRequest,
-    ) -> Result<crate::forge::pr_open::OpenedPullRequest> {
-        self.save_current_session_merging_external()?;
-        let previous_session = self.session.clone();
-        let mut fresh_session = opened.session.clone();
-        self.seed_configured_visibility(&mut fresh_session);
-        let session = match Self::load_pr_session_for_opened(&opened)? {
-            Some(session) => session,
-            None => Self::reviewed_state_carried_forward(
-                &previous_session,
-                fresh_session,
-                &opened.diff_files,
-                &opened.commits,
-            ),
-        };
-        Ok(crate::forge::pr_open::OpenedPullRequest { session, ..opened })
+        preferred_previous: Option<crate::persistence::storage::PreferredPreviousPr<'_>>,
+    ) -> Result<crate::persistence::storage::ActiveSession> {
+        crate::persistence::storage::activate_session(
+            &opened.session,
+            None,
+            preferred_previous,
+            crate::persistence::storage::ActivationMode::Open,
+            |previous| {
+                previous
+                    .map(|previous| {
+                        Self::reviewed_state_carried_forward(
+                            previous,
+                            opened.session.clone(),
+                            &opened.diff_files,
+                            &opened.commits,
+                        )
+                    })
+                    .unwrap_or_else(|| opened.session.clone())
+            },
+        )
     }
 
     pub(in crate::app) fn reviewed_state_carried_forward(

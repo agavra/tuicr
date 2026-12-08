@@ -521,7 +521,7 @@ fn should_keep_pre_reconciliation_session_as_persisted_snapshot() {
 }
 
 #[test]
-fn should_reload_persisted_snapshot_when_resetting_tracking() {
+fn should_keep_authoritative_snapshot_when_activating_prepared_diff() {
     let _reviews = TestReviewsDir::new();
     let old = make_diff_file("a.rs", FileStatus::Modified, 1);
     let current = make_diff_file("a.rs", FileStatus::Modified, 2);
@@ -551,7 +551,7 @@ fn should_reload_persisted_snapshot_when_resetting_tracking() {
     )
     .expect("app should build");
 
-    app.reset_persisted_session_tracking()
+    app.ensure_ephemeral_session_file()
         .expect("tracking reset should succeed");
 
     assert_eq!(
@@ -565,7 +565,7 @@ fn should_reload_persisted_snapshot_when_resetting_tracking() {
 }
 
 #[test]
-fn should_propagate_corrupt_session_when_resetting_tracking() {
+fn should_propagate_corrupt_session_when_activating_review() {
     let _reviews = TestReviewsDir::new();
     let file = make_diff_file("a.rs", FileStatus::Modified, 1);
     let vcs = ScriptedVcs::new();
@@ -576,7 +576,7 @@ fn should_propagate_corrupt_session_when_resetting_tracking() {
         .expect("session directory should be created");
     std::fs::write(&path, "{not valid json").expect("corrupt session should be written");
 
-    let result = app.reset_persisted_session_tracking();
+    let result = app.ensure_ephemeral_session_file();
 
     assert!(
         matches!(result, Err(TuicrError::CorruptedSession(_))),
@@ -1417,7 +1417,7 @@ fn build_refreshable_app(
         .map(|id| make_commit_info(id))
         .collect();
     app.commit_selection_range = Some((0, app.review_commits.len().saturating_sub(1)));
-    app.reset_persisted_session_tracking()
+    app.ensure_ephemeral_session_file()
         .expect("old session should persist");
     app
 }

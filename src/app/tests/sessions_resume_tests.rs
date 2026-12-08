@@ -41,6 +41,7 @@ struct VcsCalls {
     unstaged: usize,
     staged: usize,
     unstaged_changes: bool,
+    fail_single_commit: bool,
 }
 
 struct RecordingVcs {
@@ -116,7 +117,13 @@ impl VcsBackend for RecordingVcs {
         revision_range: &ResolvedRevisionRange<'_>,
         _highlighter: &SyntaxHighlighter,
     ) -> Result<Vec<DiffFile>> {
-        self.calls.lock().unwrap().range_ids = Some(revision_range.commit_ids.to_vec());
+        let mut calls = self.calls.lock().unwrap();
+        calls.range_ids = Some(revision_range.commit_ids.to_vec());
+        if calls.fail_single_commit && revision_range.commit_ids.len() == 1 {
+            return Err(TuicrError::VcsCommand(
+                "cannot load initial selection".into(),
+            ));
+        }
         Ok(vec![diff_file("ranged.py")])
     }
 
@@ -881,7 +888,75 @@ fn should_save_the_outgoing_session_when_switching_local_targets() {
 }
 
 #[test]
-fn should_not_carry_dirty_into_the_session_that_replaces_it() {
+fn should_keep_outgoing_review_protected_when_initial_subrange_preparation_fails() {
+    let reviews = TestReviewsDir::new();
+    let (mut app, calls) = build_app(vec![commit("bbb"), commit("aaa")]);
+    stage_session(&mut app, working_tree_session(SessionDiffSource::Staged));
+    app.sessions_tab_select().unwrap();
+    let outgoing_path = app.session_path.clone().unwrap();
+    app.commit_selection_start = CommitSelectionStart::Oldest;
+    calls.lock().unwrap().fail_single_commit = true;
+    stage_session(&mut app, range_session(&["aaa", "bbb"], Some("main")));
+
+    assert!(app.sessions_tab_select().is_err());
+
+    assert!(
+        matches!(app.diff_source, DiffSource::Staged),
+        "failed initial subrange preparation replaced the outgoing review"
+    );
+    assert_eq!(app.session_path.as_ref(), Some(&outgoing_path));
+    assert!(
+        crate::persistence::storage::active_session_paths_in_dir(reviews._dir.path())
+            .unwrap()
+            .contains(&outgoing_path.canonicalize().unwrap())
+    );
+}
+
+#[test]
+fn should_keep_outgoing_review_and_owner_when_incoming_registration_fails() {
+    for (name, target) in target_sessions() {
+        let reviews = TestReviewsDir::new();
+        let (mut app, _) = dirty_staged_app();
+        // Save first so this specifically exercises incoming activation.
+        app.save_current_session_merging_external().unwrap();
+        let outgoing = app.session.clone();
+        let outgoing_path = app.session_path.clone();
+        stage_session(&mut app, target);
+        let registry = reviews._dir.path().join("active_sessions.json");
+        let bytes = std::fs::read(&registry).unwrap();
+        std::fs::write(&registry, b"{ broken registry").unwrap();
+
+        let result = app.sessions_tab_select();
+
+        assert!(
+            result.is_err(),
+            "{name}: an unprotected incoming review was adopted"
+        );
+        assert_eq!(
+            serde_json::to_value(&app.session).unwrap(),
+            serde_json::to_value(&outgoing).unwrap(),
+            "{name}"
+        );
+        assert_eq!(app.session_path, outgoing_path, "{name}");
+        assert_eq!(
+            std::fs::read(&registry).unwrap(),
+            b"{ broken registry",
+            "{name}"
+        );
+        // The previous registration was not replaced; repairing the corrupt
+        // bytes restores the outgoing owner's protection.
+        std::fs::write(&registry, bytes).unwrap();
+        assert!(
+            crate::persistence::storage::active_session_paths_in_dir(reviews._dir.path())
+                .unwrap()
+                .contains(&outgoing_path.as_ref().unwrap().canonicalize().unwrap()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn should_not_carry_dirty_into_an_activated_session() {
     let _reviews = TestReviewsDir::new();
     let (mut app, _) = build_app(vec![commit("ccc")]);
     // an existing saved session, so tracking it saves nothing that would
@@ -891,7 +966,7 @@ fn should_not_carry_dirty_into_the_session_that_replaces_it() {
         .expect("persist session");
     app.dirty = true;
 
-    app.reset_persisted_session_tracking().expect("reset");
+    app.ensure_ephemeral_session_file().expect("reset");
 
     assert!(!app.dirty);
 }
@@ -1200,7 +1275,10 @@ fn should_keep_wrap_preference_when_loading_a_local_selection() {
     let (mut app, _calls) = build_app(vec![commit("aaa")]);
     app.diff_state.wrap_lines = true;
 
-    assert!(app.load_working_tree_selection().expect("load worktree"));
+    assert!(
+        app.load_working_tree_selection(None)
+            .expect("load worktree")
+    );
 
     assert!(app.diff_state.wrap_lines, "local selection reset wrap");
 }
@@ -1212,7 +1290,11 @@ fn should_keep_wrap_preference_when_loading_staged_unstaged_and_commits() {
     app.diff_state.wrap_lines = true;
 
     let loaded = app
-        .load_staged_unstaged_and_commits_selection(vec!["aaa".to_string()], vec![commit("aaa")])
+        .load_staged_unstaged_and_commits_selection(
+            vec!["aaa".to_string()],
+            vec![commit("aaa")],
+            None,
+        )
         .expect("load -r -w");
 
     assert!(loaded);
@@ -1221,4 +1303,77 @@ fn should_keep_wrap_preference_when_loading_staged_unstaged_and_commits() {
         "wrong source"
     );
     assert!(app.diff_state.wrap_lines, "-r -w load reset wrap");
+}
+
+#[test]
+fn should_write_back_resumed_non_derived_local_session_to_its_selected_path() {
+    let reviews = TestReviewsDir::new();
+    let (mut app, _calls) = build_app(vec![commit("aaa")]);
+    let session = working_tree_session(SessionDiffSource::Staged);
+    let derived_path = crate::persistence::storage::session_path(&session).unwrap();
+    let alternate_path = reviews
+        ._dir
+        .path()
+        .join("sessions")
+        .join("non-derived-resume.json");
+    std::fs::create_dir_all(alternate_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &alternate_path,
+        serde_json::to_vec_pretty(&session).unwrap(),
+    )
+    .unwrap();
+    assert_ne!(alternate_path, derived_path);
+
+    let summary = SessionSummary {
+        session_ref: crate::SessionRef::from_path(alternate_path.clone()),
+        slug: "custom/repo@main:staged".into(),
+        kind: SessionKind::Local,
+        updated_at: session.updated_at,
+        comment_count: 0,
+        reviewed_count: 0,
+        file_count: 0,
+        anchor: "main".into(),
+        active: false,
+    };
+    app.sessions_tab.apply_load(Ok(vec![summary.clone()]));
+
+    app.sessions_tab_select().unwrap();
+    assert_eq!(app.session_path.as_deref(), Some(alternate_path.as_path()));
+
+    app.session.review_comments.push(Comment::new(
+        "saved-on-selected".into(),
+        CommentType::from_id("note"),
+        None,
+    ));
+    let saved_path = app.save_current_session_merging_external().unwrap();
+    assert_eq!(saved_path, alternate_path);
+    assert!(
+        !derived_path.exists(),
+        "saving a resumed non-derived session created a duplicate derived file"
+    );
+    assert!(
+        crate::persistence::storage::active_session_paths_in_dir(reviews._dir.path())
+            .unwrap()
+            .contains(&alternate_path.canonicalize().unwrap())
+    );
+
+    // Re-selecting the same row sees the edit saved at the selected path.
+    app.sessions_tab.apply_load(Ok(vec![summary]));
+    app.sessions_tab_select().unwrap();
+    assert_eq!(app.session.review_comments.len(), 1);
+    assert_eq!(app.session.review_comments[0].content, "saved-on-selected");
+}
+
+#[test]
+fn should_persist_prepared_diff_files_on_fresh_local_switch() {
+    let _reviews = TestReviewsDir::new();
+    let (mut app, _calls) = build_app(vec![commit("aaa")]);
+
+    assert!(app.load_staged_selection(false, None).unwrap());
+    let path = app.session_path.as_ref().expect("active session path");
+    let persisted = crate::persistence::storage::load_session(path).unwrap();
+    assert!(
+        !persisted.files.is_empty(),
+        "fresh local switch must persist prepared diff files so CLI review add works immediately"
+    );
 }

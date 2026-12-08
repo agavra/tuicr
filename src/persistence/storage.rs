@@ -90,36 +90,6 @@ pub(crate) fn save_session_in_dir(session: &ReviewSession, reviews_dir: &Path) -
     })
 }
 
-/// Re-register the session file at `path` in the manifest (used when the file
-/// exists but its manifest entry may be missing). `path` must be one of the
-/// files this session's identity resolves to.
-pub(crate) fn reindex_session(session: &ReviewSession, path: &Path) -> Result<()> {
-    let reviews_dir = get_reviews_dir()?;
-    maybe_migrate(&reviews_dir)?;
-    with_reviews_dir_lock(&reviews_dir, || {
-        let target = match session.pr_session_key.as_ref() {
-            Some(key) => pr_target_for_path(&reviews_dir, key, path).ok_or_else(|| {
-                TuicrError::SessionTargetChanged(format!(
-                    "{} is not this review's session file",
-                    path.display()
-                ))
-            })?,
-            None => target_for_session(session, &reviews_dir)?,
-        };
-        let full_path = reviews_dir.join(&target.relative);
-        if !full_path.is_file() {
-            return Err(TuicrError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("session file not found: {}", full_path.display()),
-            )));
-        }
-        if let Some(key) = session.pr_session_key.as_ref() {
-            verify_occupant(&full_path, key)?;
-        }
-        upsert_session_manifest(session, &reviews_dir, &target)
-    })
-}
-
 /// Update the session behind `session_ref`. A PR session is written back to
 /// the verified ref path or not at all: when identity resolution now names a
 /// different file, this returns [`TuicrError::SessionTargetChanged`] and
@@ -163,8 +133,30 @@ pub(crate) fn save_session_by_identity_in_dir<T>(
 ) -> Result<(PathBuf, ReviewSession, T)> {
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
+        if identity.pr_session_key.is_none()
+            && let Some(cached_path) = cached
+        {
+            let persisted = if path_exists(cached_path)? {
+                let existing = load_session(cached_path)?;
+                if existing.pr_session_key.is_some()
+                    || existing.repo_path != identity.repo_path
+                    || existing.diff_source != identity.diff_source
+                    || existing.commit_range != identity.commit_range
+                {
+                    return Err(TuicrError::SessionTargetChanged(
+                        cached_path.display().to_string(),
+                    ));
+                }
+                Some(existing)
+            } else {
+                None
+            };
+            let (session, output) = update(persisted)?;
+            write_back_local_unlocked(&session, reviews_dir, cached_path)?;
+            return Ok((cached_path.to_path_buf(), session, output));
+        }
         let path = session_path_in_dir(identity, reviews_dir)?;
-        let persisted = if path.exists() {
+        let persisted = if path_exists(&path)? {
             Some(load_session(&path)?)
         } else {
             None
@@ -172,6 +164,227 @@ pub(crate) fn save_session_by_identity_in_dir<T>(
         let (session, output) = update(persisted)?;
         let saved_path = save_session_at_unlocked(&session, reviews_dir, cached)?;
         Ok((saved_path, session, output))
+    })
+}
+
+/// Contents safe for a TUI to adopt: the final read/create and registration
+/// completed under the cleanup lock. No VCS or forge work belongs here.
+pub(crate) struct ActiveSession {
+    pub path: PathBuf,
+    pub session: ReviewSession,
+    pub created: bool,
+}
+
+pub(crate) struct PreferredPreviousPr<'a> {
+    pub path: &'a Path,
+    pub key: &'a PrSessionKey,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActivationMode {
+    Open,
+    Refresh,
+}
+
+pub(crate) fn activate_session(
+    identity: &ReviewSession,
+    selected: Option<&Path>,
+    preferred_previous_pr: Option<PreferredPreviousPr<'_>>,
+    mode: ActivationMode,
+    create: impl FnOnce(Option<&ReviewSession>) -> ReviewSession,
+) -> Result<ActiveSession> {
+    let reviews_dir = get_reviews_dir()?;
+    activate_session_in_dir(
+        identity,
+        selected,
+        preferred_previous_pr,
+        mode,
+        &reviews_dir,
+        create,
+    )
+}
+
+fn activate_session_in_dir(
+    identity: &ReviewSession,
+    selected: Option<&Path>,
+    preferred_previous_pr: Option<PreferredPreviousPr<'_>>,
+    mode: ActivationMode,
+    reviews_dir: &Path,
+    create: impl FnOnce(Option<&ReviewSession>) -> ReviewSession,
+) -> Result<ActiveSession> {
+    maybe_migrate(reviews_dir)?;
+    with_reviews_dir_lock(reviews_dir, || {
+        // Never treat a damaged registry as empty, even when creating a file.
+        let mut active = load_active_sessions_unlocked(reviews_dir)?;
+        let target = target_for_session(identity, reviews_dir)?;
+        let manifest = manifest_for_update(reviews_dir)?;
+        let derived_path = reviews_dir.join(&target.relative);
+        let mut repaired_stale_local_manifest = false;
+        let path = if let Some(selected) = selected {
+            selected.to_path_buf()
+        } else if identity.pr_session_key.is_some() {
+            derived_path.clone()
+        } else {
+            let canonical = fs::canonicalize(&identity.repo_path)
+                .unwrap_or_else(|_| identity.repo_path.clone());
+            match manifest.get_local(&target.manifest_slug, &canonical) {
+                Some(entry) => {
+                    let candidate = reviews_dir.join(&entry.path);
+                    if path_exists(&candidate)? {
+                        candidate
+                    } else {
+                        repaired_stale_local_manifest = true;
+                        derived_path.clone()
+                    }
+                }
+                None => derived_path.clone(),
+            }
+        };
+        // An explicit selection must still exist. A context open may create a
+        // fresh session if deletion won before activation, never its old copy.
+        if identity.pr_session_key.is_some() && !same_file(&path, &derived_path) {
+            return Err(TuicrError::SessionTargetChanged(path.display().to_string()));
+        }
+        let created = !path_exists(&path)?;
+        let (path, session) = if !created || selected.is_some() {
+            let mut loaded = load_session(&path).map_err(|e| {
+                if identity.pr_session_key.is_some() {
+                    TuicrError::CorruptedSession(format!(
+                        "failed to load PR session {}: {e}",
+                        path.display()
+                    ))
+                } else {
+                    e
+                }
+            })?;
+            if let Some(key) = identity.pr_session_key.as_ref() {
+                if !same_full_key(loaded.pr_session_key.as_ref(), key) {
+                    return Err(TuicrError::SessionTargetChanged(path.display().to_string()));
+                }
+                loaded.pr_session_key = Some(key.clone());
+                loaded.diff_source = SessionDiffSource::PullRequest;
+                loaded.updated_at = Utc::now();
+            } else if selected.is_some() {
+                if loaded.id != identity.id
+                    || loaded.repo_path != identity.repo_path
+                    || loaded.base_commit != identity.base_commit
+                    || loaded.branch_name != identity.branch_name
+                    || loaded.diff_source != identity.diff_source
+                    || loaded.commit_range != identity.commit_range
+                {
+                    return Err(TuicrError::SessionTargetChanged(path.display().to_string()));
+                }
+            } else {
+                let mut updated = false;
+                if loaded.branch_name.is_none() && identity.branch_name.is_some() {
+                    loaded.branch_name = identity.branch_name.clone();
+                    updated = true;
+                }
+                if identity.branch_name.is_some()
+                    && identity.commit_range.is_none()
+                    && loaded.base_commit != identity.base_commit
+                {
+                    loaded.base_commit = identity.base_commit.clone();
+                    updated = true;
+                }
+                if loaded.commit_range.is_none() && identity.commit_range.is_some() {
+                    loaded.commit_range = identity.commit_range.clone();
+                    updated = true;
+                }
+                if identity.revision_spec.is_some()
+                    && loaded.revision_spec != identity.revision_spec
+                {
+                    loaded.revision_spec = identity.revision_spec.clone();
+                    updated = true;
+                }
+                if updated {
+                    loaded.updated_at = Utc::now();
+                }
+            }
+            (path, loaded)
+        } else {
+            // Previous-head (PR) or previous-revision-spec (local `-r`)
+            // carry-forward is best effort, as before, but its source is read
+            // under this lock so cleanup cannot delete it between the read and
+            // creation of the incoming session.
+            let previous = if let Some(key) = identity.pr_session_key.as_ref() {
+                if let Some(preferred) = preferred_previous_pr
+                    && preferred.key.head_sha != key.head_sha
+                    && same_pr_identity(preferred.key, key)
+                    && let Ok(loaded) = load_session(preferred.path)
+                    && same_full_key(loaded.pr_session_key.as_ref(), preferred.key)
+                {
+                    Some(loaded)
+                } else {
+                    match Slug::from(key) {
+                        Slug::Pr(slug) => find_pr_session_in_manifest(
+                            reviews_dir,
+                            &manifest,
+                            &slug,
+                            &normalized_host(&key.repository.host),
+                            |head| head != key.head_sha,
+                            |found| same_pr_identity(found, key),
+                        )
+                        .ok()
+                        .flatten()
+                        .map(|(_, session)| session),
+                        Slug::Local(_) => None,
+                    }
+                }
+            } else if let Some(revision_spec) = identity.revision_spec.as_deref()
+                && identity.diff_source == SessionDiffSource::CommitRange
+            {
+                find_latest_session_for_revision_spec_in_manifest(
+                    reviews_dir,
+                    &manifest,
+                    &identity.repo_path,
+                    identity.branch_name.as_deref(),
+                    SessionDiffSource::CommitRange,
+                    revision_spec,
+                )
+                .map(|(_, session)| session)
+            } else {
+                None
+            };
+            let session = create(previous.as_ref());
+            // Write using the already-resolved target so a concurrent origin
+            // change cannot redirect creation onto a different unchecked file.
+            let saved_path =
+                write_session_for_target_unlocked(&session, reviews_dir, &target, Some(&path))?;
+            (saved_path, session)
+        };
+        if !created {
+            if let Some(key) = session.pr_session_key.as_ref() {
+                // On a same-head refresh, do not overwrite a manifest slot that
+                // already points at a newer head of this PR.
+                let other_head_holds_slot = mode == ActivationMode::Refresh
+                    && manifest
+                        .get_pr_for(&target.manifest_slug, target.host.as_deref())
+                        .is_some_and(|entry| match &entry.kind {
+                            ManifestKind::Pr { head_sha, .. } => {
+                                head_sha != &key.head_sha && reviews_dir.join(&entry.path).exists()
+                            }
+                            ManifestKind::Local => false,
+                        });
+                if !other_head_holds_slot {
+                    upsert_session_manifest(&session, reviews_dir, &target)?;
+                }
+            } else if repaired_stale_local_manifest {
+                upsert_session_manifest(&session, reviews_dir, &target)?;
+            }
+        }
+        register_session_unlocked(
+            reviews_dir,
+            &mut active,
+            std::process::id(),
+            &session,
+            &path,
+        )?;
+        Ok(ActiveSession {
+            path,
+            session,
+            created,
+        })
     })
 }
 
@@ -245,7 +458,7 @@ pub(crate) fn delete_session_if_empty_and_inactive_in_dir(
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
         let target = SessionDeletionTarget::resolve(path)?;
-        if is_session_active_unlocked(reviews_dir, target.identity()) {
+        if is_session_active_unlocked(reviews_dir, target.identity())? {
             return Ok(false);
         }
         delete_session_if_empty_unlocked(&target, reviews_dir)
@@ -256,6 +469,13 @@ pub(crate) fn delete_session_if_empty_in_dir(path: &Path, reviews_dir: &Path) ->
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
         let target = SessionDeletionTarget::resolve(path)?;
+        if is_session_active_for_other_pid_unlocked(
+            reviews_dir,
+            target.identity(),
+            Some(std::process::id()),
+        )? {
+            return Ok(false);
+        }
         delete_session_if_empty_unlocked(&target, reviews_dir)
     })
 }
@@ -282,7 +502,7 @@ fn delete_session_if_empty_unlocked(
 
 /// Whether a live tuicr has `path` open. The caller must hold the reviews-dir
 /// lock, which [`mark_session_active_in_dir`] also takes.
-fn is_session_active_unlocked(reviews_dir: &Path, path: &Path) -> bool {
+fn is_session_active_unlocked(reviews_dir: &Path, path: &Path) -> Result<bool> {
     is_session_active_for_other_pid_unlocked(reviews_dir, path, None)
 }
 
@@ -292,17 +512,16 @@ fn is_session_active_for_other_pid_unlocked(
     reviews_dir: &Path,
     path: &Path,
     own_pid: Option<u32>,
-) -> bool {
+) -> Result<bool> {
     let target = normalize_active_path(path);
-    load_active_sessions_unlocked(reviews_dir)
-        .unwrap_or_default()
+    Ok(load_active_sessions_unlocked(reviews_dir)?
         .sessions
         .iter()
         .any(|entry| {
             entry.is_fresh()
                 && Some(entry.pid) != own_pid
                 && normalize_active_path(&entry.path) == target
-        })
+        }))
 }
 
 /// Delete a session file and its manifest entry, even one with reviewed-file
@@ -315,6 +534,15 @@ pub(crate) fn delete_session_unless_commented(path: &Path) -> Result<bool> {
     maybe_migrate(&reviews_dir)?;
     with_reviews_dir_lock(&reviews_dir, || {
         let target = SessionDeletionTarget::resolve(path)?;
+        if is_session_active_for_other_pid_unlocked(
+            &reviews_dir,
+            target.identity(),
+            Some(std::process::id()),
+        )? {
+            return Err(TuicrError::InvalidInput(
+                "Review is open in another tuicr".into(),
+            ));
+        }
         let session = load_session_for_deletion(&target)?;
         if session.as_ref().is_some_and(ReviewSession::has_comments) {
             return Ok(false);
@@ -356,8 +584,8 @@ pub enum DeleteOutcome {
 /// [`mark_session_active_in_dir`] takes, so it sees the registry as of the
 /// delete, not as of whenever the caller listed sessions.
 ///
-/// A process that has loaded a session but not yet registered it can still
-/// lose it here; that window is short and only costs it a recreated file.
+/// TUI activation reads or creates the session and registers it under this
+/// same lock, before adopting its contents.
 pub(crate) fn delete_inactive_session_in_dir(
     path: &Path,
     reviews_dir: &Path,
@@ -385,7 +613,7 @@ fn delete_inactive_session_except_pid_in_dir(
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
         let target = SessionDeletionTarget::resolve(path)?;
-        if is_session_active_for_other_pid_unlocked(reviews_dir, target.identity(), own_pid) {
+        if is_session_active_for_other_pid_unlocked(reviews_dir, target.identity(), own_pid)? {
             return Ok(DeleteOutcome::Active);
         }
         let deleted = delete_session_unlocked(&target, reviews_dir)?;
@@ -405,7 +633,7 @@ fn clear_active_session_for_pid_and_path_unlocked(
     pid: u32,
     target: &Path,
 ) -> Result<()> {
-    let mut active = load_active_sessions_unlocked(reviews_dir).unwrap_or_default();
+    let mut active = load_active_sessions_unlocked(reviews_dir)?;
     let before = active.sessions.len();
     active.sessions.retain(|entry| {
         !(entry.pid == pid
@@ -806,22 +1034,31 @@ fn mark_session_active_as_in_dir(
     reviews_dir: &Path,
 ) -> Result<()> {
     maybe_migrate(reviews_dir)?;
-    let slug = session_marker_slug(session)?;
-    let path = normalize_active_path(path);
     with_reviews_dir_lock(reviews_dir, || {
-        let mut active = load_active_sessions_unlocked(reviews_dir).unwrap_or_default();
-        active.prune_stale();
-        // Only this process's own entry: another live tuicr may have the same
-        // session open, and its entry is what keeps a delete from running.
-        active.sessions.retain(|entry| entry.pid != pid);
-        active.sessions.push(ActiveSessionEntry {
-            pid,
-            slug,
-            path,
-            last_seen_at: Utc::now(),
-        });
-        save_active_sessions_unlocked(reviews_dir, &active)
+        let mut active = load_active_sessions_unlocked(reviews_dir)?;
+        register_session_unlocked(reviews_dir, &mut active, pid, session, path)
     })
+}
+
+fn register_session_unlocked(
+    reviews_dir: &Path,
+    active: &mut ActiveSessionsFile,
+    pid: u32,
+    session: &ReviewSession,
+    path: &Path,
+) -> Result<()> {
+    let slug = session_marker_slug(session)?;
+    active.prune_stale();
+    // Replace only this process's entry, after every other activation step
+    // succeeded. A failed atomic registry write leaves its outgoing owner.
+    active.sessions.retain(|entry| entry.pid != pid);
+    active.sessions.push(ActiveSessionEntry {
+        pid,
+        slug,
+        path: normalize_active_path(path),
+        last_seen_at: Utc::now(),
+    });
+    save_active_sessions_unlocked(reviews_dir, active)
 }
 
 pub(crate) fn clear_active_session_for_pid() -> Result<()> {
@@ -832,7 +1069,7 @@ pub(crate) fn clear_active_session_for_pid() -> Result<()> {
 pub(crate) fn clear_active_session_for_pid_in_dir(reviews_dir: &Path) -> Result<()> {
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
-        let mut active = load_active_sessions_unlocked(reviews_dir).unwrap_or_default();
+        let mut active = load_active_sessions_unlocked(reviews_dir)?;
         let pid = std::process::id();
         let before = active.sessions.len();
         active.sessions.retain(|entry| entry.pid != pid);
@@ -846,6 +1083,8 @@ pub(crate) fn clear_active_session_for_pid_in_dir(reviews_dir: &Path) -> Result<
 
 pub(crate) fn active_session_paths_in_dir(reviews_dir: &Path) -> Result<HashSet<PathBuf>> {
     maybe_migrate(reviews_dir)?;
+    // Read-only listing tolerates a corrupt registry so users can still inspect
+    // saved sessions; activation and destructive cleanup fail closed instead.
     Ok(active_session_paths_unlocked(reviews_dir).unwrap_or_default())
 }
 
@@ -987,6 +1226,15 @@ fn save_session_at_unlocked(
     cached: Option<&Path>,
 ) -> Result<PathBuf> {
     let target = target_for_session(session, reviews_dir)?;
+    write_session_for_target_unlocked(session, reviews_dir, &target, cached)
+}
+
+fn write_session_for_target_unlocked(
+    session: &ReviewSession,
+    reviews_dir: &Path,
+    target: &SessionTarget,
+    cached: Option<&Path>,
+) -> Result<PathBuf> {
     let full_path = reviews_dir.join(&target.relative);
 
     if let Some(key) = session.pr_session_key.as_ref() {
@@ -1004,7 +1252,7 @@ fn save_session_at_unlocked(
     let json = serde_json::to_string_pretty(session)?;
     write_atomic(&full_path, json.as_bytes())?;
 
-    upsert_session_manifest(session, reviews_dir, &target)?;
+    upsert_session_manifest(session, reviews_dir, target)?;
 
     Ok(full_path)
 }
@@ -1199,7 +1447,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     {
         let mut tmp = fs::File::create(&tmp_path)?;
         tmp.write_all(bytes)?;
-        tmp.sync_all().ok();
+        tmp.sync_all()?;
     }
     fs::rename(&tmp_path, path)?;
     Ok(())
@@ -1353,6 +1601,24 @@ pub fn load_latest_session_for_revision_spec(
     maybe_migrate(&reviews_dir)?;
 
     let manifest = read_manifest(&reviews_dir)?;
+    Ok(find_latest_session_for_revision_spec_in_manifest(
+        &reviews_dir,
+        &manifest,
+        repo_path,
+        branch_name,
+        diff_source,
+        revision_spec,
+    ))
+}
+
+fn find_latest_session_for_revision_spec_in_manifest(
+    reviews_dir: &Path,
+    manifest: &manifest::Manifest,
+    repo_path: &Path,
+    branch_name: Option<&str>,
+    diff_source: SessionDiffSource,
+    revision_spec: &str,
+) -> Option<(PathBuf, ReviewSession)> {
     let canonical = fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
     let mut entries: Vec<_> = manifest
         .iter()
@@ -1372,10 +1638,10 @@ pub fn load_latest_session_for_revision_spec(
             && session.diff_source == diff_source
             && session.branch_name.as_deref() == branch_name
         {
-            return Ok(Some((full_path, session)));
+            return Some((full_path, session));
         }
     }
-    Ok(None)
+    None
 }
 
 pub(crate) fn list_sessions_for_selector_in_dir(
@@ -1834,6 +2100,17 @@ fn find_pr_session(
     identity: impl Fn(&PrSessionKey) -> bool,
 ) -> Result<Option<(PathBuf, ReviewSession)>> {
     let manifest = read_manifest(reviews_dir)?;
+    find_pr_session_in_manifest(reviews_dir, &manifest, slug, host, head_matches, identity)
+}
+
+fn find_pr_session_in_manifest(
+    reviews_dir: &Path,
+    manifest: &manifest::Manifest,
+    slug: &PrSlug,
+    host: &str,
+    head_matches: impl Fn(&str) -> bool,
+    identity: impl Fn(&PrSessionKey) -> bool,
+) -> Result<Option<(PathBuf, ReviewSession)>> {
     let qualified = slug.to_string();
     let hostless = slug.hostless().to_string();
     let mut buckets = vec![qualified.as_str()];
@@ -2188,6 +2465,8 @@ pub(crate) fn manifest_path_for(reviews_dir: &Path) -> PathBuf {
 
 // ---------- Tests ----------
 
+#[cfg(test)]
+mod activation_tests;
 #[cfg(test)]
 mod cleanup_tests;
 
