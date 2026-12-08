@@ -366,6 +366,10 @@ sub-second digits.
 The `author` field is the username stored with the comment. It is present in
 the JSON emitted by both `review add` and `review comments`.
 
+If `rm` or `prune` fails after deleting some session files, the error on
+stderr ends with `Already deleted before the failure:` and one session path per
+line.
+
 `rm` and `prune` return a JSON array containing each removed session. A prune
 dry run returns the sessions that would be removed:
 

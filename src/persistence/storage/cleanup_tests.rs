@@ -1744,3 +1744,25 @@ fn should_remove_review_with_an_unrelated_symlink_loop_in_the_index() {
     assert_eq!(fs::read_link(&fixture.links[0]).unwrap(), fixture.links[1]);
     assert_eq!(fs::read_link(&fixture.links[1]).unwrap(), fixture.links[0]);
 }
+
+#[test]
+fn failed_index_write_reports_the_deleted_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let reviews_dir = temp.path().join("reviews");
+    let session = ReviewSession::new(
+        temp.path().join("repo"),
+        "deadbeef".to_string(),
+        Some("main".to_string()),
+        SessionDiffSource::WorkingTree,
+    );
+    let path = save_session_in_dir(&session, &reviews_dir).unwrap();
+
+    // A directory in place of the temporary index file makes the save fail.
+    fs::create_dir(reviews_dir.join("index.json.tmp")).unwrap();
+    let err = remove_review_session_in_dir(&path, &reviews_dir, false).unwrap_err();
+    assert!(
+        matches!(&err, TuicrError::PartialCleanup { deleted, .. } if *deleted == [path.clone()]),
+        "{err:?}"
+    );
+    assert!(!path.exists());
+}

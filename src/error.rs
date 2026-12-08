@@ -1,5 +1,12 @@
 use thiserror::Error;
 
+fn path_lines(paths: &[std::path::PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| format!("\n  {}", path.display()))
+        .collect()
+}
+
 #[derive(Error, Debug)]
 pub enum TuicrError {
     #[error("Git error: {0}")]
@@ -45,6 +52,14 @@ pub enum TuicrError {
     PartialSubmit {
         message: String,
         receipts: crate::forge::traits::SubmitReceipts,
+    },
+
+    /// A session cleanup that failed after some session files were already
+    /// deleted, so the caller can see the partial progress.
+    #[error("{cause}\nAlready deleted before the failure:{}", path_lines(.deleted))]
+    PartialCleanup {
+        cause: Box<TuicrError>,
+        deleted: Vec<std::path::PathBuf>,
     },
 
     /// A collection exceeded tuicr's finite pagination bound. Unlike other
