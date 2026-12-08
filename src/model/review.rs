@@ -215,6 +215,10 @@ pub struct ReviewSession {
     /// without this field deserialize as `None`.
     #[serde(default)]
     pub commit_selection_range: Option<(usize, usize)>,
+    /// The `-r` expression this review was opened with, so reopening it after
+    /// the range resolved to other commits still finds this review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_spec: Option<String>,
     /// PR mode only: the reviewer marked the PR description reviewed, which
     /// collapses it to its title row. Older sessions without this field
     /// deserialize as `false`.
@@ -252,6 +256,7 @@ impl ReviewSession {
             pr_session_key: None,
             remote_comments_visibility: PrCommentsVisibility::default(),
             commit_selection_range: None,
+            revision_spec: None,
             pr_description_reviewed: false,
             created_at: now,
             updated_at: now,

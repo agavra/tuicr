@@ -656,6 +656,52 @@ impl App {
         Self::load_or_create_range_session(vcs_info, commit_ids, SessionDiffSource::CommitRange)
     }
 
+    /// Session for a `-r` review: the one saved for these exact commits, else
+    /// the latest one opened with the same expression, carried over to these
+    /// commits. `App::build` then resets the marks of files whose diff changed.
+    pub(in crate::app) fn load_or_create_revision_session(
+        vcs_info: &VcsInfo,
+        commit_ids: &[String],
+        revision_spec: &str,
+    ) -> ReviewSession {
+        let newest_commit_id = commit_ids.last().unwrap().clone();
+        let branch_name = vcs_info.branch_name.as_deref();
+        let exact = load_latest_session_for_context(
+            &vcs_info.root_path,
+            branch_name,
+            &newest_commit_id,
+            SessionDiffSource::CommitRange,
+            Some(commit_ids),
+        )
+        .ok()
+        .flatten();
+        let earlier = || {
+            crate::persistence::load_latest_session_for_revision_spec(
+                &vcs_info.root_path,
+                branch_name,
+                SessionDiffSource::CommitRange,
+                revision_spec,
+            )
+            .ok()
+            .flatten()
+        };
+        let mut session = if let Some((_, session)) = exact {
+            session
+        } else if let Some((_, earlier)) = earlier() {
+            ReviewSession {
+                id: uuid::Uuid::new_v4().to_string(),
+                base_commit: newest_commit_id,
+                commit_range: Some(commit_ids.to_vec()),
+                updated_at: Utc::now(),
+                ..earlier
+            }
+        } else {
+            Self::load_or_create_commit_range_session(vcs_info, commit_ids)
+        };
+        session.revision_spec = Some(revision_spec.to_string());
+        session
+    }
+
     pub(in crate::app) fn load_or_create_staged_unstaged_and_commits_session(
         vcs_info: &VcsInfo,
         commit_ids: &[String],

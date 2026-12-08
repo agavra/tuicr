@@ -940,6 +940,44 @@ pub fn load_latest_session_for_context(
     Ok(Some((full_path, session)))
 }
 
+/// The most recently updated local session of this checkout and branch that
+/// was opened with the `-r` expression `revision_spec`, whatever commits it
+/// resolved to then.
+pub fn load_latest_session_for_revision_spec(
+    repo_path: &Path,
+    branch_name: Option<&str>,
+    diff_source: SessionDiffSource,
+    revision_spec: &str,
+) -> Result<Option<(PathBuf, ReviewSession)>> {
+    let reviews_dir = get_reviews_dir()?;
+    maybe_migrate(&reviews_dir)?;
+
+    let manifest = read_manifest(&reviews_dir)?;
+    let canonical = fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
+    let mut entries: Vec<_> = manifest
+        .iter()
+        .map(|(_, entry)| entry)
+        .filter(|entry| {
+            entry.kind == ManifestKind::Local
+                && entry.canonical_repo_path.as_deref() == Some(canonical.as_path())
+        })
+        .collect();
+    entries.sort_by_key(|entry| Reverse(entry.updated_at));
+    for entry in entries {
+        let full_path = reviews_dir.join(&entry.path);
+        let Ok(session) = load_session(&full_path) else {
+            continue;
+        };
+        if session.revision_spec.as_deref() == Some(revision_spec)
+            && session.diff_source == diff_source
+            && session.branch_name.as_deref() == branch_name
+        {
+            return Ok(Some((full_path, session)));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn list_sessions_for_selector_in_dir(
     reviews_dir: &Path,
     selector: &Path,
@@ -2094,6 +2132,50 @@ mod tests {
         )
         .unwrap();
         assert!(loaded.is_none());
+    }
+
+    #[test]
+    fn should_find_the_latest_session_opened_with_a_revision_spec() {
+        let _g = with_test_reviews_dir();
+        let repo = make_repo();
+        let range = |ids: &[&str]| Some(ids.iter().map(|id| id.to_string()).collect());
+        let session = |ids: &[&str], branch: &str, spec: &str| {
+            let mut session = make_local_session(
+                repo.clone(),
+                ids[ids.len() - 1],
+                Some(branch),
+                SessionDiffSource::CommitRange,
+                range(ids),
+            );
+            session.revision_spec = Some(spec.to_string());
+            session
+        };
+        save_session(&session(&["a1", "b1"], "main", "base..HEAD")).unwrap();
+        let latest = session(&["a1", "b2"], "main", "base..HEAD");
+        save_session(&latest).unwrap();
+        save_session(&session(&["a1", "b3"], "main", "other..HEAD")).unwrap();
+        save_session(&session(&["a1", "b4"], "topic", "base..HEAD")).unwrap();
+
+        let (_, found) = load_latest_session_for_revision_spec(
+            &repo,
+            Some("main"),
+            SessionDiffSource::CommitRange,
+            "base..HEAD",
+        )
+        .unwrap()
+        .expect("a session was opened with this expression");
+
+        assert_eq!(found.id, latest.id);
+        assert!(
+            load_latest_session_for_revision_spec(
+                &repo,
+                Some("main"),
+                SessionDiffSource::CommitRange,
+                "unknown..HEAD",
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 
     #[test]
