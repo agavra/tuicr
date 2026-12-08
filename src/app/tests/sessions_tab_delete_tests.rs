@@ -223,3 +223,30 @@ fn should_still_refuse_a_review_another_process_has_open() {
         "the open review was dropped"
     );
 }
+
+#[test]
+fn should_re_register_the_open_review_when_the_heartbeat_is_due() {
+    let _reviews = TestReviewsDir::new();
+    let repo = tempfile::tempdir().unwrap();
+    let mut app = build_app(repo.path().to_path_buf());
+    let path = save_review_with_comment(&mut app);
+    let reviews_dir = storage::get_reviews_dir().unwrap();
+    // Another tuicr pruned this process's entry after it expired.
+    storage::clear_active_session_for_pid_in_dir(&reviews_dir).unwrap();
+
+    app.poll_active_session_heartbeat();
+    assert!(
+        storage::active_session_paths_in_dir(&reviews_dir)
+            .unwrap()
+            .is_empty(),
+        "the heartbeat ran before it was due"
+    );
+
+    app.next_active_heartbeat_at = std::time::SystemTime::now();
+    app.poll_active_session_heartbeat();
+    let active = storage::active_session_paths_in_dir(&reviews_dir).unwrap();
+    assert!(
+        active.contains(&std::fs::canonicalize(&path).unwrap()),
+        "{active:?}"
+    );
+}

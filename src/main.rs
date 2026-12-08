@@ -531,6 +531,7 @@ fn main() -> anyhow::Result<()> {
         app.poll_pr_draft_state_events();
         needs_redraw |= app.poll_editor_launches();
         needs_redraw |= app.poll_persisted_session_changes();
+        needs_redraw |= app.poll_active_session_heartbeat();
         needs_redraw |= app.poll_diff_watch_changes();
         needs_redraw |= pr_pending;
 
