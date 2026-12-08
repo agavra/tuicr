@@ -376,20 +376,8 @@ fn side_identity(repo: &Repository, file: &git2::DiffFile<'_>, is_too_large: boo
         return Vec::new();
     };
     if is_too_large {
-        // Reading the whole file on every reload is what the size cap avoids.
         return std::fs::metadata(&path)
-            .map(|metadata| {
-                let modified = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |since| since.as_nanos());
-                [
-                    metadata.len().to_be_bytes().as_slice(),
-                    &modified.to_be_bytes(),
-                ]
-                .concat()
-            })
+            .map(|metadata| crate::vcs::large_file_identity(&metadata))
             .unwrap_or_default();
     }
     git2::Oid::hash_file(git2::ObjectType::Blob, &path)
@@ -1483,7 +1471,7 @@ mod tests {
             ("new.bin", [b"\0two".to_vec(), b"\0six".to_vec()]),
             ("huge.log", [large(1), large(2)]),
         ];
-        for (label, backend) in untracked_backends(dir.path()) {
+        for (label, backend) in mixed_backends(dir.path(), auto_mode()) {
             for (name, versions) in &cases {
                 let hashes: Vec<_> = versions
                     .iter()
@@ -1507,13 +1495,6 @@ mod tests {
                 fs::remove_file(dir.path().join(name)).unwrap();
             }
         }
-    }
-
-    fn untracked_backends(path: &Path) -> Vec<(&'static str, Box<dyn VcsBackend>)> {
-        mixed_backends(path, auto_mode())
-            .into_iter()
-            .filter(|(label, _)| *label == "libgit2")
-            .collect()
     }
 
     /// For each backend, the first file of each commit's own diff.
