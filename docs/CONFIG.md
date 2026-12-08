@@ -220,7 +220,7 @@ context. A config binding wins over a built-in binding in the same context.
 
 | Context           | Inherits | Active when                                         |
 | ----------------- | -------- | --------------------------------------------------- |
-| `global`          | (none)   | Always, even while typing (single keys only)        |
+| `global`          | (none)   | Always, even while typing                           |
 | `normal`          | `global` | Any review pane                                     |
 | `diff`            | `normal` | The diff is focused                                 |
 | `file-tree`       | `normal` | The file tree is focused                            |
@@ -240,6 +240,12 @@ context. A config binding wins over a built-in binding in the same context.
 
 Typing in the `:` line, a `/` search, a filter prompt, or the comment box uses
 fixed editing keys and is not configurable.
+
+`global` keys are read ahead of those inputs. A `[keys.global]` entry must be a
+single key that holds Ctrl or Alt, or a function key, so it cannot take a
+character you type. tuicr ignores any other entry with a startup warning. A
+global key still wins over an editing key: `<C-s>` bound there no longer saves a
+comment. A context that binds the same key wins over `global`.
 
 There are no key timeouts. A key cannot both run an action and start a longer
 sequence in the same context, so binding `d` removes `dd`. tuicr warns at

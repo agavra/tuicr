@@ -57,6 +57,39 @@ impl KeyChord {
         self
     }
 
+    /// Whether `[keys.global]` may bind this key.
+    /// A global key is read while a text input is open,
+    /// so it must hold Ctrl or Alt, or be a function key.
+    pub fn allowed_in_global(&self) -> bool {
+        !self.any_modifiers
+            && (self.modifiers.intersects(CTRL | ALT) || matches!(self.code, KeyCode::F(_)))
+    }
+
+    /// The key as `[keys]` writes it: `z`, `G`, `<C-d>`, `<S-Tab>`, `<Esc>`.
+    /// [`parse_key_sequence`] reads it back as the same key.
+    /// `<*-…>` is not part of what a user writes, so it is left out.
+    pub fn notation(&self) -> String {
+        let mut prefix = String::new();
+        for (modifier, letter) in [(CTRL, "C-"), (ALT, "A-"), (SHIFT, "S-")] {
+            if self.modifiers.contains(modifier) {
+                prefix.push_str(letter);
+            }
+        }
+        let name = match self.code {
+            KeyCode::Char('<') => "lt".to_string(),
+            KeyCode::Char(' ') => "Space".to_string(),
+            KeyCode::Char(c) if prefix.is_empty() => return c.to_string(),
+            KeyCode::Char(c) => c.to_string(),
+            KeyCode::BackTab => "S-Tab".to_string(),
+            KeyCode::F(n) => format!("F{n}"),
+            code => match NAMED_KEYS.iter().find(|key| key.code == code) {
+                Some(key) => key.label.to_string(),
+                None => format!("{code:?}"),
+            },
+        };
+        format!("<{prefix}{name}>")
+    }
+
     /// Whether this bound key accepts the key `pressed`.
     pub fn accepts(&self, pressed: &KeyChord) -> bool {
         self.code == pressed.code && (self.any_modifiers || self.modifiers == pressed.modifiers)
@@ -239,6 +272,30 @@ mod tests {
 
     fn parse(spec: &str) -> Vec<KeyChord> {
         parse_key_sequence(spec, ';').expect(spec)
+    }
+
+    #[test]
+    fn should_write_a_key_in_config_notation() {
+        let cases = [
+            ("z", "z"),
+            ("<*-G>", "G"),
+            ("<*-/>", "/"),
+            ("<lt>", "<lt>"),
+            ("<Space>", "<Space>"),
+            ("<C-d>", "<C-d>"),
+            ("<M-x>", "<A-x>"),
+            ("<C-S-x>", "<C-X>"),
+            ("<*-S-Tab>", "<S-Tab>"),
+            ("<*-CR>", "<Enter>"),
+            ("<S-CR>", "<S-Enter>"),
+            ("<*-Esc>", "<Esc>"),
+            ("<F5>", "<F5>"),
+        ];
+        for (spec, written) in cases {
+            let chord = parse(spec)[0];
+            assert_eq!(chord.notation(), written, "{spec}");
+            assert!(parse(written)[0].same_key(&chord), "{spec}");
+        }
     }
 
     #[test]

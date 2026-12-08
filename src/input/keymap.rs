@@ -395,6 +395,22 @@ fn same_keys(a: &[KeyChord], b: &[KeyChord]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same_key(b))
 }
 
+/// A binding's keys as a `[keys]` entry writes them.
+/// `chords` are the parsed `binding.keys`.
+fn config_notation(binding: &Binding, chords: &[KeyChord]) -> String {
+    let starts_with_leader = binding
+        .keys
+        .get(..8)
+        .is_some_and(|start| start.eq_ignore_ascii_case("<leader>"));
+    let (leader, rest) = if starts_with_leader {
+        ("<leader>", &chords[1..])
+    } else {
+        ("", chords)
+    };
+    let rest: String = rest.iter().map(KeyChord::notation).collect();
+    format!("{leader}{rest}")
+}
+
 /// Whether one bound sequence starts the other, so both cannot be bound.
 fn conflicts(a: &[KeyChord], b: &[KeyChord]) -> bool {
     a.len() != b.len() && a.iter().zip(b).all(|(a, b)| a.overlaps(b))
@@ -440,6 +456,11 @@ impl Keymap {
                 Ok(chords) if binding.context == KeyContext::Global && chords.len() > 1 => {
                     Some("a global binding must be a single key".into())
                 }
+                Ok(chords)
+                    if binding.context == KeyContext::Global && !chords[0].allowed_in_global() =>
+                {
+                    Some("a global key must hold Ctrl or Alt, or be a function key".into())
+                }
                 Ok(chords) => {
                     rows.push(Row {
                         binding,
@@ -482,7 +503,9 @@ impl Keymap {
                         .iter()
                         .any(|leader| conflicts(&leader.chords, &row.chords))
             });
-            active.sort_by_key(|row| (depth(row), row.user));
+            // Within a layer `"none"` rows go first,
+            // so the order of a `[keys]` table cannot make one remove a binding beside it.
+            active.sort_by_key(|row| (depth(row), row.user, row.binding.action != Action::None));
             let mut map: Vec<(Vec<KeyChord>, &Binding)> = Vec::new();
             for row in &active {
                 let displaced = insert(&mut map, &row.chords, row.binding);
@@ -493,16 +516,15 @@ impl Keymap {
                     let unbound_by_user = active.iter().any(|other| {
                         other.user
                             && other.binding.action == Action::None
-                            && other.chords == old_chords
+                            && same_keys(&other.chords, &old_chords)
                     });
                     if !unbound_by_user {
+                        let old_keys = config_notation(old, &old_chords);
                         warnings.insert(format!(
-                            "Warning: keys.{} '{}' replaces '{}' ({}); bind '{}' = \"none\" to silence this",
+                            "Warning: keys.{} '{}' replaces '{old_keys}' ({}); bind '{old_keys}' = \"none\" to silence this",
                             row.binding.context.name(),
                             row.binding.keys,
-                            old.keys,
                             old.action.name().unwrap_or("none"),
-                            old.keys,
                         ));
                     }
                 }
@@ -978,6 +1000,88 @@ mod tests {
     }
 
     #[test]
+    fn should_not_warn_about_an_any_modifier_default_bound_to_none() {
+        let mut bindings = [
+            Binding::new(K::Normal, "z", A::HalfPageDown),
+            Binding::new(K::Normal, "zb", A::None),
+            Binding::new(K::Normal, "zt", A::None),
+            Binding::new(K::Normal, "zz", A::None),
+        ];
+        for _ in 0..2 {
+            let (keymap, warnings) = Keymap::build(DEFAULT_LEADER_KEY, &bindings);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(run(&keymap, K::Diff, "z"), Resolution::Run(A::HalfPageDown));
+            bindings.reverse();
+        }
+
+        // A pane's `"none"` silences the warning for that pane only.
+        let (_, warnings) = Keymap::build(
+            DEFAULT_LEADER_KEY,
+            &[
+                Binding::new(K::Normal, "d", A::HalfPageDown),
+                Binding::new(K::Diff, "dd", A::None),
+            ],
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn should_apply_none_before_the_bindings_beside_it() {
+        let mut bindings = [
+            Binding::new(K::Normal, ";", A::EnterCommandMode),
+            Binding::new(K::Normal, "<leader>", A::None),
+        ];
+        for _ in 0..2 {
+            let (keymap, warnings) = Keymap::build(DEFAULT_LEADER_KEY, &bindings);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(
+                run(&keymap, K::Diff, ";"),
+                Resolution::Run(A::EnterCommandMode)
+            );
+            bindings.reverse();
+        }
+    }
+
+    #[test]
+    fn should_name_displaced_keys_as_a_user_writes_them() {
+        let (_, warnings) = Keymap::build(
+            DEFAULT_LEADER_KEY,
+            &[Binding::new(K::Normal, "z", A::HalfPageDown)],
+        );
+        assert_eq!(
+            warnings,
+            [
+                "Warning: keys.normal 'z' replaces 'zb' (cursor-to-bottom); bind 'zb' = \"none\" to silence this",
+                "Warning: keys.normal 'z' replaces 'zt' (cursor-to-top); bind 'zt' = \"none\" to silence this",
+                "Warning: keys.normal 'z' replaces 'zz' (center-cursor); bind 'zz' = \"none\" to silence this",
+            ]
+        );
+
+        let (_, warnings) = Keymap::build(
+            DEFAULT_LEADER_KEY,
+            &[Binding::new(K::Normal, ";", A::EnterCommandMode)],
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("bind '<leader>e' = ")),
+            "{warnings:?}"
+        );
+        assert!(warnings.iter().all(|w| !w.contains("<*-")), "{warnings:?}");
+    }
+
+    /// The warning tells the user to bind these keys to `"none"`,
+    /// so each must read back as the default it names.
+    #[test]
+    fn should_write_every_default_in_notation_that_reads_back_as_the_same_keys() {
+        for binding in DEFAULT_BINDINGS {
+            let chords = parse_key_sequence(&binding.keys, DEFAULT_LEADER_KEY).unwrap();
+            let written = config_notation(binding, &chords);
+            assert!(!written.contains("<*-"), "{written}");
+            let read = parse_key_sequence(&written, DEFAULT_LEADER_KEY).unwrap();
+            assert!(same_keys(&read, &chords), "{} as {written}", binding.keys);
+        }
+    }
+
+    #[test]
     fn should_prefer_the_more_specific_context() {
         let (keymap, _) = Keymap::build(
             DEFAULT_LEADER_KEY,
@@ -1025,6 +1129,45 @@ mod tests {
         );
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert_eq!(run(&keymap, K::Diff, "gx"), Resolution::Unbound);
+    }
+
+    #[test]
+    fn should_keep_global_keys_out_of_typed_text() {
+        // `<*-C-x>` also matches a plain `x`.
+        for keys in ["z", "G", "<CR>", "<Esc>", "<S-Tab>", "<Space>", "<*-C-x>"] {
+            let (keymap, warnings) = Keymap::build(
+                DEFAULT_LEADER_KEY,
+                &[Binding::new(K::Global, keys, A::Redraw)],
+            );
+            assert_eq!(
+                warnings,
+                [format!(
+                    "Warning: keys.global '{keys}': a global key must hold Ctrl or Alt, or be a function key; ignoring binding"
+                )]
+            );
+            assert_eq!(keymap.keys_for(K::Global, &A::Redraw), ["Ctrl-l"]);
+        }
+        for keys in ["<C-x>", "<A-x>", "<C-S-x>", "<F5>", "<S-F5>"] {
+            let (keymap, warnings) = Keymap::build(
+                DEFAULT_LEADER_KEY,
+                &[Binding::new(K::Global, keys, A::Quit)],
+            );
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(run(&keymap, K::Help, keys), Resolution::Run(A::Quit));
+        }
+    }
+
+    /// A global key that started a built-in sequence would lose to it without a warning.
+    #[test]
+    fn should_start_no_default_sequence_with_a_key_global_may_bind() {
+        for binding in DEFAULT_BINDINGS {
+            let chords = parse_key_sequence(&binding.keys, DEFAULT_LEADER_KEY).unwrap();
+            assert!(
+                chords.len() == 1 || !chords[0].allowed_in_global(),
+                "{}",
+                binding.keys
+            );
+        }
     }
 
     #[test]
