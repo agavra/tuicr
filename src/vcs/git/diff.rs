@@ -362,6 +362,41 @@ fn read_path_from_index(repo: &Repository, index: &git2::Index, path: &Path) -> 
     Some(String::from_utf8_lossy(blob.content()).into_owned())
 }
 
+/// What a side of a diff holds: its blob id, or for a working-tree file libgit2
+/// left unhashed (untracked, too large) the file itself.
+fn side_identity(repo: &Repository, file: &git2::DiffFile<'_>, is_too_large: bool) -> Vec<u8> {
+    if !file.id().is_zero() {
+        return file.id().as_bytes().to_vec();
+    }
+    let Some(path) = repo
+        .workdir()
+        .zip(file.path())
+        .map(|(root, path)| root.join(path))
+    else {
+        return Vec::new();
+    };
+    if is_too_large {
+        // Reading the whole file on every reload is what the size cap avoids.
+        return std::fs::metadata(&path)
+            .map(|metadata| {
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |since| since.as_nanos());
+                [
+                    metadata.len().to_be_bytes().as_slice(),
+                    &modified.to_be_bytes(),
+                ]
+                .concat()
+            })
+            .unwrap_or_default();
+    }
+    git2::Oid::hash_file(git2::ObjectType::Blob, &path)
+        .map(|id| id.as_bytes().to_vec())
+        .unwrap_or_default()
+}
+
 fn parse_diff(
     repo: &Repository,
     mut diff: Diff<'_>,
@@ -430,8 +465,8 @@ fn parse_diff(
         let content_hash = DiffFile::compute_identity_hash(
             &hunks,
             &[
-                delta.old_file().id().as_bytes(),
-                delta.new_file().id().as_bytes(),
+                &side_identity(repo, &delta.old_file(), is_too_large),
+                &side_identity(repo, &delta.new_file(), is_too_large),
                 &mode_bytes(delta.old_file()),
                 &mode_bytes(delta.new_file()),
                 &path_bytes(&old_path),
@@ -1435,6 +1470,50 @@ mod tests {
                 "{label}: mode changes share a hash"
             );
         }
+    }
+
+    /// An untracked file has no blob id, so two versions of an untracked
+    /// binary or too-large file must still hash differently.
+    #[test]
+    fn should_tell_apart_two_versions_of_an_untracked_hunkless_file() {
+        let dir = tempfile::tempdir().unwrap();
+        git_init_commit(dir.path(), &[("keep.txt", b"keep\n")]);
+        let large = |extra: usize| vec![b'x'; 10 * 1024 * 1024 + extra];
+        let cases: [(&str, [Vec<u8>; 2]); 2] = [
+            ("new.bin", [b"\0two".to_vec(), b"\0six".to_vec()]),
+            ("huge.log", [large(1), large(2)]),
+        ];
+        for (label, backend) in untracked_backends(dir.path()) {
+            for (name, versions) in &cases {
+                let hashes: Vec<_> = versions
+                    .iter()
+                    .map(|content| {
+                        fs::write(dir.path().join(name), content).unwrap();
+                        let files = backend
+                            .get_working_tree_diff(&SyntaxHighlighter::default())
+                            .unwrap_or_else(|e| panic!("{label}: diff failed: {e}"));
+                        let file = files
+                            .iter()
+                            .find(|file| file.display_path() == Path::new(name))
+                            .unwrap_or_else(|| panic!("{label}: {name} not listed"));
+                        assert!(file.hunks.is_empty(), "{label}: {name} has no hunk");
+                        file.content_hash
+                    })
+                    .collect();
+                assert_ne!(
+                    hashes[0], hashes[1],
+                    "{label}: {name} versions share a hash"
+                );
+                fs::remove_file(dir.path().join(name)).unwrap();
+            }
+        }
+    }
+
+    fn untracked_backends(path: &Path) -> Vec<(&'static str, Box<dyn VcsBackend>)> {
+        mixed_backends(path, auto_mode())
+            .into_iter()
+            .filter(|(label, _)| *label == "libgit2")
+            .collect()
     }
 
     /// For each backend, the first file of each commit's own diff.
