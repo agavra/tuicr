@@ -426,11 +426,14 @@ fn parse_diff(
                 .map(|path| path.to_string_lossy().into_owned().into_bytes())
                 .unwrap_or_default()
         };
+        let mode_bytes = |file: git2::DiffFile| u32::from(file.mode()).to_be_bytes();
         let content_hash = DiffFile::compute_identity_hash(
             &hunks,
             &[
                 delta.old_file().id().as_bytes(),
                 delta.new_file().id().as_bytes(),
+                &mode_bytes(delta.old_file()),
+                &mode_bytes(delta.new_file()),
                 &path_bytes(&old_path),
                 &path_bytes(&new_path),
             ],
@@ -1401,23 +1404,60 @@ mod tests {
             run_git(dir.path(), &["commit", "-qam", "change"]);
             ids.push(run_git_rev_parse(dir.path()));
         }
-        for (label, backend) in mixed_backends(dir.path(), auto_mode()) {
-            let hashes: Vec<_> = ids
-                .iter()
-                .map(|id| {
-                    let range = ResolvedRevisionRange::from_owned_commit_ids(
-                        vec![id.clone()],
-                        crate::vcs::RevisionDiffTarget::CommitList,
-                    );
-                    let files = backend
-                        .get_commit_range_diff(&range, &SyntaxHighlighter::default())
-                        .unwrap_or_else(|e| panic!("{label}: diff failed: {e}"));
-                    assert!(files[0].is_binary, "{label}: img.bin should be binary");
-                    files[0].content_hash
-                })
-                .collect();
-            assert_ne!(hashes[0], hashes[1], "{label}: binary changes share a hash");
+        for (label, files) in single_commit_diffs(dir.path(), &ids) {
+            assert!(files[0].is_binary, "{label}: img.bin should be binary");
+            assert_ne!(
+                files[0].content_hash, files[1].content_hash,
+                "{label}: binary changes share a hash"
+            );
         }
+    }
+
+    /// `chmod +x` then `chmod -x`: same blob and path on both sides, only
+    /// the modes swap.
+    #[test]
+    fn should_tell_apart_two_mode_changes_of_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        git_init_commit(dir.path(), &[("run.sh", b"echo hi\n")]);
+        let mut ids = Vec::new();
+        for chmod in ["--chmod=+x", "--chmod=-x"] {
+            run_git(dir.path(), &["update-index", chmod, "run.sh"]);
+            run_git(dir.path(), &["commit", "-qm", "chmod"]);
+            ids.push(run_git_rev_parse(dir.path()));
+        }
+        for (label, files) in single_commit_diffs(dir.path(), &ids) {
+            assert!(
+                files[0].hunks.is_empty(),
+                "{label}: a mode change has no hunk"
+            );
+            assert_ne!(
+                files[0].content_hash, files[1].content_hash,
+                "{label}: mode changes share a hash"
+            );
+        }
+    }
+
+    /// For each backend, the first file of each commit's own diff.
+    fn single_commit_diffs(dir: &Path, ids: &[String]) -> Vec<(&'static str, Vec<DiffFile>)> {
+        mixed_backends(dir, auto_mode())
+            .into_iter()
+            .map(|(label, backend)| {
+                let files = ids
+                    .iter()
+                    .map(|id| {
+                        let range = ResolvedRevisionRange::from_owned_commit_ids(
+                            vec![id.clone()],
+                            crate::vcs::RevisionDiffTarget::CommitList,
+                        );
+                        backend
+                            .get_commit_range_diff(&range, &SyntaxHighlighter::default())
+                            .unwrap_or_else(|e| panic!("{label}: diff failed: {e}"))
+                            .remove(0)
+                    })
+                    .collect();
+                (label, files)
+            })
+            .collect()
     }
 
     fn git_init_commit(dir: &Path, files: &[(&str, &[u8])]) {
