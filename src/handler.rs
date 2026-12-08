@@ -967,6 +967,17 @@ fn comment_kill_end(buffer: &str, cursor: usize) -> usize {
     }
 }
 
+/// Where `Ctrl-u` starts deleting: the start of the line, or the newline before
+/// it when the cursor is already at the start of a line, so lines join like `Ctrl-k`.
+fn comment_kill_start(buffer: &str, cursor: usize) -> usize {
+    let start = comment_line_start(buffer, cursor);
+    if start == cursor && start > 0 {
+        start - 1
+    } else {
+        start
+    }
+}
+
 fn comment_word_left(buffer: &str, cursor: usize) -> usize {
     let cursor = cursor.min(buffer.len());
     if cursor == 0 {
@@ -1597,7 +1608,7 @@ pub fn handle_comment_action(app: &mut App, action: Action) {
             | Action::DeleteWord
             | Action::DeleteWordForward
             | Action::KillToLineEnd
-            | Action::ClearLine
+            | Action::KillToLineStart
             | Action::TextCursorLeft
             | Action::TextCursorRight
             | Action::TextCursorLineStart
@@ -1668,9 +1679,11 @@ pub fn handle_comment_action(app: &mut App, action: Action) {
             app.comment_buffer
                 .replace_range(app.comment_cursor..end, "");
         }
-        Action::ClearLine => {
-            app.comment_buffer.clear();
-            app.comment_cursor = 0;
+        Action::KillToLineStart => {
+            let start = comment_kill_start(&app.comment_buffer, app.comment_cursor);
+            app.comment_buffer
+                .replace_range(start..app.comment_cursor, "");
+            app.comment_cursor = start;
         }
         Action::Quit => app.should_quit = true,
         _ => {}

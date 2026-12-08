@@ -794,7 +794,10 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         comment_mode_row("Ctrl-W/Alt-Bksp/Cmd-Bksp", "Delete word"),
         comment_mode_row("Alt-D", "Delete word forward"),
         comment_mode_row("Ctrl-K", "Delete to end of line (joins lines at the end)"),
-        comment_mode_row("Ctrl-U", "Clear the whole comment"),
+        comment_mode_row(
+            "Ctrl-U",
+            "Delete to start of line (joins lines at the start)",
+        ),
         comment_mode_row("Esc/Ctrl-C", "Cancel"),
         comment_mode_row(
             "comment_vim",

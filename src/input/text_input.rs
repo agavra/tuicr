@@ -143,7 +143,7 @@ pub fn map_comment_key(key: KeyEvent) -> Action {
         (KeyCode::Char('w'), KeyModifiers::CONTROL) => Action::DeleteWord,
         (KeyCode::Char('d'), KeyModifiers::ALT) => Action::DeleteWordForward,
         (KeyCode::Char('k'), KeyModifiers::CONTROL) => Action::KillToLineEnd,
-        (KeyCode::Char('u'), KeyModifiers::CONTROL) => Action::ClearLine,
+        (KeyCode::Char('u'), KeyModifiers::CONTROL) => Action::KillToLineStart,
         (KeyCode::Char('b'), KeyModifiers::ALT) => Action::TextCursorWordLeft,
         (KeyCode::Char('f'), KeyModifiers::ALT) => Action::TextCursorWordRight,
         (KeyCode::Char(c), _) => Action::InsertChar(c),
@@ -274,6 +274,7 @@ mod tests {
             (key(KeyCode::Delete), Action::DeleteCharForward),
             (alt('d'), Action::DeleteWordForward),
             (ctrl('k'), Action::KillToLineEnd),
+            (ctrl('u'), Action::KillToLineStart),
         ] {
             assert_eq!(map_comment_key(event), action, "{event:?}");
         }

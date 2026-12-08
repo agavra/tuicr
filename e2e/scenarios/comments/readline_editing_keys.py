@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# The default comment editor takes the readline keys Ctrl-b, Ctrl-f, Ctrl-d, Delete, Alt-d and Ctrl-k.
+# PR #1040: the default comment editor takes the readline keys Ctrl-b, Ctrl-f, Ctrl-d, Delete, Alt-d and Ctrl-k.
 from e2e import Scenario, repos, scenario
 
 

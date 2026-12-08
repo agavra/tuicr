@@ -539,7 +539,7 @@ fn comment_box() -> Vec<Row> {
         ),
         bind([alt('d')], A::DeleteWordForward),
         bind([ctrl('k')], A::KillToLineEnd),
-        bind([ctrl('u')], A::ClearLine),
+        bind([ctrl('u')], A::KillToLineStart),
     ]
 }
 

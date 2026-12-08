@@ -123,3 +123,33 @@ fn should_delete_the_previous_character_on_ctrl_h() {
 
     assert_eq!(app.comment_buffer, "a");
 }
+
+#[test]
+fn should_kill_to_the_start_of_the_line_on_ctrl_u() {
+    let mut app = comment("first\ndrop me", 11);
+
+    press(&mut app, ctrl('u'));
+
+    assert_eq!(app.comment_buffer, "first\nme");
+    assert_eq!(app.comment_cursor, 6);
+}
+
+#[test]
+fn should_join_the_previous_line_on_ctrl_u_at_the_start_of_a_line() {
+    let mut app = comment("first\nnext", 6);
+
+    press(&mut app, ctrl('u'));
+
+    assert_eq!(app.comment_buffer, "firstnext");
+    assert_eq!(app.comment_cursor, 5);
+}
+
+#[test]
+fn should_do_nothing_on_ctrl_u_at_the_start_of_the_comment() {
+    let mut app = comment("keep", 0);
+
+    press(&mut app, ctrl('u'));
+
+    assert_eq!(app.comment_buffer, "keep");
+    assert_eq!(app.comment_cursor, 0);
+}

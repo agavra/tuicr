@@ -162,6 +162,8 @@ pub enum Action {
     DeleteWordForward,
     /// Delete to the end of the line, or the newline itself at the end of a line (`Ctrl-k`).
     KillToLineEnd,
+    /// Delete back to the start of the line, or the newline before it at the start of a line (`Ctrl-u`).
+    KillToLineStart,
     ClearLine,
     SubmitInput,
     CompleteCommand,

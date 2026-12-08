@@ -275,7 +275,7 @@ GitLab suggestions can include at most 100 lines above the final selected line.
 | `Ctrl-w` / `Alt-Backspace` / `Cmd-Backspace` | Delete word |
 | `Alt-d` | Delete the word after the cursor |
 | `Ctrl-k` | Delete to the end of the line; at the end of a line, join the next line |
-| `Ctrl-u` | Clear the whole comment |
+| `Ctrl-u` | Delete to the start of the line; at the start of a line, join the previous line |
 | `Esc` / `Ctrl-c` | Cancel |
 
 In the default editor, Up/Down move through wrapped rows and explicit newlines.
