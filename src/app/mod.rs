@@ -1347,6 +1347,9 @@ pub struct App {
     pub comment_vim_enabled: bool,
     /// Config `q_quits`: restore bare `q` as a quit key in review modes.
     pub q_quits: bool,
+    /// Config `advance_on_reviewed`: after `r`/`R` marks a file or hunk
+    /// reviewed, move to the next one still unreviewed.
+    pub advance_on_reviewed: bool,
     /// Config `copy_on_quit`: clipboard behavior of `:wq` / `:x` / `ZZ`.
     pub copy_on_quit: CopyOnQuit,
     /// Spaces inserted by Tab while typing in the vim comment box (config

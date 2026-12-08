@@ -140,6 +140,9 @@ While hiding, `r` becomes a burn-down loop: marking the file you are reading mov
 you to the next unreviewed file, wrapping at the end. A hidden file cannot be
 un-reviewed, because `r` can no longer reach it — `:set reviewed` brings it back.
 Start a session with them hidden via `show_reviewed = false` in `config.toml`.
+To get the same move-on while reviewed files stay visible, set
+`advance_on_reviewed = true`: `r` then lands on the next unreviewed file and `R`
+on the next unreviewed hunk.
 
 ### Search
 

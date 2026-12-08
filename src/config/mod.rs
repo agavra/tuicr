@@ -286,6 +286,9 @@ pub struct AppConfig {
     /// Restore the legacy bare `q` quit binding in review modes.
     /// Defaults to false.
     pub q_quits: Option<bool>,
+    /// After `r`/`R` marks a file or hunk reviewed, move to the next one
+    /// still unreviewed. Defaults to false.
+    pub advance_on_reviewed: Option<bool>,
     /// What `:wq` / `:x` / `ZZ` do about copying the review to the clipboard
     /// when comments exist: `"ask"` (the default) prompts on `:wq` and copies
     /// on `ZZ`, `"always"` copies without asking, `"never"` quits without
@@ -386,6 +389,7 @@ const KNOWN_KEYS: &[&str] = &[
     "mouse_scroll_lines",
     "comment_vim",
     "q_quits",
+    "advance_on_reviewed",
     "copy_on_quit",
     "comment_tab_width",
     "leader",
@@ -832,6 +836,7 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
         mouse_scroll_lines: read_mouse_scroll_lines(table, &mut warnings),
         comment_vim: read_bool(table, "comment_vim", &mut warnings),
         q_quits: read_bool(table, "q_quits", &mut warnings),
+        advance_on_reviewed: read_bool(table, "advance_on_reviewed", &mut warnings),
         copy_on_quit: read_enum(
             table,
             "copy_on_quit",
@@ -2294,6 +2299,21 @@ mod tests {
             outcome.warnings[0],
             "Warning: Config key 'q_quits' must be a boolean; ignoring value"
         );
+    }
+
+    // advance_on_reviewed
+
+    #[test]
+    fn should_parse_advance_on_reviewed() {
+        let outcome = parse_config("advance_on_reviewed = true\n");
+        assert_eq!(
+            outcome
+                .config
+                .as_ref()
+                .and_then(|cfg| cfg.advance_on_reviewed),
+            Some(true)
+        );
+        assert!(outcome.warnings.is_empty());
     }
 
     // copy_on_quit

@@ -359,6 +359,7 @@ impl App {
         self.collapse_override.remove(&path);
         if let Some(review) = self.session.get_file_mut(&path) {
             review.reviewed = !review.reviewed;
+            let reviewed = review.reviewed;
             self.dirty = true;
 
             // Update current_file_idx before rebuilding annotations:
@@ -379,6 +380,14 @@ impl App {
                 return;
             }
 
+            if reviewed
+                && self.advance_on_reviewed
+                && let Some(next) = self.next_unreviewed_file(file_idx)
+            {
+                self.jump_to_file(next);
+                return;
+            }
+
             if adjust_cursor {
                 let header_line = self.calculate_file_scroll_offset(file_idx);
                 self.diff_state.cursor_line = header_line;
@@ -391,14 +400,7 @@ impl App {
     /// next file still visible after it, wrapping to the first, or the overview
     /// when the queue is empty.
     fn advance_past_hidden_file(&mut self, file_idx: usize) {
-        let visible = self.filtered_file_indices();
-        let target = visible
-            .iter()
-            .find(|&&idx| idx > file_idx)
-            .or_else(|| visible.first())
-            .copied();
-
-        match target {
+        match self.next_unreviewed_file(file_idx) {
             Some(idx) => self.jump_to_file(idx),
             None => {
                 // Nothing left to review. Park at the overview so the diff
@@ -411,6 +413,39 @@ impl App {
                 self.set_message("All files reviewed \u{00b7} :set reviewed shows them again");
             }
         }
+    }
+
+    /// The next file after `file_idx` that is on screen and not reviewed,
+    /// wrapping to the first such file.
+    fn next_unreviewed_file(&self, file_idx: usize) -> Option<usize> {
+        let pending: Vec<usize> = self
+            .filtered_file_indices()
+            .into_iter()
+            .filter(|&idx| {
+                !self
+                    .session
+                    .is_file_reviewed(self.diff_files[idx].display_path())
+            })
+            .collect();
+        pending
+            .iter()
+            .find(|&&idx| idx > file_idx)
+            .or_else(|| pending.first())
+            .copied()
+    }
+
+    /// The first unreviewed hunk on screen after `(file_idx, hunk_idx)`.
+    ///
+    /// Walks `diff_files` rather than `line_annotations`: single-file view
+    /// only annotates the current file, so the next file's hunks are not there.
+    fn next_unreviewed_hunk(&self, file_idx: usize, hunk_idx: usize) -> Option<(usize, usize)> {
+        self.filtered_file_indices()
+            .into_iter()
+            .filter(|&idx| idx >= file_idx && !self.should_collapse_file(idx))
+            .flat_map(|idx| (0..self.diff_files[idx].hunks.len()).map(move |hunk| (idx, hunk)))
+            .find(|&(idx, hunk)| {
+                (idx, hunk) > (file_idx, hunk_idx) && !self.is_hunk_reviewed(idx, hunk)
+            })
     }
 
     fn hunk_at_cursor(&self) -> Option<(usize, usize)> {
@@ -653,7 +688,18 @@ impl App {
         let reviewed = review.toggle_hunk_reviewed(key);
         self.dirty = true;
         self.rebuild_annotations();
+        let (file_idx, hunk_idx) = if reviewed && self.advance_on_reviewed {
+            self.next_unreviewed_hunk(file_idx, hunk_idx)
+                .unwrap_or((file_idx, hunk_idx))
+        } else {
+            (file_idx, hunk_idx)
+        };
+        let switched_file = file_idx != self.diff_state.current_file_idx;
         self.diff_state.current_file_idx = file_idx;
+        if switched_file && self.is_single_file_view {
+            // Single-file view only annotates the current file.
+            self.rebuild_annotations();
+        }
         if let Some(tree_idx) = self.file_idx_to_tree_idx(file_idx) {
             self.file_list_state.select(tree_idx);
         }
