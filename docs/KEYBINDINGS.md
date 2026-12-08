@@ -228,7 +228,8 @@ take over the screen and tuicr reloads the diff once they exit. Windowed editors
 (`code`, `cursor`, `zed`, `subl`, …) open in their own window while tuicr stays on
 screen; reload with `:e` after editing. Adding `--wait` to the editor command opts a
 windowed editor back into the blocking behaviour. Set the `editor` config key to
-override `$EDITOR`.
+override `$EDITOR`; a leading `~/` in the executable path expands against the home
+directory.
 
 In PR review `e` opens the revision under review, not whatever the checkout
 happens to hold. When the local file *is* that revision you get the real file and

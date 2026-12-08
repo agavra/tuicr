@@ -55,6 +55,7 @@ impl EditorCommand {
     ///
     /// The command is split with shell-like quoting rules,
     /// but it is still executed directly without a shell.
+    /// A leading `~/` in the executable path expands against the home directory.
     /// Known editors receive their line-navigation syntax;
     /// unknown editors receive only the path.
     ///
@@ -65,7 +66,9 @@ impl EditorCommand {
         let mut parts = shlex::split(editor)
             .filter(|parts| !parts.is_empty())
             .unwrap_or_else(|| vec!["vi".to_string()]);
-        let program = parts.remove(0);
+        let program = crate::expand_tilde(&parts.remove(0))
+            .to_string_lossy()
+            .into_owned();
         let mut args: Vec<OsString> = parts.into_iter().map(OsString::from).collect();
 
         match (editor_family(&program), target.line) {
@@ -541,5 +544,24 @@ mod tests {
     fn missing_env_and_config_fall_back_to_vi() {
         let command = EditorCommand::from_editor(&resolve_editor(None, ""), &target(None));
         assert_eq!(command.program, "vi");
+    }
+
+    #[test]
+    fn from_editor_expands_tilde_only_in_program() {
+        let dirs = directories::BaseDirs::new().expect("home directory");
+        let command = EditorCommand::from_editor("~/bin/nvim -u ~/init.lua", &target(Some(42)));
+        assert!(
+            !command.program.starts_with("~/"),
+            "program was not expanded: {}",
+            command.program
+        );
+        assert_eq!(
+            Path::new(&command.program),
+            dirs.home_dir().join("bin/nvim")
+        );
+        assert_eq!(
+            args(&command),
+            vec!["-u", "~/init.lua", "+42", "/repo/src/main.rs"]
+        );
     }
 }

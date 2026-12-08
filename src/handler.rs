@@ -809,12 +809,7 @@ fn handle_export_to_file(app: &mut App, path: &str) {
         app.set_warning("Usage: :file <path>");
         return;
     }
-    let path = match path.strip_prefix("~/") {
-        Some(rest) => directories::BaseDirs::new()
-            .map(|dirs| dirs.home_dir().join(rest))
-            .unwrap_or_else(|| path.into()),
-        None => path.into(),
-    };
+    let path = crate::expand_tilde(path);
     let slug = app.session_slug();
     match export_to_file(
         &app.session,
