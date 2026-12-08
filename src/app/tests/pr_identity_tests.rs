@@ -352,3 +352,51 @@ fn should_keep_reloaded_pr_session_path_active_before_autosave() {
     assert!(texts.contains(&"app draft".to_string()), "{texts:?}");
     assert!(texts.contains(&"other tui draft".to_string()), "{texts:?}");
 }
+
+// #1035: a reload only re-opens collapsed folders whose diff changed.
+#[test]
+fn should_keep_unchanged_folders_collapsed_on_pr_reload() {
+    let _reviews = TestReviewsDir::new();
+    let key = ghe_key();
+    let mut app = build_pr_app(pr_session(&key, "draft"));
+    let file = |path: &str, content_hash: u64| DiffFile {
+        old_path: None,
+        new_path: Some(PathBuf::from(path)),
+        status: crate::model::FileStatus::Added,
+        hunks: Vec::new(),
+        is_binary: false,
+        is_too_large: false,
+        is_commit_message: false,
+        content_hash,
+    };
+    app.diff_files = vec![
+        file("changed/a.rs", 1),
+        file("grown/a.rs", 1),
+        file("kept/nested/a.rs", 1),
+        file("open/a.rs", 1),
+    ];
+    app.expand_all_dirs();
+    for dir in ["changed", "grown", "kept", "kept/nested"] {
+        app.toggle_directory(dir);
+    }
+
+    app.apply_same_head_pr_reload(crate::forge::pr_open::OpenedPullRequest {
+        details: test_details(&key),
+        diff_files: vec![
+            file("changed/a.rs", 2),
+            file("grown/a.rs", 1),
+            file("grown/b.rs", 1),
+            file("kept/nested/a.rs", 1),
+            file("open/a.rs", 2),
+        ],
+        session: app.session.clone(),
+        key: key.clone(),
+        commits: Vec::new(),
+        review_metadata: Default::default(),
+        pr_info: crate::forge::traits::PullRequestInfo::from_details(test_details(&key)),
+    });
+
+    let mut expanded: Vec<_> = app.expanded_dirs.iter().cloned().collect();
+    expanded.sort();
+    assert_eq!(expanded, ["changed", "grown", "open"]);
+}

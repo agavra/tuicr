@@ -1063,6 +1063,7 @@ fn should_keep_selected_pr_diff_on_same_head_reload_and_refresh_cumulative_cache
         range: (1, 1),
         started_at: Instant::now(),
         anchor: None,
+        collapsed_dirs: Vec::new(),
     };
     app.finish_pr_range_reload(&range_request, structured_patch(first_hunk_patch()))
         .unwrap();
@@ -1205,6 +1206,7 @@ fn should_refresh_the_cumulative_cache_on_an_unchanged_identity_reload() {
         range: (2, 2),
         started_at: Instant::now(),
         anchor: None,
+        collapsed_dirs: Vec::new(),
     };
     app.finish_pr_range_reload(&range_request, structured_patch(first_hunk_patch()))
         .unwrap();
@@ -1394,6 +1396,7 @@ fn should_preserve_hunk_marks_hidden_by_pr_range_diff() {
         range: (1, 1),
         started_at: Instant::now(),
         anchor: None,
+        collapsed_dirs: Vec::new(),
     };
     app.finish_pr_range_reload(&request, structured_patch(first_hunk_patch()))
         .unwrap();
@@ -3831,6 +3834,7 @@ fn open_narrowed_pr() -> (
         range: (2, 2),
         started_at: Instant::now(),
         anchor: None,
+        collapsed_dirs: Vec::new(),
     };
     app.finish_pr_range_reload(&request, structured_patch(first_hunk_patch()))
         .unwrap();
@@ -4233,6 +4237,7 @@ fn should_carry_a_retained_commit_message_review_to_a_new_head() {
             range: (1, 1),
             started_at: Instant::now(),
             anchor: None,
+            collapsed_dirs: Vec::new(),
         };
         app.finish_pr_range_reload(&request, structured_patch(patch))
             .unwrap();
@@ -4422,6 +4427,7 @@ fn late_range_request(
         range,
         started_at: Instant::now(),
         anchor: None,
+        collapsed_dirs: Vec::new(),
     }
 }
 

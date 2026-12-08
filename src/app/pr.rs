@@ -423,6 +423,7 @@ impl App {
             range,
             started_at: Instant::now(),
             anchor,
+            collapsed_dirs: Vec::new(),
         };
         // A fresh toggle supersedes any in-flight fetch.
         self.pr_range_reload_state = Some(request.clone());
@@ -509,6 +510,8 @@ impl App {
             return;
         }
         self.pr_range_reload_state = None;
+        // The stored request also knows which folders to leave collapsed.
+        let request = in_flight.unwrap_or(request);
 
         match result {
             Ok(patches) => {
@@ -551,6 +554,7 @@ impl App {
         // PR session, so registration must not prune them.
         Self::register_diff_files(&mut self.session, &self.diff_files, true);
         self.rebuild_pr_diff_view(true);
+        self.collapse_dirs(&request.collapsed_dirs);
 
         if let Some(anchor) = &request.anchor {
             self.restore_pr_cursor_to_anchor(anchor);
@@ -698,7 +702,7 @@ impl App {
                 self.show_pr_comments,
             );
             let previous_message = self.message.clone();
-            self.enter_pr_diff_mode(backend, opened)?;
+            self.enter_reloaded_pr_head(backend, opened)?;
             self.spawn_pr_threads_fetch(&details_for_threads, local_checkout);
             if self.message == previous_message {
                 self.set_message("Reloaded PR at new head".to_string());
@@ -793,6 +797,7 @@ impl App {
                 .map(|c| &c.oid)
                 .eq(self.pr_commits.iter().map(|c| &c.oid)));
         self.set_pr_last_reviewed_commit_from_metadata(&opened.commits, &opened.review_metadata);
+        let collapsed = self.unchanged_collapsed_dirs(&opened.diff_files);
         // Keep the active base in sync even when the head has not changed.
         if let DiffSource::PullRequest(pr) = &mut self.diff_source {
             pr.base_sha = opened.details.base_sha.clone();
@@ -823,7 +828,25 @@ impl App {
         }
         self.sort_files_by_directory(true);
         self.expand_all_dirs();
+        self.collapse_dirs(&collapsed);
         self.rebuild_annotations();
+    }
+
+    /// Switch to the new head found by a reload, leaving unchanged folders
+    /// collapsed.
+    fn enter_reloaded_pr_head(
+        &mut self,
+        backend: Box<dyn ForgeBackend>,
+        opened: crate::forge::pr_open::OpenedPullRequest,
+    ) -> Result<()> {
+        let collapsed = self.unchanged_collapsed_dirs(&opened.diff_files);
+        self.enter_pr_diff_mode(backend, opened)?;
+        self.collapse_dirs(&collapsed);
+        // A narrowed selection rebuilds the tree again once its diff lands.
+        if let Some(request) = &mut self.pr_range_reload_state {
+            request.collapsed_dirs = collapsed;
+        }
+        Ok(())
     }
 
     /// Synchronous reload. Production code uses `spawn_pr_reload` for the
@@ -878,7 +901,7 @@ impl App {
             // Save the old-head session before switching so drafts persist.
             let details_for_threads = opened.details.clone();
             let opened = self.opened_pr_with_new_head_session(opened)?;
-            self.enter_pr_diff_mode(backend, opened)?;
+            self.enter_reloaded_pr_head(backend, opened)?;
             // Fetch threads against the new head; old-head threads stay
             // tied to the old session and are dropped here.
             self.spawn_pr_threads_fetch(&details_for_threads, local_checkout.clone());

@@ -1,0 +1,14 @@
+diff --git a/internal/api/handler.rs b/internal/api/handler.rs
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/internal/api/handler.rs
+@@ -0,0 +1 @@
++// handler v1
+diff --git a/internal/storage/db.rs b/internal/storage/db.rs
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/internal/storage/db.rs
+@@ -0,0 +1 @@
++// storage

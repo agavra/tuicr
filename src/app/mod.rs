@@ -958,6 +958,8 @@ pub struct PrRangeReloadRequest {
     pub range: (usize, usize),
     pub started_at: Instant,
     pub anchor: Option<PrCursorAnchor>,
+    /// Folders to leave collapsed when the range diff replaces the tree.
+    pub collapsed_dirs: Vec<String>,
 }
 
 /// Result delivered from the PR range re-fetch background thread.
