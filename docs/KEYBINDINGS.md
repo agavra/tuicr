@@ -229,7 +229,11 @@ take over the screen and tuicr reloads the diff once they exit. Windowed editors
 screen; reload with `:e` after editing. Adding `--wait` to the editor command opts a
 windowed editor back into the blocking behaviour. Set the `editor` config key to
 override `$EDITOR`; a leading `~/` in the executable path expands against the home
-directory.
+directory, and `{file}` / `{line}` placeholders let any editor or wrapper receive
+the file path and line number (`{line}` defaults to `1` when no line is focused).
+Never put `{file}` inside an argument parsed as a command or script (`sh -c`,
+vim `+cmd`/`-c`, `emacs --eval`); pass it as its own argument (for example
+`sh -c '… "$1"' _ {file}`) so untrusted PR file names are never executed.
 
 In PR review `e` opens the revision under review, not whatever the checkout
 happens to hold. When the local file *is* that revision you get the real file and

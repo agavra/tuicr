@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -56,12 +56,17 @@ impl EditorCommand {
     /// The command is split with shell-like quoting rules,
     /// but it is still executed directly without a shell.
     /// A leading `~/` in the executable path expands against the home directory.
-    /// Known editors receive their line-navigation syntax;
-    /// unknown editors receive only the path.
+    /// When any argument contains `{file}` or `{line}`, those placeholders are
+    /// expanded in place (`{line}` defaults to `1` when no line is focused, and
+    /// the file path is appended if `{file}` is omitted). Otherwise, known
+    /// editors receive their line-navigation syntax and unknown editors receive
+    /// only the path.
     ///
     /// For example,
     /// `vim -f` with line 42 becomes `vim -f +42 /repo/src/main.rs`,
-    /// while `code` becomes `code --goto /repo/src/main.rs:42`.
+    /// `code` becomes `code --goto /repo/src/main.rs:42`,
+    /// and `my-editor --line {line} {file}` becomes
+    /// `my-editor --line 42 /repo/src/main.rs`.
     pub fn from_editor(editor: &str, target: &EditorTarget) -> Self {
         let mut parts = shlex::split(editor)
             .filter(|parts| !parts.is_empty())
@@ -69,6 +74,21 @@ impl EditorCommand {
         let program = crate::expand_tilde(&parts.remove(0))
             .to_string_lossy()
             .into_owned();
+
+        let has_file = parts.iter().any(|arg| arg.contains("{file}"));
+        let has_line = parts.iter().any(|arg| arg.contains("{line}"));
+        if has_file || has_line {
+            let line = target.line.unwrap_or(1).to_string();
+            let mut args: Vec<OsString> = parts
+                .iter()
+                .map(|arg| expand_template_arg(arg, target.path.as_os_str(), &line))
+                .collect();
+            if !has_file {
+                args.push(target.path.as_os_str().to_os_string());
+            }
+            return Self { program, args };
+        }
+
         let mut args: Vec<OsString> = parts.into_iter().map(OsString::from).collect();
 
         match (editor_family(&program), target.line) {
@@ -258,6 +278,18 @@ fn resolve_editor(editor_override: Option<&str>, env_editor: &str) -> String {
         .filter(|editor| !editor.trim().is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| env_editor.to_string())
+}
+
+fn expand_template_arg(arg: &str, path: &OsStr, line: &str) -> OsString {
+    let mut out = OsString::new();
+    let mut rest = arg;
+    while let Some(pos) = rest.find("{file}") {
+        out.push(rest[..pos].replace("{line}", line));
+        out.push(path);
+        rest = &rest[pos + "{file}".len()..];
+    }
+    out.push(rest.replace("{line}", line));
+    out
 }
 
 fn editor_family(program: &str) -> EditorFamily {
@@ -563,5 +595,73 @@ mod tests {
             args(&command),
             vec!["-u", "~/init.lua", "+42", "/repo/src/main.rs"]
         );
+    }
+
+    #[test]
+    fn template_placeholders_work_for_unknown_editors() {
+        let plus = EditorCommand::from_editor("tuicr-editor +{line} {file}", &target(Some(42)));
+        assert_eq!(plus.program, "tuicr-editor");
+        assert_eq!(args(&plus), vec!["+42", "/repo/src/main.rs"]);
+
+        let combined = EditorCommand::from_editor("zed {file}:{line}", &target(Some(42)));
+        assert_eq!(combined.program, "zed");
+        assert_eq!(args(&combined), vec!["/repo/src/main.rs:42"]);
+    }
+
+    #[test]
+    fn template_line_defaults_to_one_when_missing() {
+        let command =
+            EditorCommand::from_editor("project-tools editor --line {line} {file}", &target(None));
+        assert_eq!(
+            args(&command),
+            vec!["editor", "--line", "1", "/repo/src/main.rs"]
+        );
+    }
+
+    #[test]
+    fn template_with_line_only_appends_file() {
+        let command = EditorCommand::from_editor("tuicr-editor +{line}", &target(Some(42)));
+        assert_eq!(command.program, "tuicr-editor");
+        assert_eq!(args(&command), vec!["+42", "/repo/src/main.rs"]);
+    }
+
+    #[test]
+    fn template_with_file_only_suppresses_builtin_line_syntax() {
+        let command = EditorCommand::from_editor("vim {file} -R", &target(Some(42)));
+        assert_eq!(command.program, "vim");
+        assert_eq!(args(&command), vec!["/repo/src/main.rs", "-R"]);
+    }
+
+    #[test]
+    fn template_expands_single_pass_around_file_and_line() {
+        let tricky = EditorTarget {
+            path: PathBuf::from("/repo/{line}/{file}.rs"),
+            line: Some(7),
+            label: "{line}/{file}.rs".to_string(),
+        };
+        let command = EditorCommand::from_editor("my-ed --arg={line}:{file}:{line}", &tricky);
+        assert_eq!(args(&command), vec!["--arg=7:/repo/{line}/{file}.rs:7"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn template_preserves_non_utf8_paths() {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = OsStr::from_bytes(b"/repo/\xff/main.rs");
+        let tricky = EditorTarget {
+            path: PathBuf::from(raw),
+            line: Some(9),
+            label: "main.rs".to_string(),
+        };
+        let command = EditorCommand::from_editor("my-ed {file}:{line}", &tricky);
+        assert_eq!(command.args.len(), 1);
+        assert_eq!(command.args[0].as_bytes(), b"/repo/\xff/main.rs:9");
+    }
+
+    #[test]
+    fn template_does_not_expand_program_token() {
+        let command = EditorCommand::from_editor("{file}", &target(Some(42)));
+        assert_eq!(command.program, "{file}");
+        assert_eq!(args(&command), vec!["/repo/src/main.rs"]);
     }
 }
