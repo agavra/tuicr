@@ -68,8 +68,10 @@ const SERVER_URL_ENV_VAR: &str = "AZURE_DEVOPS_SERVER_URL";
 pub enum AzHttpError {
     /// The transport itself is unavailable (e.g. `az` not installed).
     Missing(String),
-    /// 401/403 — authentication or authorization failure.
+    /// 401 — missing, expired or rejected credentials.
     Auth(String),
+    /// 403 — signed in, but not allowed to do this.
+    Forbidden(String),
     /// Any other non-2xx status or transport error.
     Failed { status: Option<u16>, body: String },
 }
@@ -155,6 +157,12 @@ impl AzHttp for PatHttp {
                 .header("Authorization", self.auth_header.as_str())
                 .header("Content-Type", "application/json")
                 .send(body.unwrap_or("")),
+            "PATCH" => self
+                .agent
+                .patch(url)
+                .header("Authorization", self.auth_header.as_str())
+                .header("Content-Type", "application/json")
+                .send(body.unwrap_or("")),
             other => {
                 return Err(AzHttpError::Failed {
                     status: None,
@@ -188,8 +196,10 @@ impl AzHttp for PatHttp {
                 body: text,
                 continuation_token,
             })
-        } else if status == 401 || status == 403 {
+        } else if status == 401 {
             Err(AzHttpError::Auth(text))
+        } else if status == 403 {
+            Err(AzHttpError::Forbidden(text))
         } else {
             Err(AzHttpError::Failed {
                 status: Some(status),
@@ -247,7 +257,9 @@ impl From<CommandOutputError> for AzHttpError {
                     .to_string(),
             ),
             CommandOutputErrorKind::SpawnFailed | CommandOutputErrorKind::Unsuccessful => {
-                if looks_like_az_auth_failure(&error.stderr) {
+                if looks_like_az_forbidden(&error.stderr) {
+                    Self::Forbidden(error.stderr)
+                } else if looks_like_az_auth_failure(&error.stderr) {
                     Self::Auth(error.stderr)
                 } else {
                     Self::Failed {
@@ -258,6 +270,11 @@ impl From<CommandOutputError> for AzHttpError {
             }
         }
     }
+}
+
+fn looks_like_az_forbidden(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("forbidden") || lower.contains("403")
 }
 
 fn looks_like_az_auth_failure(stderr: &str) -> bool {
@@ -943,6 +960,36 @@ impl ForgeBackend for AzureDevOpsBackend {
         })();
         result.map_err(|err| receipts.into_error(err))
     }
+
+    fn can_set_draft_state(&self) -> bool {
+        true
+    }
+
+    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<Option<String>> {
+        let url = format!(
+            "{}/pullRequests/{}",
+            git_api_base(&pr.repository),
+            pr.number
+        );
+        let body = json!({ "isDraft": draft }).to_string();
+        let output = self
+            .http
+            .request("PATCH", &with_api_version(&url), Some(&body))
+            .map_err(|err| match err {
+                AzHttpError::Forbidden(_) => TuicrError::Forge(
+                    "Cannot change draft state: you lack permission to edit this pull request."
+                        .to_string(),
+                ),
+                err => map_http_error(err, &pr.repository.host),
+            })?;
+        let updated: AzPullRequest = serde_json::from_str(&output)?;
+        if updated.is_draft != draft {
+            return Err(TuicrError::Forge(
+                "Azure DevOps did not change the pull request's draft state.".to_string(),
+            ));
+        }
+        Ok(None)
+    }
 }
 
 fn capture_thread_id(output: &str, first: &mut u64) {
@@ -979,6 +1026,10 @@ fn map_http_error(error: AzHttpError, host: &str) -> TuicrError {
             };
             TuicrError::Forge(format!("{hint}\n{}", trim_detail(&detail)))
         }
+        AzHttpError::Forbidden(detail) => TuicrError::Forge(format!(
+            "Azure DevOps denied the request (HTTP 403): your account lacks permission for it.\n{}",
+            trim_detail(&detail)
+        )),
         AzHttpError::Failed { status, body } => {
             let status = status.map(|s| format!(" (HTTP {s})")).unwrap_or_default();
             TuicrError::Forge(format!(
@@ -2413,5 +2464,92 @@ mod tests {
         let calls = shared.0.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert!(calls[0].1.contains("connectionData"));
+    }
+
+    // ---- set_draft_state ----
+
+    fn set_draft_with(
+        draft: bool,
+        response_is_draft: bool,
+    ) -> (Result<Option<String>>, SharedHttp) {
+        let shared = SharedHttp::new(vec![
+            json!({ "pullRequestId": 42, "isDraft": response_is_draft }).to_string(),
+        ]);
+        let backend =
+            AzureDevOpsBackend::with_transport(Some(azure_repo()), Box::new(shared.clone()));
+        (backend.set_draft_state(&pr_details(), draft), shared)
+    }
+
+    #[test]
+    fn should_patch_is_draft_false_when_marking_ready() {
+        let (result, shared) = set_draft_with(false, false);
+        result.unwrap();
+        let calls = shared.0.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let (method, url, body) = &calls[0];
+        assert_eq!(method, "PATCH");
+        assert_eq!(
+            url,
+            "https://dev.azure.com/myorg/myproject/_apis/git/repositories/myrepo/pullRequests/42?api-version=7.1"
+        );
+        let body: serde_json::Value = serde_json::from_str(body.as_deref().unwrap()).unwrap();
+        assert_eq!(body, json!({ "isDraft": false }));
+    }
+
+    #[test]
+    fn should_patch_is_draft_true_when_converting_to_draft() {
+        let (result, shared) = set_draft_with(true, true);
+        result.unwrap();
+        let calls = shared.0.calls.lock().unwrap();
+        let body: serde_json::Value = serde_json::from_str(calls[0].2.as_deref().unwrap()).unwrap();
+        assert_eq!(body, json!({ "isDraft": true }));
+    }
+
+    #[test]
+    fn should_report_when_azure_leaves_the_draft_state_unchanged() {
+        let (result, _) = set_draft_with(false, true);
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains("did not change"), "{err}");
+    }
+
+    fn set_draft_failing_with(error: AzHttpError) -> TuicrError {
+        struct Failing(AzHttpError);
+        impl AzHttp for Failing {
+            fn request(&self, _: &str, _: &str, _: Option<&str>) -> AzHttpResult<String> {
+                Err(self.0.clone())
+            }
+        }
+        let backend =
+            AzureDevOpsBackend::with_transport(Some(azure_repo()), Box::new(Failing(error)));
+        backend.set_draft_state(&pr_details(), false).unwrap_err()
+    }
+
+    #[test]
+    fn should_report_missing_permission_when_azure_forbids_the_draft_change() {
+        let err = set_draft_failing_with(AzHttpError::Forbidden("TF401027".to_string()));
+        assert!(err.to_string().contains("you lack permission"), "{err}");
+    }
+
+    #[test]
+    fn should_blame_credentials_when_azure_rejects_the_draft_change_as_unauthorized() {
+        let err = set_draft_failing_with(AzHttpError::Auth("Unauthorized".to_string()));
+        let msg = err.to_string();
+        assert!(!msg.contains("lack permission"), "{msg}");
+        assert!(msg.contains("PAT"), "{msg}");
+    }
+
+    #[test]
+    fn should_classify_a_forbidden_az_cli_failure_apart_from_auth() {
+        let error = CommandOutputError {
+            kind: CommandOutputErrorKind::Unsuccessful,
+            status: Some(1),
+            stderr:
+                "ERROR: Forbidden(TF401027: You need the Git 'PullRequestContribute' permission)"
+                    .to_string(),
+        };
+        assert!(matches!(
+            AzHttpError::from(error),
+            AzHttpError::Forbidden(_)
+        ));
     }
 }

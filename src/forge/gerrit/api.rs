@@ -72,8 +72,10 @@ const MAGIC_PREFIX: &str = ")]}'";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GerritHttpError {
-    /// 401/403 — authentication or authorization failure.
+    /// 401 — missing or rejected credentials.
     Auth(String),
+    /// 403 — signed in, but not allowed to do this.
+    Forbidden(String),
     /// Any other non-2xx status or transport error.
     Failed { status: Option<u16>, body: String },
 }
@@ -201,8 +203,10 @@ impl GerritHttp for HttpsGerrit {
 
         if (200..300).contains(&status) {
             Ok(text)
-        } else if status == 401 || status == 403 {
+        } else if status == 401 {
             Err(GerritHttpError::Auth(text))
+        } else if status == 403 {
+            Err(GerritHttpError::Forbidden(text))
         } else {
             Err(GerritHttpError::Failed {
                 status: Some(status),
@@ -721,6 +725,33 @@ impl ForgeBackend for GerritBackend {
         Ok(())
     }
 
+    fn can_set_draft_state(&self) -> bool {
+        true
+    }
+
+    /// Gerrit's draft is work in progress (WIP), toggled by `/wip` and `/ready`.
+    fn set_draft_state(&self, pr: &PullRequestDetails, draft: bool) -> Result<Option<String>> {
+        if !self.http.is_authenticated() {
+            return Err(TuicrError::Forge(format!(
+                "Changing a Gerrit change's work-in-progress state needs credentials. Set \
+                 {USER_ENV_VAR} and {PASSWORD_ENV_VAR} (Settings → HTTP Credentials in Gerrit)."
+            )));
+        }
+        let action = if draft { "wip" } else { "ready" };
+        let path = format!("/changes/{}/{action}", pr.number);
+        self.http
+            .request("POST", &self.url(&pr.repository, &path), Some("{}"))
+            .map_err(|err| match err {
+                GerritHttpError::Forbidden(detail) => TuicrError::Forge(format!(
+                    "Cannot change draft state: Gerrit lets only the change owner (or a user \
+                     with the Toggle Work In Progress permission) do this.\n{}",
+                    trim_detail(&detail)
+                )),
+                err => map_http_error(err, &web_base(&pr.repository)),
+            })?;
+        Ok(None)
+    }
+
     fn list_pull_request_commits(&self, pr: &PullRequestDetails) -> Result<Vec<PullRequestCommit>> {
         // A Gerrit change is one commit per patch set, and the pinned details
         // already describe it, so there is nothing to refetch.
@@ -1001,6 +1032,15 @@ fn map_http_error(error: GerritHttpError, server: &str) -> TuicrError {
             };
             TuicrError::Forge(format!("{hint}\n{}", trim_detail(&detail)))
         }
+        // Anonymous callers get 403 for some writes, so only blame
+        // permissions when credentials were sent.
+        GerritHttpError::Forbidden(detail) if credentials_from_env().is_none() => {
+            map_http_error(GerritHttpError::Auth(detail), server)
+        }
+        GerritHttpError::Forbidden(detail) => TuicrError::Forge(format!(
+            "Gerrit denied the request (HTTP 403): your account lacks permission for it.\n{}",
+            trim_detail(&detail)
+        )),
         GerritHttpError::Failed { status, body } => {
             let status = status.map(|s| format!(" (HTTP {s})")).unwrap_or_default();
             TuicrError::Forge(format!(
@@ -2553,5 +2593,74 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("local clone"), "{err}");
+    }
+
+    // ---- set_draft_state ----
+
+    #[test]
+    fn should_post_ready_when_marking_a_wip_change_ready() {
+        let (backend, fake) = backend_with(true, vec![""]);
+        backend.set_draft_state(&details(), false).unwrap();
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(
+            calls[0].1.ends_with("/a/changes/3965/ready"),
+            "{}",
+            calls[0].1
+        );
+    }
+
+    #[test]
+    fn should_post_wip_when_converting_to_draft() {
+        let (backend, fake) = backend_with(true, vec![""]);
+        backend.set_draft_state(&details(), true).unwrap();
+        assert!(fake.calls()[0].1.ends_with("/a/changes/3965/wip"));
+    }
+
+    #[test]
+    fn should_require_credentials_to_change_wip_state() {
+        let (backend, fake) = backend_with(false, vec![]);
+        let err = backend.set_draft_state(&details(), false).unwrap_err();
+        assert!(err.to_string().contains("needs credentials"), "{err}");
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn should_explain_owner_only_when_gerrit_forbids_the_toggle() {
+        struct Forbidden;
+        impl GerritHttp for Forbidden {
+            fn username(&self) -> Option<&str> {
+                Some("me")
+            }
+            fn request(&self, _: &str, _: &str, _: Option<&str>) -> GerritHttpResult<String> {
+                Err(GerritHttpError::Forbidden(
+                    "not permitted: toggle work in progress state".to_string(),
+                ))
+            }
+        }
+        let backend = GerritBackend::with_transport(Some(gerrit_repo()), Box::new(Forbidden));
+        let err = backend.set_draft_state(&details(), false).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("only the change owner"), "{msg}");
+        assert!(msg.contains("not permitted"), "{msg}");
+    }
+
+    #[test]
+    fn should_blame_credentials_not_ownership_when_gerrit_rejects_them() {
+        struct Unauthorized;
+        impl GerritHttp for Unauthorized {
+            fn username(&self) -> Option<&str> {
+                Some("me")
+            }
+            fn request(&self, _: &str, _: &str, _: Option<&str>) -> GerritHttpResult<String> {
+                Err(GerritHttpError::Auth("Unauthorized".to_string()))
+            }
+        }
+        let backend = GerritBackend::with_transport(Some(gerrit_repo()), Box::new(Unauthorized));
+        let err = backend.set_draft_state(&details(), false).unwrap_err();
+        let msg = err.to_string();
+        assert!(!msg.contains("change owner"), "{msg}");
+        assert!(msg.contains("HTTP Credentials"), "{msg}");
     }
 }
