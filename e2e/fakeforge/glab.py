@@ -6,7 +6,9 @@ and served back ONLY by GET .../draft_notes (drafts are hidden from /discussions
 POSTs of published notes/discussions, approve and the request-changes GraphQL mutation (for octo/demo !1 only; any
 other GraphQL call is unexpected) are only logged.
 Knobs (env): E2E_GL_DISCUSSIONS=<json file> served as /discussions page 1;
-E2E_GL_DIFFS=<json file> replaces the MR diffs; E2E_GL_FAIL_FLAG=<file>: while it exists a
+E2E_GL_DIFFS=<json file> replaces the MR diffs, served `per_page` rows at a time like GitLab;
+E2E_GL_DIFFS_MAX_PER_PAGE=<n>: a /diffs call asking for more rows per page fails with HTTP 500, as on some self-hosted
+instances; E2E_GL_FAIL_FLAG=<file>: while it exists a
 draft_notes POST fails once one draft is stored; E2E_GL_FILES=<dir>: raw file contents
 (default: data/github/contents).
 """
@@ -65,8 +67,7 @@ def handle(f: Fake) -> None:
     if rest == "merge_requests/1":
         f.serve("mr.json")
     if rest == "merge_requests/1/diffs":
-        diffs = os.environ.get("E2E_GL_DIFFS")
-        f.out(open(diffs).read() if diffs else f.load("mr_diffs.json")) if first_page else f.out("[]")
+        return mr_diffs(f, query)
     if rest == "merge_requests/1/commits":
         f.serve("mr_commits.json") if first_page else f.out("[]")
     if rest == "merge_requests/1/versions":
@@ -93,6 +94,18 @@ def handle(f: Fake) -> None:
                 f.out(open(p).read())
         f.unexpected("file/commit lookup " + ep)
     f.unexpected("rest " + ep)
+
+
+def mr_diffs(f: Fake, query: str) -> None:
+    rows = json.loads(open(diffs).read() if (diffs := os.environ.get("E2E_GL_DIFFS")) else f.load("mr_diffs.json"))
+    m = re.search(r"(?:^|&)per_page=(\d+)", query)
+    per_page = int(m.group(1)) if m else 20  # GitLab's default
+    limit = os.environ.get("E2E_GL_DIFFS_MAX_PER_PAGE")
+    if limit and per_page > int(limit):
+        f.record("injected failure")
+        f.fail("glab: 500 Internal Server Error (HTTP 500)")  # what `glab api` prints for it
+    start = (int(f.page(query)) - 1) * per_page
+    f.out(rows[start : start + per_page])
 
 
 def draft_note(req: dict, note_id: int) -> dict:

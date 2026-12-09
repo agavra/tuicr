@@ -269,6 +269,11 @@ fn main() -> anyhow::Result<()> {
             show_pr_comments: cfg
                 .and_then(|cfg| cfg.show_pr_comments)
                 .unwrap_or(defaults.show_pr_comments),
+            gitlab_diff_page_size: cfg
+                .and_then(|cfg| cfg.forge.as_ref())
+                .map_or(defaults.gitlab_diff_page_size, |forge| {
+                    forge.gitlab_diff_page_size
+                }),
         }
     };
 

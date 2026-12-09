@@ -50,6 +50,9 @@ pub struct ForgeBackendOptions {
     pub show_pr_checks: bool,
     /// Whether pull-request conversation comments are fetched and rendered.
     pub show_pr_comments: bool,
+    /// `per_page` for GitLab's merge request diff (`[forge]
+    /// gitlab_diff_page_size`).
+    pub gitlab_diff_page_size: usize,
 }
 
 impl Default for ForgeBackendOptions {
@@ -57,6 +60,7 @@ impl Default for ForgeBackendOptions {
         Self {
             show_pr_checks: false,
             show_pr_comments: true,
+            gitlab_diff_page_size: crate::config::DEFAULT_GITLAB_DIFF_PAGE_SIZE,
         }
     }
 }
@@ -84,7 +88,11 @@ fn create_forge_backend(
         }
         ForgeKind::GitLab => {
             use crate::forge::gitlab::GitLabGlabBackend;
-            Box::new(GitLabGlabBackend::new(Some(repo.clone())).with_local_checkout(local_checkout))
+            Box::new(
+                GitLabGlabBackend::new(Some(repo.clone()))
+                    .with_local_checkout(local_checkout)
+                    .with_diff_page_size(options.gitlab_diff_page_size),
+            )
         }
         ForgeKind::Gitea => {
             use crate::forge::gitea::GiteaTeaBackend;
