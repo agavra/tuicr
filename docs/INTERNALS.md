@@ -73,7 +73,7 @@ Local and PR session slug identity (`resolve_owner_repo`): `docs/FORGES.md` F12.
 - `update_session_in_dir` (`tuicr review add|delete|clear`) writes a local session back to the exact file it loaded (never a re-derived slug path) and indexes it by path only when it lives under `reviews/`.
 - A corrupt `index.json` is moved to `index.json.corrupt` and rebuilt from `sessions/`, as is a missing `index.json` beside existing sessions (`manifest_for_update`/`read_manifest`).
 - Session paths serialize through `path_codec` (non-UTF-8 Unix paths as a NUL-tagged hex string).
-- Saves use a storage lock plus temp-file rename with stale sidecar lock recovery. Successful comment submits autosave with a locked atomic write that merges external comments first.
+- Saves use a storage lock plus temp-file rename with stale sidecar lock recovery. Successful comment submits and deletions (`dd`) autosave with a locked atomic write that merges external comments first.
 - The TUI keeps a persisted-session snapshot so polling (`review_watch_interval_ms`), `:e` and autosave merge external comment adds/edits/deletes (`tuicr review ...`) without overwriting local edits.
 - The session file exists as soon as a session is active; TUI-created empty ones are deleted on exit. `tuicr review delete|clearc|clear` delete a session they empty unless `active_sessions.json` lists a live owner.
 - `ReviewStore::delete_open_review` (Sessions tab `dd`) ignores only this process's own registry entry, so the review the TUI itself loaded is deletable; `App::forget_deleted_session` drops that in-memory copy, or autosave and diff reconciliation would write the deleted comments back.

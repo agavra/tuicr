@@ -776,7 +776,10 @@ impl App {
             CommentLocation::Line { line, .. } => format!("Comment on line {line} deleted"),
         };
         self.dirty = true;
-        self.set_message(message);
+        match self.save_current_session_merging_external() {
+            Ok(_) => self.set_message(message),
+            Err(e) => self.set_error(format!("{message}; autosave failed: {e}")),
+        }
         self.rebuild_annotations();
         true
     }

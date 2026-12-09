@@ -608,7 +608,7 @@ mod tests {
                 assert!(app.summary_state.targets.iter().all(Option::is_none));
                 app.summary_select_down(1);
                 assert!(app.delete_selected_summary_comment());
-                assert!(app.dirty);
+                assert!(!app.dirty);
                 assert_eq!(app.input_mode, InputMode::Summary);
                 assert!(app.session.find_comment_by_id(&ids[1]).is_none());
                 for id in [&ids[0], &ids[2]] {
@@ -622,10 +622,6 @@ mod tests {
                     vec![ids[0].clone(), ids[2].clone()]
                 );
                 assert_selected_comment_visible(&app);
-                // Deletion affects memory immediately, not the saved session until :w.
-                let on_disk = crate::persistence::storage::load_session(&saved).unwrap();
-                assert!(on_disk.find_comment_by_id(&ids[1]).is_some());
-                app.save_current_session_merging_external().unwrap();
                 let loaded = crate::persistence::storage::load_session(&saved).unwrap();
                 assert!(loaded.find_comment_by_id(&ids[1]).is_none());
                 assert!(loaded.find_comment_by_id(&ids[0]).is_some());
@@ -640,7 +636,6 @@ mod tests {
                 assert!(text.contains("No pending comments."));
                 assert_eq!(app.summary_state.scroll_offset, 0);
                 assert!(!app.delete_selected_summary_comment());
-                app.save_current_session_merging_external().unwrap();
                 let loaded = crate::persistence::storage::load_session(&saved).unwrap();
                 assert!(!loaded.has_comments());
                 assert!(loaded.is_file_reviewed(&path));
