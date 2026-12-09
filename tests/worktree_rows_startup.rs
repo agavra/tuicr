@@ -51,8 +51,10 @@ fn options(revisions: Option<&str>, working_tree: bool) -> AppStartupOptions<'_>
         all_files: false,
         include_untracked: true,
         staged_markers: false,
-        show_pr_checks: false,
-        show_pr_comments: false,
+        forge_backend_options: tuicr::app::ForgeBackendOptions {
+            show_pr_comments: false,
+            ..tuicr::app::ForgeBackendOptions::default()
+        },
         pr_comments_visibility: None,
         git_backend_preference: GitBackendPreference::Libgit2,
         diff_whitespace_mode: DiffWhitespaceMode::default(),

@@ -402,16 +402,10 @@ impl App {
         let mappable = in_flight.mappable.clone();
         let commit_id = state.commit_id.clone();
         let base_commit_id = state.base_commit_id.clone();
-        let show_pr_checks = self.show_pr_checks;
-        let show_pr_comments = self.show_pr_comments;
+        let forge_options = self.forge_backend_options;
 
         std::thread::spawn(move || {
-            let backend = create_forge_backend(
-                &repository,
-                local_checkout,
-                show_pr_checks,
-                show_pr_comments,
-            );
+            let backend = create_forge_backend(&repository, local_checkout, forge_options);
             // Need PR details for repo/owner routing; refetch lightly via
             // the same target the user opened with.
             let target = PullRequestTarget::with_repository(

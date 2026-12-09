@@ -39,6 +39,28 @@ pub const STAGED_SELECTION_ID: &str = "__tuicr_staged__";
 pub const UNSTAGED_SELECTION_ID: &str = "__tuicr_unstaged__";
 pub const GAP_EXPAND_BATCH: usize = 20;
 
+/// Settings every forge backend is created with, taken from the config.
+///
+/// Backends are built in many places, mostly inside background threads, so
+/// this travels as one `Copy` value rather than as loose arguments. A backend
+/// uses the fields that apply to it and ignores the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForgeBackendOptions {
+    /// Whether pull-request CI checks are fetched and rendered.
+    pub show_pr_checks: bool,
+    /// Whether pull-request conversation comments are fetched and rendered.
+    pub show_pr_comments: bool,
+}
+
+impl Default for ForgeBackendOptions {
+    fn default() -> Self {
+        Self {
+            show_pr_checks: false,
+            show_pr_comments: true,
+        }
+    }
+}
+
 /// Create a forge backend for the given repository.
 /// Routes to the GitHub backend (via `gh`), the GitLab backend (via `glab`),
 /// the Gitea backend (via `tea`), the Bitbucket Cloud backend (via `bkt`),
@@ -47,8 +69,7 @@ pub const GAP_EXPAND_BATCH: usize = 20;
 fn create_forge_backend(
     repo: &ForgeRepository,
     local_checkout: Option<PathBuf>,
-    show_pr_checks: bool,
-    show_pr_comments: bool,
+    options: ForgeBackendOptions,
 ) -> Box<dyn ForgeBackend + Sync> {
     use crate::forge::traits::ForgeKind;
     match repo.kind {
@@ -57,8 +78,8 @@ fn create_forge_backend(
             Box::new(
                 GitHubGhBackend::new(Some(repo.clone()))
                     .with_local_checkout(local_checkout)
-                    .with_pr_checks(show_pr_checks)
-                    .with_pr_comments(show_pr_comments),
+                    .with_pr_checks(options.show_pr_checks)
+                    .with_pr_comments(options.show_pr_comments),
             )
         }
         ForgeKind::GitLab => {
@@ -70,8 +91,8 @@ fn create_forge_backend(
             Box::new(
                 GiteaTeaBackend::new(Some(repo.clone()))
                     .with_local_checkout(local_checkout)
-                    .with_pr_checks(show_pr_checks)
-                    .with_pr_comments(show_pr_comments),
+                    .with_pr_checks(options.show_pr_checks)
+                    .with_pr_comments(options.show_pr_comments),
             )
         }
         ForgeKind::Bitbucket => {
@@ -1502,12 +1523,9 @@ pub struct App {
     /// changes (see `ui::pr_info_panel::pr_info_display_lines`).
     pub(crate) pr_info_rows_cache:
         std::cell::RefCell<Option<crate::ui::pr_info_panel::PrInfoRowsCache>>,
-    /// Whether pull-request CI checks are fetched and rendered. Defaults to
-    /// false; configured before the first direct PR load.
-    pub show_pr_checks: bool,
-    /// Whether pull-request conversation comments are fetched and rendered.
-    /// Defaults to true; configured before the first direct PR load.
-    pub show_pr_comments: bool,
+    /// Settings handed to every forge backend this app creates. Configured
+    /// before the first direct PR load.
+    pub forge_backend_options: ForgeBackendOptions,
 
     pub should_quit: bool,
     /// Set by `Ctrl-l` or a terminal resize. The main loop takes it before the
@@ -2254,10 +2272,9 @@ pub struct AppStartupOptions<'a> {
     /// Whole-repo annotation mode (`--all-files`). Mutually exclusive with
     /// the other selectors; the binary validates that before reaching here.
     pub all_files: bool,
-    /// Whether pull-request CI checks are fetched and rendered.
-    pub show_pr_checks: bool,
-    /// Whether pull-request conversation comments are fetched and rendered.
-    pub show_pr_comments: bool,
+    /// Settings handed to every forge backend, including the one that loads
+    /// a pull request named on the command line.
+    pub forge_backend_options: ForgeBackendOptions,
     /// Configured `pr_comments_visibility` default for fresh PR sessions.
     pub pr_comments_visibility: Option<crate::forge::remote_comments::PrCommentsVisibility>,
     pub git_backend_preference: GitBackendPreference,

@@ -2,8 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(in crate::app) struct PrDisplayOptions {
-    pub(in crate::app) show_checks: bool,
-    pub(in crate::app) show_comments: bool,
+    pub(in crate::app) backend: ForgeBackendOptions,
     pub(in crate::app) comments_visibility:
         Option<crate::forge::remote_comments::PrCommentsVisibility>,
 }
@@ -40,8 +39,7 @@ impl App {
                 options.repo_url_override.clone(),
                 options.commit_selection,
                 PrDisplayOptions {
-                    show_checks: options.show_pr_checks,
-                    show_comments: options.show_pr_comments,
+                    backend: options.forge_backend_options,
                     comments_visibility: options.pr_comments_visibility,
                 },
                 options.vcs_open_options(),
@@ -652,8 +650,7 @@ impl App {
             current_pr_head: None,
             pr_info: None,
             pr_info_rows_cache: std::cell::RefCell::new(None),
-            show_pr_checks: false,
-            show_pr_comments: true,
+            forge_backend_options: ForgeBackendOptions::default(),
             should_quit: false,
             full_redraw_pending: false,
             dirty: false,
@@ -886,8 +883,7 @@ impl App {
             repo_url_override,
             commit_selection,
             PrDisplayOptions {
-                show_checks: false,
-                show_comments: true,
+                backend: ForgeBackendOptions::default(),
                 comments_visibility: None,
             },
             VcsOpenOptions::default(),
@@ -979,8 +975,7 @@ impl App {
         let backend = create_forge_backend(
             &target_repo,
             local_checkout_for_target.clone(),
-            display_options.show_checks,
-            display_options.show_comments,
+            display_options.backend,
         );
         let parsed = match parsed {
             Some(parsed) => parsed,
@@ -1078,8 +1073,7 @@ impl App {
             None,
             repo_url_override,
         )?;
-        app.show_pr_checks = display_options.show_checks;
-        app.show_pr_comments = display_options.show_comments;
+        app.forge_backend_options = display_options.backend;
 
         // `build` sees the PR's synthetic root, so record the real launch
         // directory here — PRs opened later from the PR tab resolve their

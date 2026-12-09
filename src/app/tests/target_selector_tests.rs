@@ -3736,8 +3736,7 @@ fn should_hold_the_commit_message_back_in_cli_startup_with_a_strict_range() {
         true,
         None,
         PrDisplayOptions {
-            show_checks: false,
-            show_comments: true,
+            backend: crate::app::ForgeBackendOptions::default(),
             comments_visibility: None,
         },
         CommitSelectionStart::Oldest,
@@ -3781,8 +3780,7 @@ fn should_open_a_single_commit_pr_from_the_cli_with_its_message_first() {
         true,
         None,
         PrDisplayOptions {
-            show_checks: false,
-            show_comments: true,
+            backend: crate::app::ForgeBackendOptions::default(),
             comments_visibility: None,
         },
         CommitSelectionStart::All,
@@ -4830,8 +4828,7 @@ fn should_record_the_startup_vcs_options_for_cli_pr_startup() {
         true,
         None,
         PrDisplayOptions {
-            show_checks: false,
-            show_comments: true,
+            backend: crate::app::ForgeBackendOptions::default(),
             comments_visibility: None,
         },
         CommitSelectionStart::All,
