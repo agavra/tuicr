@@ -100,6 +100,7 @@ remote_comments_header = "## Existing GitHub Comments"
 legend = true
 session_header = true
 code_context = false
+exclude_types = []
 
 [generated]
 collapse = true
@@ -645,6 +646,7 @@ comments_header = "## Comments"
 | `legend`                 | `true`                                                                       | Emit the `Comment types:` legend. Takes precedence over the top-level `export_legend` key when set.                                         |
 | `session_header`         | `true`                                                                       | Emit the `## Session: <slug>` header naming the session. Set to `false` for agents that treat it as noise.                                  |
 | `code_context`           | `false`                                                                      | Put the commented lines, plus up to two diff lines either side, in a `diff` code block under each line and range comment. See [Code context](#code-context). |
+| `exclude_types`          | `[]`                                                                         | Comment type ids to leave out of the export, and out of its `Comment types:` legend. `"none"` names untyped comments. See [Excluding comment types](#excluding-comment-types). |
 
 The example above produces an export that opens directly on the comment list:
 
@@ -676,6 +678,24 @@ File-level and review-level comments stay as they are. A line or range comment a
 
 - its lines are not in the hunks, including lines you revealed by expanding a gap;
 - the diff shown now is not the one it was written against. A comment made on one commit gets code only while exactly that commit is selected, and a comment made on the full diff gets code only while no commit subset is selected.
+
+### Excluding comment types
+
+`exclude_types` keeps comments meant for someone else out of the export. With one type for the pull request author and one for an agent, the agent's export holds only its own comments:
+
+```toml
+comment_types = [
+  { id = "agent", definition = "for the agent: a question or a change to make" },
+  { id = "pr", definition = "for the pull request author" },
+]
+
+[export]
+exclude_types = ["pr", "none"]
+```
+
+Ids match the `id` of a `comment_types` entry, ignoring case. `"none"` names untyped comments, the same id `tuicr review add --type none` uses. An id that no `comment_types` entry defines still applies, since comments added with `tuicr review add --type` may carry it, but tuicr warns about it at startup.
+
+Excluded comments stay in the session, so `:submit` still posts them and `tuicr review comments` still lists them. When every comment is excluded, `y` and `:clip` say there are no comments to export, and `:wq` quits without offering to copy.
 
 ### Relationship to `export_legend`
 

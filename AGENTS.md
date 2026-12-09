@@ -71,7 +71,7 @@ Summary: {optional overall notes}
 2. `src/api.rs` - Consider adding unit tests
 ```
 
-Only the numbered comment list is guaranteed: the `[export]` section of `config.toml` can reword or drop the intro line, the `Reviewing …` line, the comment-type legend and either heading ([docs/CONFIG.md](docs/CONFIG.md)). PR mode adds `URL:` and `Head:` lines to the header, and unresolved upstream threads follow under their own heading.
+Only the numbered comment list is guaranteed: the `[export]` section of `config.toml` can reword or drop the intro line, the `Reviewing …` line, the comment-type legend and either heading, and leave comment types out of the list ([docs/CONFIG.md](docs/CONFIG.md)). PR mode adds `URL:` and `Head:` lines to the header, and unresolved upstream threads follow under their own heading.
 
 Each item is `{n}. **[TYPE]** \`{location}\` - {content}`. The location is `{file}:{line}`, `{file}:{start}-{end}`, old-side (deleted) `{file}:~{line}` or `{file}:~{start}-~{end}`, or `{file}` for a file comment; a comment made against a single commit appends ` (commit {short_sha})`. Multi-line content and, with `[export] code_context`, a fenced `diff` block of the commented lines follow indented under the item.
 

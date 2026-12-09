@@ -161,11 +161,33 @@ pub struct ExportDiff<'a> {
 pub(crate) fn has_exportable_comments(
     session: &ReviewSession,
     diff_source: &DiffSource,
+    export: &ExportConfig,
     remote_threads: &[RemoteReviewThread],
 ) -> bool {
-    session.has_comments()
+    has_exported_local_comments(session, export)
         || (matches!(diff_source, DiffSource::PullRequest(_))
             && remote_threads.iter().any(RemoteReviewThread::is_active))
+}
+
+pub(crate) fn has_exported_local_comments(session: &ReviewSession, export: &ExportConfig) -> bool {
+    exported_comments(session, export).next().is_some()
+}
+
+fn exported_comments<'a>(
+    session: &'a ReviewSession,
+    export: &'a ExportConfig,
+) -> impl Iterator<Item = &'a Comment> {
+    let file_comments = session.files.values().flat_map(|review| {
+        review
+            .file_comments
+            .iter()
+            .chain(review.line_comments.values().flatten())
+    });
+    session
+        .review_comments
+        .iter()
+        .chain(file_comments)
+        .filter(|comment| !export.excludes(comment.comment_type.id()))
 }
 
 /// Generate markdown content from the review session.
@@ -179,7 +201,7 @@ pub fn generate_export_content(
     session_slug: Option<&str>,
     diff: &ExportDiff,
 ) -> Result<String> {
-    if !has_exportable_comments(session, diff_source, remote_threads) {
+    if !has_exportable_comments(session, diff_source, export, remote_threads) {
         return Err(TuicrError::NoComments);
     }
     Ok(generate_markdown(
@@ -676,12 +698,15 @@ fn generate_markdown(
     }
 
     if export.legend() {
-        let used_ids = collect_used_comment_type_ids(session);
+        let used_ids: HashSet<&str> = exported_comments(session, export)
+            .map(|comment| comment.comment_type.id())
+            .collect();
         // The typeless `None` default never appears in the legend.
         let legend = comment_types
             .iter()
             .filter(|ct| ct.id != CommentType::NONE_ID)
-            .filter(|ct| used_ids.is_empty() || used_ids.contains(&ct.id))
+            .filter(|ct| !export.excludes(&ct.id))
+            .filter(|ct| used_ids.is_empty() || used_ids.contains(ct.id.as_str()))
             .map(|comment_type| {
                 let definition = comment_type
                     .definition
@@ -713,7 +738,8 @@ fn generate_markdown(
     let mut all_comments: Vec<CommentEntry> = Vec::new();
     let review_comment_location = review_scope_label(diff_source);
 
-    for comment in &session.review_comments {
+    let exported = |comment: &&Comment| !export.excludes(comment.comment_type.id());
+    for comment in session.review_comments.iter().filter(exported) {
         all_comments.push((
             review_comment_location.clone(),
             None,
@@ -737,7 +763,7 @@ fn generate_markdown(
             .flatten();
 
         // File comments (no line number)
-        for comment in &review.file_comments {
+        for comment in review.file_comments.iter().filter(exported) {
             all_comments.push((
                 path_str.clone(),
                 None,
@@ -754,7 +780,7 @@ fn generate_markdown(
         line_comments.sort_by_key(|(line, _)| *line);
 
         for (line, comments) in line_comments {
-            for comment in comments {
+            for comment in comments.iter().filter(exported) {
                 // Use comment's line_range if available, otherwise use the key line
                 let line_range = comment
                     .line_range
@@ -1024,24 +1050,6 @@ fn side_span(
 /// export does not take it for something already posted.
 fn draft_marker(comment: &RemoteReviewComment) -> &'static str {
     if comment.is_draft { " (draft)" } else { "" }
-}
-
-fn collect_used_comment_type_ids(session: &ReviewSession) -> HashSet<String> {
-    let mut ids = HashSet::new();
-    for c in &session.review_comments {
-        ids.insert(c.comment_type.id().to_string());
-    }
-    for review in session.files.values() {
-        for c in &review.file_comments {
-            ids.insert(c.comment_type.id().to_string());
-        }
-        for comments in review.line_comments.values() {
-            for c in comments {
-                ids.insert(c.comment_type.id().to_string());
-            }
-        }
-    }
-    ids
 }
 
 #[cfg(test)]
@@ -2279,6 +2287,122 @@ mod tests {
         assert!(!markdown.contains("NOTE"));
         assert!(!markdown.contains("SUGGESTION"));
         assert!(!markdown.contains("ISSUE"));
+    }
+
+    fn excluding(ids: &[&str]) -> ExportConfig {
+        ExportConfig {
+            exclude_types: Some(ids.iter().map(|id| id.to_string()).collect()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn should_leave_excluded_types_out_of_the_list_and_the_legend() {
+        let mut session = create_test_session();
+        session.review_comments.push(Comment::new(
+            "untyped overall remark".to_string(),
+            CommentType::None,
+            None,
+        ));
+        if let Some(review) = session.get_file_mut(&PathBuf::from("src/main.rs")) {
+            review.add_line_comment(
+                7,
+                Comment::new(
+                    "Nice helper".to_string(),
+                    CommentType::from_id("praise"),
+                    Some(LineSide::New),
+                ),
+            );
+        }
+
+        let markdown = generate_markdown(
+            &session,
+            &DiffSource::WorkingTree,
+            &comment_types(),
+            &excluding(&["issue", "none"]),
+            &[],
+            None,
+            &ExportDiff::default(),
+        );
+
+        let items: Vec<&str> = markdown
+            .lines()
+            .filter(|line| line.starts_with(|c: char| c.is_ascii_digit()))
+            .collect();
+        assert_eq!(
+            items,
+            vec![
+                "1. **[SUGGESTION]** `src/main.rs` - Consider adding documentation",
+                "2. **[PRAISE]** `src/main.rs:7` - Nice helper",
+            ],
+            "{markdown}"
+        );
+        assert!(
+            markdown
+                .contains("Comment types: SUGGESTION (improvements), PRAISE (positive feedback)"),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("ISSUE"), "{markdown}");
+    }
+
+    #[test]
+    fn should_fail_export_when_every_comment_is_excluded() {
+        let mut session = create_test_session();
+        session.review_comments.push(Comment::new(
+            "untyped overall remark".to_string(),
+            CommentType::None,
+            None,
+        ));
+        let export = excluding(&["suggestion", "issue", "none"]);
+
+        let result = generate_export_content(
+            &session,
+            &DiffSource::WorkingTree,
+            &comment_types(),
+            &export,
+            &[],
+            None,
+            &ExportDiff::default(),
+        );
+
+        assert!(matches!(result, Err(TuicrError::NoComments)));
+        assert!(!has_exported_local_comments(&session, &export));
+        assert!(has_exported_local_comments(
+            &session,
+            &excluding(&["issue"])
+        ));
+    }
+
+    #[test]
+    fn should_keep_excluded_types_out_of_the_legend_when_only_remote_threads_export() {
+        let session = pr_session_with_local_draft();
+
+        let markdown = generate_export_content(
+            &session,
+            &sample_pr_diff_source(),
+            &comment_types(),
+            &excluding(&["issue"]),
+            &[sample_remote_thread(
+                "a",
+                "alice",
+                "Can this be simpler?",
+                42,
+                false,
+            )],
+            None,
+            &ExportDiff::default(),
+        )
+        .expect("the remote thread is still exported");
+
+        assert!(!markdown.contains("Local draft"), "{markdown}");
+        assert!(!markdown.contains("## Local tuicr Comments"), "{markdown}");
+        assert!(markdown.contains("Can this be simpler?"), "{markdown}");
+        assert!(
+            markdown.contains(
+                "Comment types: NOTE (observations), SUGGESTION (improvements), PRAISE (positive feedback)"
+            ),
+            "{markdown}"
+        );
     }
 
     #[test]

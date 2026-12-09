@@ -17,7 +17,7 @@ use crate::input::{
 use crate::model::{ClearScope, LineSide};
 use crate::output::{
     copy_text_to_clipboard_with, export_to_clipboard_with, export_to_file, generate_export_content,
-    has_exportable_comments,
+    has_exportable_comments, has_exported_local_comments,
 };
 use crate::text_edit::{
     delete_char_before, delete_word_after, delete_word_before, next_char_boundary,
@@ -884,9 +884,14 @@ pub(crate) enum WriteQuitKey {
 /// and the caller must stay in the new mode.
 pub(crate) fn finish_write_quit(app: &mut App, key: WriteQuitKey) -> CommandAfterDispatch {
     let has_comments = if app.output_to_stdout {
-        has_exportable_comments(&app.session, &app.diff_source, &app.forge_review_threads)
+        has_exportable_comments(
+            &app.session,
+            &app.diff_source,
+            &app.export,
+            &app.forge_review_threads,
+        )
     } else {
-        app.session.has_comments()
+        has_exported_local_comments(&app.session, &app.export)
     };
     if !has_comments {
         app.should_quit = true;

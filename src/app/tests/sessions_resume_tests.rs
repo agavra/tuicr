@@ -749,6 +749,22 @@ fn should_quit_without_prompt_when_there_are_no_comments() {
 }
 
 #[test]
+fn should_quit_without_prompt_when_every_comment_is_excluded_from_export() {
+    // given
+    let mut app = app_with_review_comment();
+    app.copy_on_quit = CopyOnQuit::Ask;
+    app.export.exclude_types = Some(vec![crate::model::CommentType::NONE_ID.to_string()]);
+
+    // when
+    let after = finish_write_quit(&mut app, WriteQuitKey::Command);
+
+    // then
+    assert_eq!(after, CommandAfterDispatch::ExitCommandMode);
+    assert!(app.should_quit);
+    assert_ne!(app.input_mode, InputMode::Confirm);
+}
+
+#[test]
 fn should_export_to_stdout_on_write_quit_whatever_copy_on_quit_says() {
     for policy in [CopyOnQuit::Ask, CopyOnQuit::Always, CopyOnQuit::Never] {
         for key in [WriteQuitKey::Command, WriteQuitKey::ZZ] {
