@@ -52,7 +52,7 @@ EOF
 # Only answers "are we inside a rex block?". Missing tools are reported by
 # check_commands, so they never surface as "not running inside rex".
 check_rex() {
-  [[ -n "${REX_SESSION:-}" && -n "${REX_BLOCK:-}" ]]
+  [[ -n "${REX_BLOCK:-}" ]]
 }
 
 check_commands() {
@@ -104,6 +104,7 @@ launch_tuicr_block() {
   log_info "Launching tuicr in a $rex_split-split rex block"
   log_info "Directory: $target_dir"
 
+  # A block ID also names the session that holds it, so it serves as -s too.
   # Splitting the caller's own block (-b) keeps the review next to the agent
   # even when another block has focus. rex runs the command directly, with no
   # shell to quote for, and closes the block when tuicr exits. It returns at
@@ -111,7 +112,7 @@ launch_tuicr_block() {
   local split_json
   split_json=$("$REX_BIN" split \
     --json \
-    -s "$REX_SESSION" \
+    -s "$REX_BLOCK" \
     -b "$REX_BLOCK" \
     -c "$target_dir" \
     --split "$rex_split" \
@@ -168,7 +169,7 @@ main() {
     log_error "Not running inside rex!"
     echo ""
     echo "To use tuicr with your coding agent, run that agent inside a rex block."
-    echo "rex sets REX_SESSION and REX_BLOCK there."
+    echo "rex sets REX_BLOCK there."
     exit 1
   fi
 

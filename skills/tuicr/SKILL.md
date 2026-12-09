@@ -95,7 +95,7 @@ When the user needs an interactive tuicr pane and no active session exists:
 | Environment | Action |
 |-------------|--------|
 | `$CMUX_WORKSPACE_ID` is set | Run `tuicr-wrapper-cmux.sh /path/to/repo -- <scope>` |
-| `$REX_SESSION` and `$REX_BLOCK` are set | Run `tuicr-wrapper-rex.sh /path/to/repo -- <scope>` |
+| `$REX_BLOCK` is set | Run `tuicr-wrapper-rex.sh /path/to/repo -- <scope>` |
 | `$TMUX` is set | Run `tuicr-wrapper.sh /path/to/repo -- <scope>` |
 | `$ZELLIJ` is set | Run `tuicr-wrapper-zellij.sh /path/to/repo -- <scope>` |
 | `$HERDR_ENV` is `1` | Run `tuicr-wrapper-herdr.sh /path/to/repo -- <scope>` |
