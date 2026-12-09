@@ -68,7 +68,7 @@ Subsystem invariants, loaded on demand from `AGENTS.md`. Cross-cutting rules and
 
 Local and PR session slug identity (`resolve_owner_repo`): `docs/FORGES.md` F12.
 
-- Sessions live in the platform data dir's `reviews/` (`ProjectDirs`; `~/.local/share/tuicr/reviews/` on Linux); `active_sessions.json` beside `index.json` records open TUIs (pid, slug, path, last-seen); the registry replaces only the current pid's entry. PR session files and manifest buckets: FORGES.md G13.
+- Sessions live in the platform data dir's `reviews/` (`ProjectDirs`; `~/.local/share/tuicr/reviews/` on Linux); `active_sessions.json` beside `index.json` records open TUIs (pid, slug, path, last-seen); the registry replaces only the current pid's entry. Entries expire after 12h without a refresh; an open TUI re-registers every 30s (`App::poll_active_session_heartbeat`). PR session files and manifest buckets: FORGES.md G13.
 - `ReviewStore` is the library facade; `add_comment_to_session()` is shared with `App::save_comment()` (which builds an `AddCommentRequest`).
 - `update_session_in_dir` (`tuicr review add|delete|clear`) writes a local session back to the exact file it loaded (never a re-derived slug path) and indexes it by path only when it lives under `reviews/`.
 - A corrupt `index.json` is moved to `index.json.corrupt` and rebuilt from `sessions/`, as is a missing `index.json` beside existing sessions (`manifest_for_update`/`read_manifest`).

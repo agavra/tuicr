@@ -350,6 +350,29 @@ impl App {
         }
     }
 
+    /// Re-register the open session so its `active_sessions.json` entry does
+    /// not expire while the TUI is running. Scheduled on wall-clock time, so a
+    /// refresh is due as soon as a suspended machine wakes. Returns `true` if a
+    /// warning was raised.
+    pub fn poll_active_session_heartbeat(&mut self) -> bool {
+        let now = SystemTime::now();
+        if now < self.next_active_heartbeat_at {
+            return false;
+        }
+        self.next_active_heartbeat_at = now + ACTIVE_SESSION_HEARTBEAT;
+
+        let Some(path) = self.session_path.clone().filter(|path| path.exists()) else {
+            return false;
+        };
+        match crate::persistence::storage::mark_session_active(&self.session, &path) {
+            Ok(()) => false,
+            Err(e) => {
+                self.set_warning(format!("Failed to mark active review session: {e}"));
+                true
+            }
+        }
+    }
+
     /// Returns `true` if visible state changed (external comments merged or a
     /// warning was raised) so the main loop can schedule a redraw without an
     /// input event.

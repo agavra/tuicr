@@ -34,6 +34,7 @@ use crate::word_diff::ChangedRanges;
 const VISIBLE_COMMIT_COUNT: usize = 10;
 const COMMIT_PAGE_SIZE: usize = 10;
 pub const DEFAULT_REVIEW_WATCH_INTERVAL_MS: u64 = 1000;
+const ACTIVE_SESSION_HEARTBEAT: Duration = Duration::from_secs(30);
 pub const STAGED_SELECTION_ID: &str = "__tuicr_staged__";
 pub const UNSTAGED_SELECTION_ID: &str = "__tuicr_unstaged__";
 pub const GAP_EXPAND_BATCH: usize = 20;
@@ -1268,6 +1269,7 @@ pub struct App {
     pub(crate) session_file_state: Option<SessionFileState>,
     pub review_watch_interval: Option<Duration>,
     pub next_review_watch_at: Instant,
+    next_active_heartbeat_at: SystemTime,
     /// `None` by default: the diff watch is opt-in. A `0` interval in config
     /// also means disabled.
     pub diff_watch_interval: Option<Duration>,
