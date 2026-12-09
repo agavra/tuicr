@@ -267,15 +267,19 @@ GitLab suggestions can include at most 100 lines above the final selected line.
 |-----|--------|
 | `Tab` / `Shift-Tab` | Cycle comment type forward / backward (per `comment_types` order) |
 | `Enter` / `Ctrl-Enter` / `Ctrl-s` | Save comment |
-| `Shift-Enter` / `Alt-Enter` / `Ctrl-j` / `Ctrl-k` | Insert newline (with `comment_vim = true`, `Alt-Enter` saves instead) |
-| `←` / `→` | Move cursor left / right |
-| `↑` / `↓` | Move cursor up / down one displayed row (default editor) |
+| `Shift-Enter` / `Alt-Enter` / `Ctrl-j` | Insert newline (with `comment_vim = true`, `Alt-Enter` saves instead) |
+| `←` / `→` / `Ctrl-b` / `Ctrl-f` | Move cursor left / right |
+| `↑` / `↓` / `Ctrl-p` / `Ctrl-n` | Move cursor up / down one displayed row (default editor) |
 | `Ctrl-a` / `Home` / `Cmd-←` | Move cursor to line start |
 | `Ctrl-e` / `End` / `Cmd-→` | Move cursor to line end |
 | `Ctrl-←` / `Alt-←` / `Alt-b` | Move cursor one word left |
 | `Ctrl-→` / `Alt-→` / `Alt-f` | Move cursor one word right |
+| `Backspace` / `Ctrl-h` | Delete the character before the cursor |
+| `Delete` / `Ctrl-d` | Delete the character under the cursor |
 | `Ctrl-w` / `Alt-Backspace` / `Cmd-Backspace` | Delete word |
-| `Ctrl-u` | Clear the whole comment |
+| `Alt-d` | Delete the word after the cursor |
+| `Ctrl-k` | Delete to the end of the line; at the end of a line, join the next line |
+| `Ctrl-u` | Delete to the start of the line; at the start of a line, join the previous line |
 | `Esc` / `Ctrl-c` | Cancel |
 
 In the default editor, Up/Down move through wrapped rows and explicit newlines.

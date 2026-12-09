@@ -80,12 +80,11 @@ pub fn map_comment_key(key: KeyEvent) -> Action {
         // - Shift+Enter: works when Kitty keyboard protocol is active (modern terminals)
         // - Alt+Enter:   works in tmux even with vim-tmux-navigator (ESC CR, not intercepted)
         // - Ctrl+J:      works in terminals without tmux (0x0A → Char('j')+CONTROL)
-        // - Ctrl+K:      works without vim-tmux-navigator, intercepted when navigator is active
-        // vim-tmux-navigator binds C-j (down) and C-k (up), so Alt-Enter is the reliable tmux key.
+        // vim-tmux-navigator binds C-j (down), so Alt-Enter is the reliable tmux key.
+        // Ctrl+K is the readline kill-to-end-of-line below, not a newline.
         (KeyCode::Enter, mods) if mods.contains(KeyModifiers::SHIFT) => Action::InsertChar('\n'),
         (KeyCode::Enter, mods) if mods.contains(KeyModifiers::ALT) => Action::InsertChar('\n'),
         (KeyCode::Char('j'), KeyModifiers::CONTROL) => Action::InsertChar('\n'),
-        (KeyCode::Char('k'), KeyModifiers::CONTROL) => Action::InsertChar('\n'),
         // Comment type: Tab to cycle (match any modifier so terminals that
         // report Tab with unexpected flags still work; Shift+Tab comes in as
         // BackTab via the second arm).
@@ -123,6 +122,11 @@ pub fn map_comment_key(key: KeyEvent) -> Action {
         (KeyCode::Down, KeyModifiers::NONE) => Action::TextCursorDown,
         (KeyCode::Left, KeyModifiers::NONE) => Action::TextCursorLeft,
         (KeyCode::Right, KeyModifiers::NONE) => Action::TextCursorRight,
+        // Readline motions
+        (KeyCode::Char('p'), KeyModifiers::CONTROL) => Action::TextCursorUp,
+        (KeyCode::Char('n'), KeyModifiers::CONTROL) => Action::TextCursorDown,
+        (KeyCode::Char('b'), KeyModifiers::CONTROL) => Action::TextCursorLeft,
+        (KeyCode::Char('f'), KeyModifiers::CONTROL) => Action::TextCursorRight,
         // Editing
         (KeyCode::Backspace, mods)
             if mods.contains(KeyModifiers::ALT)
@@ -132,8 +136,14 @@ pub fn map_comment_key(key: KeyEvent) -> Action {
             Action::DeleteWord
         }
         (KeyCode::Backspace, KeyModifiers::NONE) => Action::DeleteChar,
+        // Ctrl-h arrives as its own key under the kitty keyboard protocol.
+        (KeyCode::Char('h'), KeyModifiers::CONTROL) => Action::DeleteChar,
+        (KeyCode::Delete, KeyModifiers::NONE) => Action::DeleteCharForward,
+        (KeyCode::Char('d'), KeyModifiers::CONTROL) => Action::DeleteCharForward,
         (KeyCode::Char('w'), KeyModifiers::CONTROL) => Action::DeleteWord,
-        (KeyCode::Char('u'), KeyModifiers::CONTROL) => Action::ClearLine,
+        (KeyCode::Char('d'), KeyModifiers::ALT) => Action::DeleteWordForward,
+        (KeyCode::Char('k'), KeyModifiers::CONTROL) => Action::KillToLineEnd,
+        (KeyCode::Char('u'), KeyModifiers::CONTROL) => Action::KillToLineStart,
         (KeyCode::Char('b'), KeyModifiers::ALT) => Action::TextCursorWordLeft,
         (KeyCode::Char('f'), KeyModifiers::ALT) => Action::TextCursorWordRight,
         (KeyCode::Char(c), _) => Action::InsertChar(c),
@@ -244,10 +254,29 @@ mod tests {
             KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
             KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
             KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
-            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL),
         ] {
             assert_eq!(map_comment_key(event), Action::InsertChar('\n'));
         }
         assert_eq!(map_comment_key(key(KeyCode::Enter)), Action::SubmitInput);
+    }
+
+    #[test]
+    fn should_map_readline_keys_in_the_comment_box() {
+        let ctrl = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        let alt = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+        for (event, action) in [
+            (ctrl('b'), Action::TextCursorLeft),
+            (ctrl('f'), Action::TextCursorRight),
+            (ctrl('p'), Action::TextCursorUp),
+            (ctrl('n'), Action::TextCursorDown),
+            (ctrl('h'), Action::DeleteChar),
+            (ctrl('d'), Action::DeleteCharForward),
+            (key(KeyCode::Delete), Action::DeleteCharForward),
+            (alt('d'), Action::DeleteWordForward),
+            (ctrl('k'), Action::KillToLineEnd),
+            (ctrl('u'), Action::KillToLineStart),
+        ] {
+            assert_eq!(map_comment_key(event), action, "{event:?}");
+        }
     }
 }

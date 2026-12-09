@@ -79,6 +79,20 @@ pub fn delete_word_before(buffer: &mut String, cursor: usize) -> usize {
     pos
 }
 
+/// Delete from the cursor to the end of the next word, as readline's `Alt-d`
+/// does: whitespace first, then the word. The cursor stays where it is.
+/// Handles multi-byte UTF-8 characters correctly.
+pub fn delete_word_after(buffer: &mut String, cursor: usize) {
+    let rest = &buffer[cursor..];
+    let word_start = rest
+        .find(|c: char| !c.is_whitespace())
+        .unwrap_or(rest.len());
+    let word_len = rest[word_start..]
+        .find(char::is_whitespace)
+        .unwrap_or(rest.len() - word_start);
+    buffer.replace_range(cursor..cursor + word_start + word_len, "");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +320,53 @@ mod tests {
     }
 
     // -- Integration tests --
+
+    // -- delete_word_after tests --
+
+    #[test]
+    fn should_delete_word_after_cursor_and_keep_following_space() {
+        let mut s = String::from("drop keep");
+
+        delete_word_after(&mut s, 0);
+
+        assert_eq!(s, " keep");
+    }
+
+    #[test]
+    fn should_skip_leading_whitespace_when_deleting_word_after() {
+        let mut s = String::from("a  drop keep");
+
+        delete_word_after(&mut s, 1);
+
+        assert_eq!(s, "a keep");
+    }
+
+    #[test]
+    fn should_delete_multibyte_word_after() {
+        let mut s = String::from("日本 語");
+
+        delete_word_after(&mut s, 0);
+
+        assert_eq!(s, " 語");
+    }
+
+    #[test]
+    fn should_delete_across_newline_to_next_word() {
+        let mut s = String::from("end\nnext word");
+
+        delete_word_after(&mut s, 3);
+
+        assert_eq!(s, "end word");
+    }
+
+    #[test]
+    fn should_not_delete_word_after_when_at_end() {
+        let mut s = String::from("hello");
+
+        delete_word_after(&mut s, 5);
+
+        assert_eq!(s, "hello");
+    }
 
     #[test]
     fn should_navigate_multibyte_string_correctly() {

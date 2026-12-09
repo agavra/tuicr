@@ -161,7 +161,15 @@ pub enum Action {
     /// keystrokes (Enter submitting, ':' opening command mode, etc.).
     Paste(String),
     DeleteChar,
+    /// Delete the character under the cursor (`Ctrl-d`, `Delete`).
+    DeleteCharForward,
     DeleteWord,
+    /// Delete from the cursor to the end of the next word (`Alt-d`).
+    DeleteWordForward,
+    /// Delete to the end of the line, or the newline itself at the end of a line (`Ctrl-k`).
+    KillToLineEnd,
+    /// Delete back to the start of the line, or the newline before it at the start of a line (`Ctrl-u`).
+    KillToLineStart,
     ClearLine,
     SubmitInput,
     CompleteCommand,
