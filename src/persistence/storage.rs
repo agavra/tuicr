@@ -649,7 +649,8 @@ pub(crate) fn remove_review_session_in_dir(
             &mut manifest,
             std::slice::from_ref(&target),
             ManifestWriteOrder::AfterUnlink,
-        )?;
+        )
+        .map_err(|err| report_deleted_sessions(err, [(&cleanup_entry, &target)]))?;
 
         Ok(RemoveSessionOutcome::Removed(cleanup_entry))
     })
@@ -730,10 +731,33 @@ pub(crate) fn prune_review_sessions_in_dir(
                 &mut manifest,
                 &targets,
                 ManifestWriteOrder::AfterUnlink,
-            )?;
+            )
+            .map_err(|err| report_deleted_sessions(err, entries.iter().zip(&targets)))?;
         }
         Ok(entries)
     })
+}
+
+/// Attach the sessions whose files a failed cleanup had already unlinked.
+fn report_deleted_sessions<'a>(
+    err: TuicrError,
+    sessions: impl IntoIterator<Item = (&'a SessionCleanupEntry, &'a SessionDeletionTarget)>,
+) -> TuicrError {
+    let deleted: Vec<_> = sessions
+        .into_iter()
+        .filter(|(_, target)| {
+            matches!(target, SessionDeletionTarget::Existing(path)
+                if matches!(path.try_exists(), Ok(false)))
+        })
+        .map(|(entry, _)| entry.path.clone())
+        .collect();
+    if deleted.is_empty() {
+        return err;
+    }
+    TuicrError::PartialCleanup {
+        cause: Box::new(err),
+        deleted,
+    }
 }
 
 fn manifest_entry_for_deletion_target(
