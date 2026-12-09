@@ -6,7 +6,8 @@
 //! char-col), both UTF-8 aware.
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use edtui::actions::{DeleteChar, Execute};
+use edtui::actions::{Chainable, DeleteChar, Execute, MoveToFirst, MoveToStartOfLine, SwitchMode};
+use edtui::events::{KeyEventHandler, KeyEventRegister, KeyInput};
 use edtui::{EditorEventHandler, EditorMode, EditorState, Index2, Lines};
 
 /// Key codes edtui can convert; anything else makes it panic.
@@ -30,11 +31,63 @@ fn edtui_handles(code: KeyCode) -> bool {
     )
 }
 
+/// Make a character key's Shift flag match what edtui's keymap expects: set for
+/// uppercase letters (`A`, `D`, `G`, ...), clear for everything else (`$`, `%`,
+/// `{`, `^`, ...). The character already carries the shift; terminals disagree on
+/// whether they also report it (the kitty keyboard protocol does for symbols, a
+/// legacy terminal may not for letters), and edtui matches modifiers exactly.
+fn normalize_shift(mut key: KeyEvent) -> KeyEvent {
+    if let KeyCode::Char(c) = key.code {
+        if c.is_uppercase() {
+            key.modifiers.insert(KeyModifiers::SHIFT);
+        } else {
+            key.modifiers.remove(KeyModifiers::SHIFT);
+        }
+    }
+    key
+}
+
+/// Bound in edtui to the Normal-mode sequences its vim keymap lacks (`C`, `c$`,
+/// `S`, `cc`, `d$`). edtui resolves the sequence (so `fC` still finds a `C`) and
+/// runs this marker; `CommentVimEditor::feed_key` sees the editor land in Search
+/// mode, which no Normal-mode key reaches otherwise (`/` is a separate action),
+/// and runs the command with edtui's own delete-to-end-of-line, which edtui does
+/// not export.
+const MARKER: SwitchMode = SwitchMode(EditorMode::Search);
+
+/// edtui's vim keymap plus `C`/`c$` (change to end of line), `S`/`cc` (change the
+/// line), `d$` (delete to end of line) and `^` (first non-blank character).
+fn vim_event_handler() -> EditorEventHandler {
+    let mut keys = KeyEventHandler::vim_mode();
+    for sequence in [
+        vec![KeyInput::shift('C')],
+        vec![KeyInput::new('c'), KeyInput::new('$')],
+        vec![KeyInput::new('d'), KeyInput::new('$')],
+    ] {
+        keys.insert(KeyEventRegister::n(sequence), MARKER);
+    }
+    // Changing the line is changing to its end from its start.
+    for sequence in [
+        vec![KeyInput::shift('S')],
+        vec![KeyInput::new('c'), KeyInput::new('c')],
+    ] {
+        keys.insert(
+            KeyEventRegister::n(sequence),
+            MoveToStartOfLine().chain(MARKER),
+        );
+    }
+    keys.insert(KeyEventRegister::n(vec![KeyInput::new('^')]), MoveToFirst());
+    keys.insert(KeyEventRegister::v(vec![KeyInput::new('^')]), MoveToFirst());
+    EditorEventHandler::new(keys)
+}
+
 /// Active modal editor for the comment box. Present only while in comment mode
 /// with `comment_vim` enabled.
 pub struct CommentVimEditor {
     state: EditorState,
     events: EditorEventHandler,
+    /// The previous key fed in Normal mode: tells `d$` from `c$` when the marker runs.
+    previous_normal_key: Option<KeyCode>,
 }
 
 impl CommentVimEditor {
@@ -46,7 +99,8 @@ impl CommentVimEditor {
         state.cursor = byte_to_index2(text, cursor_byte);
         Self {
             state,
-            events: EditorEventHandler::default(),
+            events: vim_event_handler(),
+            previous_normal_key: None,
         }
     }
 
@@ -81,9 +135,34 @@ impl CommentVimEditor {
         {
             self.delete_word_backward();
         } else if edtui_handles(key.code) {
-            self.events.on_key_event(key, &mut self.state);
+            let previous = self.previous_normal_key.take();
+            if self.state.mode == EditorMode::Normal {
+                self.previous_normal_key = Some(key.code);
+            }
+            let was_search = self.state.mode == EditorMode::Search;
+            self.events
+                .on_key_event(normalize_shift(key), &mut self.state);
+            if !was_search && self.state.mode == EditorMode::Search {
+                self.run_marked_command(previous == Some(KeyCode::Char('d')));
+            }
         }
         self.text_and_cursor()
+    }
+
+    /// Run the command whose sequence just ran `MARKER`: delete to the end of the
+    /// line (`d$`, the same action as `D`), or change to it (`C`, `c$`, and `S`/`cc`
+    /// after their move to the line start) by entering Insert mode and deleting
+    /// with Insert-mode `^K`, which edtui binds to the same action.
+    fn run_marked_command(&mut self, delete_only: bool) {
+        self.state.mode = EditorMode::Normal;
+        let (code, modifiers) = if delete_only {
+            (KeyCode::Char('D'), KeyModifiers::SHIFT)
+        } else {
+            self.state.execute(SwitchMode(EditorMode::Insert));
+            (KeyCode::Char('k'), KeyModifiers::CONTROL)
+        };
+        self.events
+            .on_key_event(KeyEvent::new(code, modifiers), &mut self.state);
     }
 
     /// Vim's Insert-mode `^W`: delete the whitespace and then the run of
@@ -358,5 +437,140 @@ mod tests {
         // byte 4 = 'd' on row 1, col 1.
         let idx = byte_to_index2(text, 4);
         assert_eq!((idx.row, idx.col), (1, 1));
+    }
+
+    fn shifted(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT)
+    }
+
+    /// An editor in Normal mode over `text`, cursor on `(row, col)`.
+    fn normal_at(text: &str, row: usize, col: usize) -> CommentVimEditor {
+        let mut editor = CommentVimEditor::from_buffer(text, 0);
+        editor.feed_key(special(KeyCode::Esc));
+        editor.state.cursor = Index2::new(row, col);
+        editor
+    }
+
+    fn feed(editor: &mut CommentVimEditor, keys: &[KeyEvent]) -> (String, usize) {
+        let mut last = editor.text_and_cursor();
+        for &k in keys {
+            last = editor.feed_key(k);
+        }
+        last
+    }
+
+    #[test]
+    fn dollar_reaches_line_end_with_or_without_shift() {
+        for dollar in [key('$'), shifted('$')] {
+            let mut editor = normal_at("abc def", 0, 0);
+            assert_eq!(editor.feed_key(dollar), ("abc def".to_string(), 6));
+        }
+    }
+
+    #[test]
+    fn uppercase_commands_work_with_or_without_shift() {
+        for d in [key('D'), shifted('D')] {
+            let mut editor = normal_at("hello world", 0, 6);
+            assert_eq!(editor.feed_key(d).0, "hello ");
+        }
+    }
+
+    #[test]
+    fn find_takes_a_shifted_symbol_as_its_target() {
+        let mut editor = normal_at("a $b", 0, 0);
+        assert_eq!(feed(&mut editor, &[key('f'), shifted('$')]).1, 2);
+    }
+
+    #[test]
+    fn find_and_delete_find_still_take_c_and_s_as_targets() {
+        let mut editor = normal_at("a C S", 0, 0);
+        assert_eq!(
+            feed(&mut editor, &[key('f'), shifted('C')]),
+            ("a C S".to_string(), 2)
+        );
+        assert_eq!(
+            feed(&mut editor, &[key('d'), key('f'), shifted('S')]).0,
+            "a "
+        );
+        assert_eq!(editor.label(), "NORMAL");
+    }
+
+    #[test]
+    fn insert_mode_types_shifted_symbols_and_unshifted_capitals() {
+        let mut editor = CommentVimEditor::from_buffer("", 0);
+        assert_eq!(
+            feed(&mut editor, &[shifted('$'), key('A')]),
+            ("$A".to_string(), 2)
+        );
+    }
+
+    #[test]
+    fn shift_c_and_c_dollar_change_to_line_end() {
+        for keys in [vec![shifted('C')], vec![key('c'), key('$')]] {
+            let mut editor = normal_at("keep drop\nnext", 0, 5);
+            assert_eq!(feed(&mut editor, &keys), ("keep \nnext".to_string(), 5));
+            assert_eq!(editor.label(), "INSERT");
+            assert_eq!(
+                feed(&mut editor, &[key('x')]),
+                ("keep x\nnext".to_string(), 6)
+            );
+        }
+    }
+
+    #[test]
+    fn shift_c_on_the_last_character_changes_only_that_character() {
+        let mut editor = normal_at("abc", 0, 2);
+        assert_eq!(editor.feed_key(shifted('C')), ("ab".to_string(), 2));
+        assert_eq!(editor.label(), "INSERT");
+    }
+
+    #[test]
+    fn shift_c_on_an_empty_line_keeps_the_next_line() {
+        let mut editor = normal_at("a\n\nb", 1, 0);
+        assert_eq!(editor.feed_key(shifted('C')), ("a\n\nb".to_string(), 2));
+        assert_eq!(editor.label(), "INSERT");
+    }
+
+    #[test]
+    fn undo_restores_the_text_changed_by_shift_c() {
+        let mut editor = normal_at("keep drop", 0, 5);
+        feed(
+            &mut editor,
+            &[shifted('C'), key('x'), special(KeyCode::Esc)],
+        );
+        assert_eq!(feed(&mut editor, &[key('u')]).0, "keep drop");
+    }
+
+    #[test]
+    fn shift_s_and_cc_change_the_whole_line() {
+        for keys in [vec![shifted('S')], vec![key('c'), key('c')]] {
+            let mut editor = normal_at("first\nsecond line\nthird", 1, 4);
+            assert_eq!(feed(&mut editor, &keys), ("first\n\nthird".to_string(), 6));
+            assert_eq!(editor.label(), "INSERT");
+        }
+    }
+
+    #[test]
+    fn c_w_and_dd_still_work_next_to_the_new_sequences() {
+        let mut editor = normal_at("one two", 0, 0);
+        assert_eq!(feed(&mut editor, &[key('c'), key('w')]).0, " two");
+        let mut editor = normal_at("a\nb", 0, 0);
+        assert_eq!(feed(&mut editor, &[key('d'), key('d')]).0, "b");
+    }
+
+    #[test]
+    fn d_dollar_deletes_to_line_end_and_stays_in_normal_mode() {
+        let mut editor = normal_at("keep drop\nnext", 0, 5);
+        assert_eq!(
+            feed(&mut editor, &[key('d'), key('$')]),
+            ("keep \nnext".to_string(), 4)
+        );
+        assert_eq!(editor.label(), "NORMAL");
+    }
+
+    #[test]
+    fn caret_moves_to_the_first_non_blank_character() {
+        let mut editor = normal_at("   indented", 0, 8);
+        assert_eq!(editor.feed_key(shifted('^')).1, 3);
     }
 }

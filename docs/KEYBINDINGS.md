@@ -288,8 +288,10 @@ shorter row. Horizontal movement or editing sets the column for subsequent
 vertical movement. Up/Down stop at the first or last row.
 
 With `comment_vim = true` the box uses [`edtui`](https://github.com/preiter93/edtui)
-modal editing (Normal/Insert/Visual: `hjkl`, `w`/`b`/`e`, `dd`/`D`/`ciw`/`x`,
-`u`/`Ctrl-r`, visual `v`+`y`/`d`/`p`). From Normal mode `:w` (or `Enter` twice)
+modal editing (Normal/Insert/Visual: `hjkl`, `w`/`b`/`e`, `0`/`^`/`$`,
+`dd`/`D`/`d$`/`ciw`/`x`, `C`/`c$` (change to end of line), `S`/`cc` (change the
+line), `u`/`Ctrl-r`, visual `v`+`y`/`d`/`p`). Shifted keys (`$`, `^`, `C`, …)
+work whether or not the terminal reports the Shift modifier. From Normal mode `:w` (or `Enter` twice)
 saves and `:q` (or `Esc`/`q` twice) cancels — the first press arms the action
 and the header shows a confirm hint. `Alt-Enter` (Option+Enter) accepts and
 `Alt-Esc` discards directly (no double-press) — Alt is the one modified
