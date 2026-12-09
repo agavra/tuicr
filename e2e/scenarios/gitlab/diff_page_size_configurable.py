@@ -2,7 +2,7 @@
 # `[forge] gitlab_diff_page_size`: some self-hosted GitLab instances answer GET .../merge_requests/:iid/diffs with
 # HTTP 500 whenever `per_page` is above a limit (seen at 30 on GitLab 17.7 CE), whatever the size of the MR. With the
 # default page size the MR fails to open, and the error names the key. With the key set, tuicr pages /diffs at that size
-# and joins the pages, so a diff longer than one page is opened in full.
+# and joins the pages, so a diff longer than one page is opened in full. (#1056)
 import json
 
 from e2e import Scenario, grep, repos, scenario
