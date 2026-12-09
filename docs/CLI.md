@@ -207,7 +207,7 @@ out to.
 | `TUICR_GLAB_DEBUG` | Log `glab` invocations for debugging. See [GITLAB.md](GITLAB.md) |
 | `TMUX`, `ZELLIJ` | Prefer local clipboard tools before the OSC 52 relay in local multiplexers |
 | `SSH_TTY`, `SSH_CONNECTION` | Prefer OSC 52 on non-macOS SSH sessions; macOS keeps `pbcopy` first |
-| `REX_SESSION` | Prefer OSC 52 clipboard writes to reach the Rex client's clipboard (non-macOS only; macOS keeps `pbcopy` first) |
+| `REX_BLOCK` | Prefer OSC 52 clipboard writes to reach the Rex client's clipboard (non-macOS only; macOS keeps `pbcopy` first) |
 | `TERM_PROGRAM` | When set to `rex`, prefer OSC 52 clipboard writes (non-macOS only; macOS keeps `pbcopy` first) |
 | `XDG_SESSION_TYPE` | Picks `wl-copy` on Wayland or `xclip` on X11 |
 | `CARGO_HOME` | Cargo root `tuicr update` uses to tell whether the binary is a Cargo install (default `~/.cargo`) |

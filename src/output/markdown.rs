@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fmt::Write;
 use std::io::Write as IoWrite;
 use std::time::{Duration, Instant};
@@ -97,14 +98,17 @@ struct ClipboardEnv {
 
 impl ClipboardEnv {
     fn detect() -> Self {
+        Self::from_vars(|name| std::env::var_os(name))
+    }
+
+    fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Self {
+        let set = |name: &str| var(name).is_some();
         Self {
             is_macos: cfg!(target_os = "macos"),
-            ssh: std::env::var_os("SSH_TTY").is_some()
-                || std::env::var_os("SSH_CONNECTION").is_some(),
-            tmux: std::env::var_os("TMUX").is_some(),
-            zellij: std::env::var_os("ZELLIJ").is_some(),
-            rex: std::env::var_os("REX_SESSION").is_some()
-                || std::env::var("TERM_PROGRAM").is_ok_and(|program| program == "rex"),
+            ssh: set("SSH_TTY") || set("SSH_CONNECTION"),
+            tmux: set("TMUX"),
+            zellij: set("ZELLIJ"),
+            rex: set("REX_BLOCK") || var("TERM_PROGRAM").is_some_and(|program| program == "rex"),
         }
     }
 }
@@ -2861,6 +2865,23 @@ mod tests {
             zellij,
             rex: false,
         }
+    }
+
+    fn env_from(vars: &[(&str, &str)]) -> ClipboardEnv {
+        ClipboardEnv::from_vars(|name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(value))
+        })
+    }
+
+    #[test]
+    fn should_detect_rex_from_its_block_or_terminal_program() {
+        assert!(env_from(&[("REX_BLOCK", "block:01")]).rex);
+        assert!(env_from(&[("REX_BLOCK", "block:01"), ("TERM_PROGRAM", "tmux")]).rex);
+        assert!(env_from(&[("TERM_PROGRAM", "rex")]).rex);
+        assert!(!env_from(&[("TERM_PROGRAM", "tmux")]).rex);
+        assert!(!env_from(&[]).rex);
     }
 
     #[test]
