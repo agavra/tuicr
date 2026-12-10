@@ -14,6 +14,7 @@ use tuicr::cli::parse_cli_args;
 use tuicr::config::IgnoreWhitespaceConfig;
 use tuicr::editor::{EditorCommand, EditorError, EditorLaunch, EditorSurface, EditorTarget};
 use tuicr::handler::{handle_mouse_event, handle_paste};
+use tuicr::resume::ResumeReporter;
 use tuicr::terminal_state::{TerminalFeatures, TerminalSession};
 use tuicr::theme::{is_syntax_theme_fallback_warning, resolve_theme_with_config};
 use tuicr::vcs::{DiffWhitespaceMode, GitBackendPreference, WhitespaceAutoPolicy};
@@ -64,6 +65,7 @@ fn should_probe_keyboard_enhancement(output_to_stdout: bool, stdin_is_terminal: 
 }
 
 fn main() -> anyhow::Result<()> {
+    let mut resume = ResumeReporter::take_from_env();
     profile::init_from_env();
 
     // Setup panic hook to restore terminal on panic
@@ -402,6 +404,13 @@ fn main() -> anyhow::Result<()> {
         .keyboard_enhancements_supported(keyboard_enhancement_supported)
         .use_dev_tty(cli_args.output_to_stdout)
         .enter(tty_output)?;
+    if let Some(resume) = &mut resume {
+        // A rerun cannot get back a piped diff, nor the reader of `--stdout`.
+        if cli_args.stdin || cli_args.output_to_stdout {
+            resume.forget_command();
+        }
+        let _ = resume.report(terminal.backend_mut());
+    }
 
     // Apply config-driven defaults
     if let Some(ref cfg) = config_outcome.config {
@@ -634,6 +643,9 @@ fn main() -> anyhow::Result<()> {
         }
 
         if app.should_quit {
+            if let Some(resume) = &resume {
+                let _ = resume.clear(terminal.backend_mut());
+            }
             break;
         }
     }

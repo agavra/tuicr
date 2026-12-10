@@ -12,7 +12,7 @@ Workflow areas (`e2e/scenarios/<area>/<behaviour>.py`; each file's header commen
 | `theme` | `:theme` picker, apply/rollback, `--theme` |
 | `input` | Prompts, mouse, paste, visual selection, goto guards |
 | `help` | Help popup |
-| `ui` | Chrome: header/chips, config layout, leader and quit keys, minimal UI, how frames reach the terminal |
+| `ui` | Chrome: header/chips, config layout, leader and quit keys, minimal UI, how frames reach the terminal, OSC 7577 resume reports |
 | `export` | Markdown export of local and remote threads |
 | `syntax` | Syntax colouring, user grammars |
 | `cli` | Non-interactive CLI: `review` subcommands, flag validation, update detection, install script |

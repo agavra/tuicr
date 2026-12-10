@@ -209,6 +209,7 @@ out to.
 | `SSH_TTY`, `SSH_CONNECTION` | Prefer OSC 52 on non-macOS SSH sessions; macOS keeps `pbcopy` first |
 | `REX_BLOCK` | Prefer OSC 52 clipboard writes to reach the Rex client's clipboard (non-macOS only; macOS keeps `pbcopy` first) |
 | `TERM_PROGRAM` | When set to `rex`, prefer OSC 52 clipboard writes (non-macOS only; macOS keeps `pbcopy` first) |
+| `OSC7577_TOKEN` | Set by a terminal that supports [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume): tuicr reports the command that reopens the review on start and clears it on quit. Not reported for `--stdin` or `--stdout`. tuicr removes it from the environment of every process it starts |
 | `XDG_SESSION_TYPE` | Picks `wl-copy` on Wayland or `xclip` on X11 |
 | `CARGO_HOME` | Cargo root `tuicr update` uses to tell whether the binary is a Cargo install (default `~/.cargo`) |
 | `XDG_STATE_HOME` | State directory `tuicr update` checks for Home Manager generations (default `~/.local/state`) |
