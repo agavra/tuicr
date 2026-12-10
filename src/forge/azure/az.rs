@@ -25,7 +25,6 @@ use serde_json::json;
 use crate::error::{Result, TuicrError};
 use crate::forge::forge_path;
 use crate::forge::local_git::{read_blob, read_commit_message, run_git_probe};
-use crate::forge::local_merge_base;
 use crate::forge::remote_comments::RemoteReviewThread;
 use crate::forge::remote_url::{
     parse_scp_like_remote, strip_port, strip_scheme, trim_detail, trim_url_suffix,
@@ -36,6 +35,7 @@ use crate::forge::traits::{
     GhCreateReviewResponse, PagedPullRequests, PullRequestCommit, PullRequestDetails,
     PullRequestListQuery, PullRequestListScope, PullRequestTarget, SubmitReceipts,
 };
+use crate::forge::{local_merge_base, local_range_diff};
 use crate::model::FilePatch;
 use crate::process::{CommandOutputError, CommandOutputErrorKind, run_command_output};
 use crate::vcs::git::raw::run_git_diff;
@@ -705,7 +705,7 @@ impl ForgeBackend for AzureDevOpsBackend {
 
     fn get_pull_request_commit_range_diff(
         &self,
-        _pr: &PullRequestDetails,
+        pr: &PullRequestDetails,
         start_sha: &str,
         end_sha: &str,
     ) -> Result<Vec<FilePatch>> {
@@ -713,7 +713,7 @@ impl ForgeBackend for AzureDevOpsBackend {
             .local_checkout
             .as_deref()
             .ok_or_else(missing_checkout)?;
-        local_diff(root, start_sha, end_sha, "..").ok_or_else(|| {
+        local_range_diff(root, &pr.base_sha, start_sha, end_sha).ok_or_else(|| {
             TuicrError::UnsupportedOperation(
                 "Commit-range diff requires both commits in the local checkout for Azure DevOps"
                     .to_string(),

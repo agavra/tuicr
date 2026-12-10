@@ -391,11 +391,12 @@ where
     ) -> Result<Vec<FilePatch>> {
         // Fast path: when both SHAs live in the local checkout, `git diff`
         // gives us the cumulative diff in O(local-IO) without round-tripping
-        // through GitHub. The PR diff text is the source of truth, but the
-        // forge produces equivalent output for the same two SHAs, so this
-        // is a safe optimization.
+        // through GitHub. The PR diff text is the source of truth; the forge
+        // matches it except that the local diff leaves out what a merge of the
+        // base branch brought in (see `local_range_diff`), which the compare
+        // fallback below still shows.
         if let Some(root) = self.local_checkout.as_deref()
-            && let Some(diff) = local_range_diff(root, start_sha, end_sha)
+            && let Some(diff) = local_range_diff(root, &pr.base_sha, start_sha, end_sha)
         {
             return Ok(diff);
         }

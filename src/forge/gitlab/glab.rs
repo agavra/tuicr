@@ -534,12 +534,12 @@ where
 
     fn get_pull_request_commit_range_diff(
         &self,
-        _pr: &PullRequestDetails,
+        pr: &PullRequestDetails,
         start_sha: &str,
         end_sha: &str,
     ) -> Result<Vec<FilePatch>> {
         if let Some(root) = self.local_checkout.as_deref()
-            && let Some(diff) = local_range_diff(root, start_sha, end_sha)
+            && let Some(diff) = local_range_diff(root, &pr.base_sha, start_sha, end_sha)
         {
             return Ok(diff);
         }
