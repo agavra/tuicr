@@ -19,6 +19,8 @@ def main(s: Scenario) -> None:
     repos.write(repo / "from_main.txt", "landed on main\n")
     repos.git(repo, "add", "-A")
     repos.git(repo, "commit", "-qm", "Main moves on")
+    # a forge reports the base branch tip, which holds everything the merge brings in
+    base_tip = repos.git(repo, "rev-parse", "HEAD")
     repos.git(repo, "checkout", "-q", "feature")
     repos.git(repo, "merge", "-q", "--no-ff", "-m", "Merge main into feature", "main-moves")
     head = repos.git(repo, "rev-parse", "HEAD")
@@ -30,7 +32,7 @@ def main(s: Scenario) -> None:
     (variant / "commits.json").write_text(
         json.dumps([{"sha": sha, "commit": {"message": msg, "author": author}} for sha, msg in commits])
     )
-    env = {"E2E_BASE_OID": base, "E2E_HEAD_OID": head, "E2E_VARIANT": str(variant)}
+    env = {"E2E_BASE_OID": base_tip, "E2E_HEAD_OID": head, "E2E_VARIANT": str(variant)}
     tui = s.start("pr", "1", cwd=repo, env=env)
     tui.expect("Merge main into feature").expect("Add greeting")
     tui.keys(";k")
