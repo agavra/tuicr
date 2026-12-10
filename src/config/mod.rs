@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use toml::Value;
 
 use crate::input::{Action, Binding, KeyContext};
+use crate::model::CommentType;
 
 /// Parsed `ignore_whitespace` setting.
 ///
@@ -146,6 +147,8 @@ pub struct ExportConfig {
     /// Whether to put the commented lines, plus a little surrounding diff,
     /// in a fenced block under each line and range comment.
     pub code_context: Option<bool>,
+    /// Comment type ids left out of the export. `"none"` names untyped comments.
+    pub exclude_types: Option<Vec<String>>,
 }
 
 impl ExportConfig {
@@ -183,6 +186,13 @@ impl ExportConfig {
 
     pub fn code_context(&self) -> bool {
         self.code_context.unwrap_or(false)
+    }
+
+    pub fn excludes(&self, comment_type_id: &str) -> bool {
+        self.exclude_types
+            .iter()
+            .flatten()
+            .any(|id| id.eq_ignore_ascii_case(comment_type_id))
     }
 }
 
@@ -426,6 +436,7 @@ const EXPORT_KNOWN_KEYS: &[&str] = &[
     "legend",
     "session_header",
     "code_context",
+    "exclude_types",
 ];
 
 const GENERATED_KNOWN_KEYS: &[&str] = &["collapse", "count"];
@@ -892,6 +903,7 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
             warnings.push(format!("Warning: Unknown config key '{key}', ignoring"));
         }
     }
+    warn_unknown_exclude_types(&config, &mut warnings);
 
     Ok(ConfigLoadOutcome {
         config: Some(config),
@@ -1028,12 +1040,67 @@ fn parse_export(value: &Value, warnings: &mut Vec<String>) -> Option<ExportConfi
         legend: read_section_bool(table, "export", "legend", warnings),
         session_header: read_section_bool(table, "export", "session_header", warnings),
         code_context: read_section_bool(table, "export", "code_context", warnings),
+        exclude_types: read_exclude_types(table, warnings),
     };
 
     if cfg == ExportConfig::default() {
         None
     } else {
         Some(cfg)
+    }
+}
+
+/// Read `export.exclude_types` as trimmed, lowercased ids, matching how
+/// `comment_types` ids are stored.
+fn read_exclude_types(table: &toml::Table, warnings: &mut Vec<String>) -> Option<Vec<String>> {
+    let val = table.get("exclude_types")?;
+    let Some(items) = val.as_array() else {
+        warnings.push(
+            "Warning: Config key 'export.exclude_types' must be an array of strings; ignoring value"
+                .to_string(),
+        );
+        return None;
+    };
+    let mut ids = Vec::new();
+    for item in items {
+        match item.as_str().map(|id| id.trim().to_ascii_lowercase()) {
+            Some(id) if id.is_empty() => warnings.push(
+                "Warning: Config key 'export.exclude_types' entries cannot be empty; ignoring entry"
+                    .to_string(),
+            ),
+            Some(id) => {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            None => warnings.push(
+                "Warning: Config key 'export.exclude_types' entries must be strings; ignoring entry"
+                    .to_string(),
+            ),
+        }
+    }
+    (!ids.is_empty()).then_some(ids)
+}
+
+/// Warn about `export.exclude_types` ids that no `comment_types` entry
+/// defines. They still apply, since stored comments may carry such ids.
+fn warn_unknown_exclude_types(config: &AppConfig, warnings: &mut Vec<String>) {
+    let Some(configured) = config.comment_types.as_deref() else {
+        return;
+    };
+    let excluded = config
+        .export
+        .as_ref()
+        .and_then(|export| export.exclude_types.as_deref())
+        .unwrap_or_default();
+    for id in excluded {
+        if id != CommentType::NONE_ID && !configured.iter().any(|ct| &ct.id == id) {
+            let known: Vec<&str> = configured.iter().map(|ct| ct.id.as_str()).collect();
+            warnings.push(format!(
+                "Warning: Config key 'export.exclude_types' names comment type '{id}', which is not configured; known types: {}",
+                known.join(", ")
+            ));
+        }
     }
 }
 
@@ -3095,6 +3162,95 @@ code_context = true
         assert!(!export.session_header());
         assert!(export.code_context());
         assert!(outcome.warnings.is_empty());
+    }
+
+    #[test]
+    fn should_parse_export_exclude_types_as_lowercased_ids() {
+        let outcome = parse_config(
+            r#"comment_types = [{ id = "agent" }, { id = "pr" }]
+
+[export]
+exclude_types = [" PR ", "None", "pr"]
+"#,
+        );
+        let export = outcome
+            .config
+            .as_ref()
+            .map(AppConfig::resolved_export)
+            .expect("config should parse");
+        assert_eq!(
+            export.exclude_types,
+            Some(vec!["pr".to_string(), "none".to_string()])
+        );
+        assert!(export.excludes("pr"));
+        assert!(export.excludes("PR"));
+        assert!(export.excludes(CommentType::NONE_ID));
+        assert!(!export.excludes("agent"));
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    }
+
+    #[test]
+    fn should_exclude_nothing_by_default() {
+        let export = ExportConfig::default();
+        assert!(!export.excludes("pr"));
+        assert!(!export.excludes(CommentType::NONE_ID));
+    }
+
+    #[test]
+    fn should_warn_on_invalid_export_exclude_types_entries() {
+        let outcome = parse_config(
+            r#"[export]
+exclude_types = ["pr", "", 3]
+"#,
+        );
+        let export = outcome
+            .config
+            .as_ref()
+            .and_then(|cfg| cfg.export.clone())
+            .expect("export section should parse");
+        assert_eq!(export.exclude_types, Some(vec!["pr".to_string()]));
+        assert_eq!(outcome.warnings.len(), 2, "{:?}", outcome.warnings);
+        assert!(outcome.warnings[0].contains("cannot be empty"));
+        assert!(outcome.warnings[1].contains("must be strings"));
+    }
+
+    #[test]
+    fn should_warn_when_export_exclude_types_is_not_an_array() {
+        let outcome = parse_config(
+            r#"[export]
+exclude_types = "pr"
+"#,
+        );
+        assert!(outcome.config.as_ref().unwrap().export.is_none());
+        assert_eq!(outcome.warnings.len(), 1);
+        assert!(outcome.warnings[0].contains("export.exclude_types"));
+        assert!(outcome.warnings[0].contains("must be an array of strings"));
+    }
+
+    #[test]
+    fn should_warn_but_keep_export_exclude_types_that_name_no_configured_type() {
+        let outcome = parse_config(
+            r#"comment_types = [{ id = "agent" }, { id = "pr" }]
+
+[export]
+exclude_types = ["rp", "none"]
+"#,
+        );
+        let export = outcome.config.as_ref().unwrap().resolved_export();
+        assert!(export.excludes("rp"));
+        assert_eq!(outcome.warnings.len(), 1, "{:?}", outcome.warnings);
+        assert!(outcome.warnings[0].contains("'rp'"));
+        assert!(outcome.warnings[0].contains("known types: agent, pr"));
+    }
+
+    #[test]
+    fn should_not_warn_about_export_exclude_types_without_comment_types() {
+        let outcome = parse_config(
+            r#"[export]
+exclude_types = ["pr"]
+"#,
+        );
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
     }
 
     #[test]
