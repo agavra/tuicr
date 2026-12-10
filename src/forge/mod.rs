@@ -154,7 +154,8 @@ pub(crate) fn local_range_diff(
 /// (a merge whose other parent is not reachable from `base_sha` is a `git pull`
 /// merge of two PR lines), `base_sha` is not an object id, or git cannot merge
 /// (git older than 2.38 has no `merge-tree --write-tree`). Callers then use the
-/// plain range diff.
+/// plain range diff. A `base_sha` that is stale or not fetched locally leaves
+/// the base files in the diff.
 ///
 /// A conflicted merge still yields a tree (with conflict markers), so the
 /// resolution shows up in the diff, like `git show --remerge-diff`.
