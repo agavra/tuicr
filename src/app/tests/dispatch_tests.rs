@@ -276,6 +276,101 @@ fn should_force_quit_a_dirty_session() {
     assert!(app.should_quit);
 }
 
+struct TestReviewsDir {
+    _dir: tempfile::TempDir,
+}
+
+impl TestReviewsDir {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("reviews dir");
+        crate::persistence::storage::set_test_reviews_dir(Some(dir.path().to_path_buf()));
+        Self { _dir: dir }
+    }
+}
+
+impl Drop for TestReviewsDir {
+    fn drop(&mut self) {
+        crate::persistence::storage::set_test_reviews_dir(None);
+    }
+}
+
+fn add_file_comment(app: &mut App, text: &str) {
+    app.enter_comment_mode(true, None);
+    app.comment_buffer = text.to_string();
+    app.save_comment();
+}
+
+fn move_cursor_to_comment(app: &mut App, text: &str) {
+    let path = PathBuf::from("a.rs");
+    let idx = app.session.files[&path]
+        .file_comments
+        .iter()
+        .position(|c| c.content == text)
+        .expect("comment in session");
+    app.diff_state.cursor_line = app
+        .line_annotations
+        .iter()
+        .position(|a| {
+            matches!(
+                a,
+                AnnotatedLine::FileComment { file_idx: 0, comment_idx } if *comment_idx == idx
+            )
+        })
+        .expect("comment row");
+}
+
+fn saved_comments(app: &App) -> Vec<String> {
+    let path = app.session_path.as_ref().expect("saved session path");
+    let saved = crate::persistence::storage::load_session(path).expect("load saved session");
+    saved.files[&PathBuf::from("a.rs")]
+        .file_comments
+        .iter()
+        .map(|c| c.content.clone())
+        .collect()
+}
+
+#[test]
+fn should_save_the_session_when_a_comment_is_deleted() {
+    let _reviews = TestReviewsDir::new();
+    let mut app = three_files();
+    add_file_comment(&mut app, "dropped");
+    add_file_comment(&mut app, "kept");
+    move_cursor_to_comment(&mut app, "dropped");
+
+    dispatch_action(&mut app, Action::DeleteComment);
+
+    assert!(!app.dirty);
+    assert_eq!(saved_comments(&app), vec!["kept".to_string()]);
+}
+
+#[test]
+fn should_quit_at_once_after_deleting_the_only_comment() {
+    let _reviews = TestReviewsDir::new();
+    let mut app = three_files();
+    add_file_comment(&mut app, "short-lived");
+    move_cursor_to_comment(&mut app, "short-lived");
+    dispatch_action(&mut app, Action::DeleteComment);
+
+    dispatch_action(&mut app, Action::Quit);
+
+    assert!(app.should_quit);
+}
+
+#[test]
+fn should_quit_at_once_after_deleting_one_of_two_comments() {
+    let _reviews = TestReviewsDir::new();
+    let mut app = three_files();
+    add_file_comment(&mut app, "dropped");
+    add_file_comment(&mut app, "kept");
+    move_cursor_to_comment(&mut app, "dropped");
+    dispatch_action(&mut app, Action::DeleteComment);
+
+    dispatch_action(&mut app, Action::Quit);
+
+    assert!(app.should_quit);
+    assert_eq!(saved_comments(&app), vec!["kept".to_string()]);
+}
+
 #[test]
 fn should_run_the_same_action_for_a_command_and_a_key() {
     let mut by_command = three_files();
