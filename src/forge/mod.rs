@@ -149,70 +149,103 @@ pub(crate) fn local_range_diff(
     diff.ok()
 }
 
-/// The tree of `start` merged with the second parent of the newest merge
-/// commit on the first-parent line of `start..end`, or `None` when there is no
-/// such merge, its second parent is not on the base side (a `git pull` merge of
-/// two PR lines), or git cannot merge (git older than 2.38 has no
-/// `merge-tree --write-tree`). Callers then use the plain range diff.
+/// The tree of `start` merged with every base-side parent that the first-parent
+/// merges of `start..end` brought in, or `None` when there is no such merge
+/// (a merge whose other parent is not reachable from `base_sha` is a `git pull`
+/// merge of two PR lines), `base_sha` is not an object id, or git cannot merge
+/// (git older than 2.38 has no `merge-tree --write-tree`). Callers then use the
+/// plain range diff.
 ///
 /// A conflicted merge still yields a tree (with conflict markers), so the
 /// resolution shows up in the diff, like `git show --remerge-diff`.
-/// shortcut: only the newest merge's second parent is folded in, and octopus
-/// merges use their second parent only, so an earlier merge of another base
-/// side still shows; fold in every merge if that matters.
 fn merged_in_old_side(
     repo_root: &Path,
     base_sha: &str,
     start_sha: &str,
     end_sha: &str,
 ) -> Option<String> {
+    if !local_git::is_hex_object_id(base_sha) {
+        return None;
+    }
     let range = format!("{start_sha}..{end_sha}");
-    let merge = local_git::run_git_probe(
+    let merges = local_git::run_git_probe(
         repo_root,
         [
             "rev-list",
             "--first-parent",
             "--merges",
-            "--max-count=1",
+            "--reverse",
+            "--parents",
             range.as_str(),
         ],
     )
     .ok()?;
-    let merge = merge.trim();
-    if merge.is_empty() {
+    let mut base_parents = Vec::new();
+    for line in merges.lines() {
+        // "<merge> <first parent> <other parents>..."
+        for parent in line.split_whitespace().skip(2) {
+            // Exit 1 (not an ancestor) is an error here, which is the "no" answer.
+            let on_base = local_git::run_git_probe(
+                repo_root,
+                ["merge-base", "--is-ancestor", parent, base_sha],
+            )
+            .is_ok();
+            if on_base {
+                base_parents.push(parent.to_string());
+            }
+        }
+    }
+    let (last, earlier) = base_parents.split_last()?;
+    let mut old = start_sha.to_string();
+    for parent in earlier {
+        let tree = merge_tree(repo_root, &old, parent)?;
+        old = commit_tree(repo_root, &tree, &[old.as_str(), parent.as_str()])?;
+    }
+    merge_tree(repo_root, &old, last)
+}
+
+/// `git merge-tree --write-tree <a> <b>`: the tree id of the merge. Exit 1 is a
+/// conflicted merge, whose stdout still starts with the tree id. Stdout is read
+/// directly because the probe helper folds stderr into the failure text.
+fn merge_tree(repo_root: &Path, a: &str, b: &str) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .current_dir(repo_root)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args(["merge-tree", "--write-tree", "--no-messages", a, b])
+        .output()
+        .ok()?;
+    if !matches!(out.status.code(), Some(0 | 1)) {
         return None;
     }
-    let second_parent = format!("{merge}^2");
-    // Exit 1 (not an ancestor) is an error here, which is the "no" answer.
-    local_git::run_git_probe(
-        repo_root,
-        [
-            "merge-base",
-            "--is-ancestor",
-            second_parent.as_str(),
-            base_sha,
-        ],
-    )
-    .ok()?;
-    let merged = local_git::run_git_probe(
-        repo_root,
-        [
-            "merge-tree",
-            "--write-tree",
-            "--no-messages",
-            start_sha,
-            second_parent.as_str(),
-        ],
-    );
-    // Exit 1 is a conflicted merge; its output still starts with the tree id.
-    // `--no-messages` keeps stderr empty, so the combined output is stdout.
-    let output = match merged {
-        Ok(out) => out,
-        Err(err) if err.status == Some(1) => err.stderr,
-        Err(_) => return None,
-    };
-    let tree = output.lines().next()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let tree = stdout.lines().next()?;
     local_git::is_hex_object_id(tree).then(|| tree.to_string())
+}
+
+/// An unreferenced commit of `tree` over `parents`, so the next merge-tree step
+/// can start from it. The identity is fixed: the user's config may have none.
+fn commit_tree(repo_root: &Path, tree: &str, parents: &[&str]) -> Option<String> {
+    let mut command = std::process::Command::new("git");
+    command
+        .current_dir(repo_root)
+        .env("GIT_AUTHOR_NAME", "tuicr")
+        .env("GIT_AUTHOR_EMAIL", "tuicr@localhost")
+        .env("GIT_COMMITTER_NAME", "tuicr")
+        .env("GIT_COMMITTER_EMAIL", "tuicr@localhost")
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "commit-tree",
+            tree,
+            "-m",
+            "tuicr",
+        ]);
+    for parent in parents {
+        command.args(["-p", parent]);
+    }
+    let out = command.output().ok()?;
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && local_git::is_hex_object_id(&id)).then_some(id)
 }
 
 /// Return `Some(diff)` for `git diff <base>...<head>`, the PR diff a forge
@@ -562,6 +595,141 @@ mod tests {
         assert!(paths(&feature_2, &merge).is_empty());
         // Without a merge in the range the plain range diff is unchanged.
         assert_eq!(paths(&feature_1, &feature_2), ["feature.txt"]);
+    }
+
+    /// A scratch repo with a `git` runner (stdout trimmed; panics on failure
+    /// unless the test passes through `try_git`) and a file writer.
+    struct Repo(tempfile::TempDir);
+
+    impl Repo {
+        fn new() -> Self {
+            let repo = Repo(tempfile::tempdir().unwrap());
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["config", "user.email", "t@example.com"],
+                &["config", "user.name", "t"],
+                &["config", "commit.gpgsign", "false"],
+            ] {
+                repo.git(args);
+            }
+            repo
+        }
+
+        fn try_git(&self, args: &[&str]) -> bool {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(self.0.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(self.0.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        }
+
+        /// Write `name`, commit it with `msg`, and return the new commit.
+        fn commit(&self, name: &str, body: &str, msg: &str) -> String {
+            std::fs::write(self.0.path().join(name), body).unwrap();
+            self.git(&["add", "."]);
+            self.git(&["commit", "-qm", msg]);
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        fn paths(&self, base: &str, start: &str, end: &str) -> Vec<String> {
+            let patches = local_range_diff(self.0.path(), base, start, end).expect("shas exist");
+            let mut paths: Vec<_> = patches
+                .iter()
+                .map(|p| p.display_path().unwrap().display().to_string())
+                .collect();
+            paths.sort();
+            paths
+        }
+    }
+
+    #[test]
+    fn local_range_diff_folds_every_base_merge_even_after_a_pull_merge() {
+        let r = Repo::new();
+        r.commit("a.txt", "a\n", "base");
+        r.git(&["checkout", "-qb", "feature"]);
+        let feature_1 = r.commit("feature.txt", "one\n", "feature 1");
+        r.git(&["checkout", "-q", "main"]);
+        r.commit("main1.txt", "1\n", "main 1");
+        r.git(&["checkout", "-q", "feature"]);
+        r.git(&["merge", "-q", "--no-edit", "main"]);
+        r.git(&["checkout", "-q", "main"]);
+        let main_tip = r.commit("main2.txt", "2\n", "main 2");
+        r.git(&["checkout", "-q", "feature"]);
+        r.git(&["merge", "-q", "--no-edit", "main"]);
+        // A `git pull` on the PR branch: the newest merge joins two PR lines.
+        let fork_point = r.git(&["rev-parse", "HEAD"]);
+        r.git(&["checkout", "-qb", "remote-work"]);
+        r.commit("remote.txt", "remote\n", "remote work");
+        r.git(&["checkout", "-q", "feature"]);
+        r.commit("local.txt", "local\n", "local work");
+        r.git(&["merge", "-q", "--no-edit", "remote-work"]);
+        let end = r.git(&["rev-parse", "HEAD"]);
+
+        // Neither base merge's files show, though the newest merge is the pull.
+        assert_eq!(
+            r.paths(&main_tip, &feature_1, &end),
+            ["local.txt", "remote.txt"]
+        );
+        assert_ne!(fork_point, end);
+    }
+
+    #[test]
+    fn local_range_diff_shows_the_resolution_of_a_conflicted_base_merge() {
+        let r = Repo::new();
+        r.commit("a.txt", "a\n", "base");
+        r.git(&["checkout", "-qb", "feature"]);
+        let feature_1 = r.commit("a.txt", "feature\n", "feature edits a");
+        r.git(&["checkout", "-q", "main"]);
+        r.commit("a.txt", "main\n", "main edits a");
+        let main_tip = r.commit("other.txt", "other\n", "main adds other");
+        r.git(&["checkout", "-q", "feature"]);
+        assert!(
+            !r.try_git(&["merge", "-q", "--no-edit", "main"]),
+            "conflicts"
+        );
+        std::fs::write(r.0.path().join("a.txt"), "resolved\n").unwrap();
+        r.git(&["add", "."]);
+        r.git(&["commit", "-qm", "Merge main"]);
+        let merge = r.git(&["rev-parse", "HEAD"]);
+
+        // other.txt came from the base branch; only the resolution of a.txt is
+        // the PR's own change.
+        assert_eq!(r.paths(&main_tip, &feature_1, &merge), ["a.txt"]);
+    }
+
+    #[test]
+    fn local_range_diff_ignores_a_base_sha_that_is_not_an_object_id() {
+        let r = Repo::new();
+        r.commit("a.txt", "a\n", "base");
+        r.git(&["checkout", "-qb", "feature"]);
+        let feature_1 = r.commit("feature.txt", "one\n", "feature 1");
+        r.git(&["checkout", "-q", "main"]);
+        r.commit("main.txt", "main\n", "main moves on");
+        r.git(&["checkout", "-q", "feature"]);
+        r.git(&["merge", "-q", "--no-edit", "main"]);
+        let merge = r.git(&["rev-parse", "HEAD"]);
+
+        // `HEAD` and `main` would resolve; an id is required, so the plain
+        // range diff (which lists main.txt) is used.
+        for base in ["HEAD", "main", "--oneline", ""] {
+            assert_eq!(
+                r.paths(base, &feature_1, &merge),
+                ["main.txt"],
+                "base {base:?}"
+            );
+        }
     }
 
     #[test]
