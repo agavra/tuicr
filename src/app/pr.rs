@@ -24,23 +24,29 @@ impl App {
         backend: Box<dyn ForgeBackend>,
         opened: crate::forge::pr_open::OpenedPullRequest,
     ) -> Result<()> {
+        // All forge/diff preparation is complete. Keep the outgoing owner
+        // until its save and the incoming activation have both succeeded.
+        let outgoing_path = self.save_current_session_merging_external()?;
+        let preferred_previous = self.session.pr_session_key.as_ref().map(|key| {
+            crate::persistence::storage::PreferredPreviousPr {
+                path: outgoing_path.as_path(),
+                key,
+            }
+        });
+        let active = Self::activate_pr_session(&opened, preferred_previous)?;
         let crate::forge::pr_open::OpenedPullRequest {
             details,
             diff_files,
-            session,
+            session: _,
             key,
             commits,
             review_metadata,
             pr_info,
         } = opened;
 
-        // Save the current session before transitioning so local-mode work
-        // isn't lost.
-        self.save_current_session_merging_external()?;
-
         let pr_source = PullRequestDiffSource::from_details(&details);
         let read_only_reason = pr_source.read_only_reason();
-        let virtual_root = session.repo_path.clone();
+        let virtual_root = active.session.repo_path.clone();
 
         let pr_vcs_info = VcsInfo {
             root_path: virtual_root.clone(),
@@ -58,9 +64,8 @@ impl App {
         if !matches!(self.diff_source, DiffSource::PullRequest(_)) {
             self.parked_vcs = Some((local_vcs, local_info));
         }
-        self.session = session;
+        self.adopt_active_session(active);
         self.diff_files = diff_files;
-        self.reset_persisted_session_tracking()?;
         self.diff_source = DiffSource::PullRequest(Box::new(pr_source));
         self.forge_backend = Some(backend);
         self.forge_repository = Some(key.repository.clone());
@@ -96,6 +101,16 @@ impl App {
         self.reset_diff_state();
         self.pr_info = Some(pr_info);
 
+        // Reconcile the cumulative diff against the session's persisted scope
+        // before applying any newly narrowed initial selector.
+        let preserve_persisted_hunks =
+            Self::is_strict_commit_selection(self.session.commit_selection_range, commits.len());
+        Self::register_diff_files(
+            &mut self.session,
+            &self.diff_files,
+            preserve_persisted_hunks,
+        );
+
         // PR mode populates the inline selector with the PR's commits when
         // there are at least two. Single-commit PRs hide the selector to
         // match the local-mode UX. We mirror `commit_list` and
@@ -103,12 +118,9 @@ impl App {
         // inline_commit_selector renderer Just Works.
         let since_last_review_message = self.apply_pr_commit_selector(commits, review_metadata);
 
-        // Ensure session has all files registered after the swap. A strict
-        // selector range is a filtered view, not a new review scope.
-        let preserve_hunks =
+        let range_reload_pending =
             Self::is_strict_commit_selection(self.commit_selection_range, self.pr_commits.len());
-        Self::register_diff_files(&mut self.session, &self.diff_files, preserve_hunks);
-        self.rebuild_pr_diff_view(!preserve_hunks);
+        self.rebuild_pr_diff_view(!range_reload_pending);
 
         if let Some(reason) = read_only_reason {
             self.set_warning(format!("This PR is {reason} — review is read-only"));
@@ -682,7 +694,7 @@ impl App {
             .forge_backend
             .as_deref()
             .and_then(|backend| backend.local_checkout_path());
-        let opened = prepare_open_pr(
+        let mut opened = prepare_open_pr(
             details,
             patches,
             commits,
@@ -693,8 +705,8 @@ impl App {
 
         let head_changed = opened.details.head_sha != request.head_sha;
         if head_changed {
+            self.seed_configured_visibility(&mut opened.session);
             let details_for_threads = opened.details.clone();
-            let opened = self.opened_pr_with_new_head_session(opened)?;
             let backend = create_forge_backend(
                 &request.repository,
                 local_checkout.clone(),
@@ -708,7 +720,7 @@ impl App {
                 self.set_message("Reloaded PR at new head".to_string());
             }
         } else {
-            self.apply_same_head_pr_reload(opened);
+            self.apply_same_head_pr_reload(opened)?;
             self.refetch_pr_threads();
             self.set_message("Reloaded PR (no new commits)".to_string());
         }
@@ -782,8 +794,8 @@ impl App {
     pub(in crate::app) fn apply_same_head_pr_reload(
         &mut self,
         opened: crate::forge::pr_open::OpenedPullRequest,
-    ) {
-        self.reresolve_pr_session_path();
+    ) -> Result<()> {
+        self.reresolve_pr_session_path()?;
         // An empty incoming list means membership is unknown (a degraded fetch,
         // gotcha F7 in docs/FORGES.md), never "commits removed", so it only skips the membership
         // comparison; a changed base still counts.
@@ -830,6 +842,7 @@ impl App {
         self.expand_all_dirs();
         self.collapse_dirs(&collapsed);
         self.rebuild_annotations();
+        Ok(())
     }
 
     /// Switch to the new head found by a reload, leaving unchanged folders
@@ -894,13 +907,13 @@ impl App {
             current.key.number,
             current.key.number.to_string(),
         );
-        let opened = open_pull_request(backend.as_ref(), target, local_checkout.as_deref())?;
+        let mut opened = open_pull_request(backend.as_ref(), target, local_checkout.as_deref())?;
 
         let head_changed = opened.details.head_sha != current.key.head_sha;
         if head_changed {
             // Save the old-head session before switching so drafts persist.
+            self.seed_configured_visibility(&mut opened.session);
             let details_for_threads = opened.details.clone();
-            let opened = self.opened_pr_with_new_head_session(opened)?;
             self.enter_reloaded_pr_head(backend, opened)?;
             // Fetch threads against the new head; old-head threads stay
             // tied to the old session and are dropped here.
@@ -908,7 +921,7 @@ impl App {
         } else {
             // Same head: re-parse the diff to pick up any side-channel
             // changes (rare), but keep the session intact.
-            self.apply_same_head_pr_reload(opened);
+            self.apply_same_head_pr_reload(opened)?;
         }
 
         // Same-head reload keeps the old cursor; clamp it into the (possibly
@@ -1275,7 +1288,6 @@ impl App {
             local_checkout.as_deref(),
         )?;
         self.seed_configured_visibility(&mut opened.session);
-        let opened = Self::opened_pr_with_persisted_session(opened)?;
         let backend = create_forge_backend(
             &request.repository,
             local_checkout.clone(),
@@ -1831,7 +1843,6 @@ impl App {
         );
         let mut opened = open_pull_request(backend.as_ref(), target, local_checkout.as_deref())?;
         self.seed_configured_visibility(&mut opened.session);
-        let opened = Self::opened_pr_with_persisted_session(opened)?;
         // Sync thread + summary fetch — tests assert on
         // `app.forge_review_threads`/`forge_review_summaries` immediately
         // after this returns.

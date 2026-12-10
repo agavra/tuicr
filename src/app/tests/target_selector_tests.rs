@@ -1996,7 +1996,7 @@ fn should_keep_old_head_session_when_saving_before_head_switch_fails() {
 }
 
 #[test]
-fn should_ignore_exact_session_file_when_pr_session_key_does_not_match() {
+fn should_refuse_activation_when_exact_session_key_does_not_match() {
     // given a session file at the opened PR head's deterministic path but
     // with a mismatched embedded PR key
     let _reviews = TestReviewsDir::new();
@@ -2029,7 +2029,8 @@ fn should_ignore_exact_session_file_when_pr_session_key_does_not_match() {
         ));
     let path = crate::persistence::storage::session_path(&opened.session).unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_vec_pretty(&mismatched).unwrap()).unwrap();
+    let bytes = serde_json::to_vec_pretty(&mismatched).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
 
     // when the PR is opened at the original head
     let mut app = build_app();
@@ -2038,16 +2039,16 @@ fn should_ignore_exact_session_file_when_pr_session_key_does_not_match() {
         details,
         two_file_patch("new changed"),
     ));
-    app.open_pr_with_backend(&summary, backend, None).unwrap();
+    let outgoing = app.session.id.clone();
+    assert!(app.open_pr_with_backend(&summary, backend, None).is_err());
 
-    // then the mismatched file is rejected and the fresh session is used.
-    let stable_review = app.session.files.get(&stable_path).unwrap();
-    assert!(!stable_review.reviewed);
-    assert!(stable_review.file_comments.is_empty());
+    // Activation cannot adopt another review's occupied target.
+    assert_eq!(app.session.id, outgoing);
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
 
 #[test]
-fn should_ignore_manifest_session_when_pr_session_key_does_not_match() {
+fn should_refuse_activation_when_manifest_session_key_does_not_match() {
     // given a manifest entry for the requested PR head whose session file
     // contains a mismatched embedded key
     let _reviews = TestReviewsDir::new();
@@ -2078,7 +2079,8 @@ fn should_ignore_manifest_session_when_pr_session_key_does_not_match() {
             CommentType::from_id("note"),
             None,
         ));
-    std::fs::write(saved_path, serde_json::to_vec_pretty(&mismatched).unwrap()).unwrap();
+    let bytes = serde_json::to_vec_pretty(&mismatched).unwrap();
+    std::fs::write(&saved_path, &bytes).unwrap();
 
     // when the PR is opened at the original head
     let mut reopened = build_app();
@@ -2086,14 +2088,15 @@ fn should_ignore_manifest_session_when_pr_session_key_does_not_match() {
         details,
         two_file_patch("new changed"),
     ));
-    reopened
-        .open_pr_with_backend(&summary, backend, None)
-        .unwrap();
+    let outgoing = reopened.session.id.clone();
+    assert!(
+        reopened
+            .open_pr_with_backend(&summary, backend, None)
+            .is_err()
+    );
 
-    // then the manifest-loaded mismatch is rejected too.
-    let stable_review = reopened.session.files.get(&stable_path).unwrap();
-    assert!(!stable_review.reviewed);
-    assert!(stable_review.file_comments.is_empty());
+    assert_eq!(reopened.session.id, outgoing);
+    assert_eq!(std::fs::read(saved_path).unwrap(), bytes);
 }
 
 #[test]
@@ -3659,6 +3662,7 @@ fn should_hold_the_commit_message_back_until_a_strict_initial_range_loads() {
         }
         if start == "saved" {
             opened.session.commit_selection_range = Some((1, 1));
+            crate::persistence::save_session(&opened.session).unwrap();
         }
 
         // when the PR is entered
@@ -4645,7 +4649,7 @@ fn should_keep_the_pr_backend_when_a_local_load_finds_nothing() {
     let (mut app, dir, _reviews) = app_in_pr_mode_from_checkout();
 
     let loaded = app
-        .with_local_vcs(|app| app.load_working_tree_selection())
+        .with_local_vcs(|app| app.load_working_tree_selection(None))
         .unwrap();
 
     assert!(!loaded);
@@ -4660,6 +4664,91 @@ fn should_keep_the_pr_backend_when_a_local_load_finds_nothing() {
     app.enter_target_selector(TargetTab::Local).unwrap();
     assert_eq!(app.commit_list.len(), 4);
     drop(dir);
+}
+
+#[test]
+fn should_reconcile_persisted_cumulative_pr_before_applying_newly_narrowed_selector() {
+    let _reviews = TestReviewsDir::new();
+    let mut app = build_app();
+    app.commit_selection_start = CommitSelectionStart::Oldest;
+    let details = test_pr_details(424291, "reconcile-before-narrow");
+    let old_opened = crate::forge::pr_open::prepare_open_pr(
+        details.clone(),
+        structured_patch(&two_file_patch("new changed")),
+        three_commits(),
+        PullRequestReviewMetadata::default(),
+        crate::forge::traits::PullRequestInfo::from_details(details.clone()),
+        None,
+    )
+    .unwrap();
+    let mut persisted = old_opened.session.clone();
+    App::register_diff_files(&mut persisted, &old_opened.diff_files, false);
+    let changed_path = PathBuf::from("src/changed.rs");
+    persisted.get_file_mut(&changed_path).unwrap().reviewed = true;
+    assert!(persisted.commit_selection_range.is_none());
+    crate::persistence::save_session(&persisted).unwrap();
+
+    let new_opened = crate::forge::pr_open::prepare_open_pr(
+        details.clone(),
+        structured_patch(&two_file_patch("newer changed")),
+        three_commits(),
+        PullRequestReviewMetadata::default(),
+        crate::forge::traits::PullRequestInfo::from_details(details.clone()),
+        None,
+    )
+    .unwrap();
+    app.enter_pr_diff_mode(
+        Box::new(FakeForgeBackend::open_pr_details(
+            details,
+            two_file_patch("newer changed"),
+        )),
+        new_opened,
+    )
+    .unwrap();
+
+    assert!(
+        !app.session.files[&changed_path].reviewed,
+        "newly narrowed Oldest selector must not preserve stale reviewed marks from a changed cumulative diff"
+    );
+}
+
+#[test]
+fn should_seed_configured_visibility_on_new_head_pr_reload() {
+    let _reviews = TestReviewsDir::new();
+    let mut app = build_app();
+    app.initial_comments_visibility =
+        Some(crate::forge::remote_comments::PrCommentsVisibility::Hide);
+    let details_v1 = test_pr_details(424292, "seed-visibility");
+    let opened_v1 = crate::forge::pr_open::prepare_open_pr(
+        details_v1.clone(),
+        structured_patch(&two_file_patch("new changed")),
+        Vec::new(),
+        PullRequestReviewMetadata::default(),
+        crate::forge::traits::PullRequestInfo::from_details(details_v1.clone()),
+        None,
+    )
+    .unwrap();
+    app.enter_pr_diff_mode(
+        Box::new(FakeForgeBackend::open_pr_details(
+            details_v1,
+            two_file_patch("new changed"),
+        )),
+        opened_v1,
+    )
+    .unwrap();
+
+    let mut details_v2 = test_pr_details(424292, "seed-visibility");
+    details_v2.head_sha = "newhead999".into();
+    let backend = Box::new(FakeForgeBackend::open_pr_details(
+        details_v2,
+        two_file_patch("newer changed"),
+    ));
+    let head_changed = app.reload_pull_request_with_backend(backend, None).unwrap();
+    assert!(head_changed);
+    assert_eq!(
+        app.session.remote_comments_visibility,
+        crate::forge::remote_comments::PrCommentsVisibility::Hide
+    );
 }
 
 /// Leaving PR mode for a local review must drop the PR rows from the

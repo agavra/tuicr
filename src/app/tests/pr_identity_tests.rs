@@ -168,7 +168,11 @@ fn should_reattach_session_saved_under_other_host_spelling() {
         review_metadata: Default::default(),
         pr_info: crate::forge::traits::PullRequestInfo::from_details(test_details(&opened_key)),
     };
-    let opened = App::opened_pr_with_persisted_session(opened).unwrap();
+    let active = App::activate_pr_session(&opened, None).unwrap();
+    let opened = crate::forge::pr_open::OpenedPullRequest {
+        session: active.session,
+        ..opened
+    };
     let texts: Vec<_> = opened
         .session
         .review_comments
@@ -261,7 +265,8 @@ fn should_reresolve_session_path_on_same_head_reload() {
         commits: Vec::new(),
         review_metadata: Default::default(),
         pr_info: crate::forge::traits::PullRequestInfo::from_details(test_details(&key)),
-    });
+    })
+    .unwrap();
     assert_eq!(app.session_path.as_deref(), Some(new_path.as_path()));
     assert!(app.dirty);
     let path = app.save_current_session_merging_external().unwrap();
@@ -330,7 +335,8 @@ fn should_keep_reloaded_pr_session_path_active_before_autosave() {
         commits: Vec::new(),
         review_metadata: Default::default(),
         pr_info: crate::forge::traits::PullRequestInfo::from_details(test_details(&key)),
-    });
+    })
+    .unwrap();
     assert_eq!(app.session_path.as_deref(), Some(new_path.as_path()));
     assert!(app.dirty);
     // No save after :e: this must still be protected as the open review.
@@ -394,7 +400,8 @@ fn should_keep_unchanged_folders_collapsed_on_pr_reload() {
         commits: Vec::new(),
         review_metadata: Default::default(),
         pr_info: crate::forge::traits::PullRequestInfo::from_details(test_details(&key)),
-    });
+    })
+    .unwrap();
 
     let mut expanded: Vec<_> = app.expanded_dirs.iter().cloned().collect();
     expanded.sort();

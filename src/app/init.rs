@@ -48,6 +48,24 @@ impl App {
             );
         }
 
+        let mut app = Self::prepare_local_startup(
+            theme,
+            comment_type_configs,
+            output_to_stdout,
+            options,
+            draft_paths,
+        )?;
+        app.ensure_ephemeral_session_file()?;
+        Ok(app)
+    }
+
+    fn prepare_local_startup(
+        theme: Theme,
+        comment_type_configs: Option<Vec<CommentTypeConfig>>,
+        output_to_stdout: bool,
+        options: AppStartupOptions<'_>,
+        draft_paths: &[String],
+    ) -> Result<Self> {
         // Piped diff (e.g. `git diff | tuicr` or `pager.diff = tuicr`)
         if let Some(diff_text) = options.stdin_diff {
             let vcs = Box::new(crate::vcs::stdin::StdinBackend::new(diff_text.to_string())?);
@@ -58,7 +76,7 @@ impl App {
             if diff_files.is_empty() {
                 return Err(TuicrError::NoChanges);
             }
-            let session = Self::load_or_create_session(&vcs_info, SessionDiffSource::WorkingTree);
+            let session = Self::new_local_session(&vcs_info, SessionDiffSource::WorkingTree);
 
             let mut app = Self::build(
                 vcs,
@@ -77,7 +95,6 @@ impl App {
             app.focused_panel = FocusedPanel::Diff;
             return Ok(app);
         }
-
         // --file mode: open a single file for annotation without VCS
         if let Some(file_path) = options.file_path {
             let file_backend = FileBackend::new(file_path)?;
@@ -92,7 +109,7 @@ impl App {
             let vcs_info = vcs.info().clone();
             let highlighter = theme.syntax_highlighter();
             let diff_files = vcs.get_working_tree_diff(highlighter)?;
-            let session = Self::load_or_create_session(&vcs_info, session_source);
+            let session = Self::new_local_session(&vcs_info, session_source);
 
             let mut app = Self::build(
                 vcs,
@@ -151,7 +168,7 @@ impl App {
             if diff_files.is_empty() {
                 return Err(TuicrError::NoChanges);
             }
-            let session = Self::load_or_create_session(&vcs_info, SessionDiffSource::Pristine);
+            let session = Self::new_local_session(&vcs_info, SessionDiffSource::Pristine);
 
             let mut app = Self::build(
                 vcs,
@@ -242,7 +259,7 @@ impl App {
                     diff_load_options,
                 )?;
                 let session =
-                    Self::load_or_create_session(&vcs_info, SessionDiffSource::StagedAndUnstaged);
+                    Self::new_local_session(&vcs_info, SessionDiffSource::StagedAndUnstaged);
                 let app = Self::build(
                     vcs,
                     vcs_info,
@@ -270,10 +287,7 @@ impl App {
                     highlighter,
                     options.path_filter,
                 )?;
-                let session = Self::load_or_create_staged_unstaged_and_commits_session(
-                    &vcs_info,
-                    &commit_ids,
-                );
+                let session = Self::new_staged_unstaged_and_commits_session(&vcs_info, &commit_ids);
                 let review_commits: Vec<CommitInfo> = crate::profile::time_with(
                     "startup.selected_commit_info",
                     || vcs.get_commits_info(&commit_ids),
@@ -342,7 +356,7 @@ impl App {
                 highlighter,
                 diff_load_options,
             )?;
-            let session = Self::load_or_create_revision_session(&vcs_info, &commit_ids, revisions);
+            let session = Self::new_revision_session(&vcs_info, &commit_ids, revisions);
             // Get commit info for the inline commit selector
             let review_commits = crate::profile::time_with(
                 "startup.selected_commit_info",
@@ -380,8 +394,7 @@ impl App {
                 highlighter,
                 diff_load_options,
             )?;
-            let session =
-                Self::load_or_create_session(&vcs_info, SessionDiffSource::StagedAndUnstaged);
+            let session = Self::new_local_session(&vcs_info, SessionDiffSource::StagedAndUnstaged);
 
             let app = Self::build(
                 vcs,
@@ -456,7 +469,7 @@ impl App {
                 SessionDiffSource::WorkingTree
             };
 
-            let session = Self::load_or_create_session(&vcs_info, session_source);
+            let session = Self::new_local_session(&vcs_info, session_source);
 
             let mut app = Self::build(
                 vcs,
@@ -1009,7 +1022,6 @@ impl App {
         if let Some(visibility) = display_options.comments_visibility {
             opened.session.remote_comments_visibility = visibility;
         }
-        let opened = Self::opened_pr_with_persisted_session(opened)?;
 
         // Snapshot the PR details before consuming `opened` so we can kick
         // off the remote-thread fetch after the app is built.
@@ -1049,6 +1061,7 @@ impl App {
         local_repo_root: Option<PathBuf>,
         vcs_open_options: VcsOpenOptions,
     ) -> Result<Self> {
+        let active = Self::activate_pr_session(&opened, None)?;
         let pr_source = PullRequestDiffSource::from_details(&opened.details);
         let diff_source = DiffSource::PullRequest(Box::new(pr_source));
         let vcs_info = VcsInfo {
@@ -1071,13 +1084,19 @@ impl App {
             comment_type_configs,
             output_to_stdout,
             opened.diff_files,
-            opened.session,
+            active.session.clone(),
             diff_source,
             InputMode::Normal,
             Vec::new(),
             None,
             repo_url_override,
         )?;
+        app.adopt_active_session(active);
+        let preserve_hunks = Self::is_strict_commit_selection(
+            app.session.commit_selection_range,
+            commits_for_selector.len(),
+        );
+        Self::register_diff_files(&mut app.session, &app.diff_files, preserve_hunks);
         app.show_pr_checks = display_options.show_checks;
         app.show_pr_comments = display_options.show_comments;
 

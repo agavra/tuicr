@@ -7,7 +7,7 @@ saved review state.
 Interactive TUI sessions create a persisted session file as soon as a review
 target becomes active, so agents can resolve the announced slug immediately.
 If that auto-created file still has no comments and no reviewed files when the
-TUI exits, tuicr removes it.
+TUI exits, tuicr removes it unless another live TUI still has it open.
 
 While a TUI is open, tuicr records the active session in
 `active_sessions.json` beside the storage manifest with the process id, slug,

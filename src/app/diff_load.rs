@@ -511,6 +511,7 @@ impl App {
         diff_source: DiffSource,
         empty_message: &str,
         allow_empty: bool,
+        selected: Option<(&Path, &ReviewSession)>,
     ) -> Result<bool> {
         let diff_files = match fetched {
             Ok(diff_files) => diff_files,
@@ -525,11 +526,8 @@ impl App {
         };
 
         self.save_outgoing_session()?;
-        self.session = Self::load_or_create_session(&self.vcs_info, session_source);
-        for file in &diff_files {
-            self.session.add_diff_file(file);
-        }
-        self.reset_persisted_session_tracking()?;
+        let fresh = Self::new_local_session(&self.vcs_info, session_source);
+        self.activate_local_session(fresh, selected, &diff_files)?;
 
         self.diff_files = diff_files;
         self.diff_source = diff_source;
@@ -577,6 +575,57 @@ impl App {
         review_commits: Vec<CommitInfo>,
         start: CommitSelectionStart,
     ) -> Result<()> {
+        let initial = self.prepare_initial_commit_diff(
+            &review_commits,
+            start,
+            self.revision_review.as_ref(),
+        )?;
+        self.install_prepared_review_commits(review_commits, start, initial);
+        Ok(())
+    }
+
+    /// Fetch the optional initial subrange before saving or activating a
+    /// switch. The installation half performs no VCS or storage I/O.
+    pub(in crate::app) fn prepare_initial_commit_diff(
+        &self,
+        review_commits: &[CommitInfo],
+        start: CommitSelectionStart,
+        revision_review: Option<&RevisionReview>,
+    ) -> Result<Option<Vec<DiffFile>>> {
+        let range = Self::initial_commit_range(start, review_commits.len());
+        if !Self::is_strict_commit_selection(range, review_commits.len()) {
+            return Ok(None);
+        }
+        let (start, end) = range.expect("strict selection");
+        let source = Self::source_for_commit_subrange(review_commits, start, end);
+        let fetched = match Self::fetch_diff_files_for_source(
+            self.vcs.as_ref(),
+            &self.vcs_info.root_path,
+            &source,
+            revision_review.map(|review| &review.range),
+            self.theme.syntax_highlighter(),
+            self.diff_load_options(),
+        ) {
+            Err(TuicrError::NoChanges) => Ok(Vec::new()),
+            other => other,
+        };
+        Self::append_revision_drafts(
+            fetched,
+            &self.vcs_info.root_path,
+            revision_review
+                .map(|review| review.draft_paths.as_slice())
+                .unwrap_or(&[]),
+            self.theme.syntax_highlighter(),
+        )
+        .map(Some)
+    }
+
+    pub(in crate::app) fn install_prepared_review_commits(
+        &mut self,
+        review_commits: Vec<CommitInfo>,
+        start: CommitSelectionStart,
+        initial_diff: Option<Vec<DiffFile>>,
+    ) {
         self.pr_commits.clear();
         self.pr_last_reviewed_commit_index = None;
         let draft_paths = self.revision_draft_paths();
@@ -602,23 +651,23 @@ impl App {
         self.commit_diff_cache.clear();
         self.saved_inline_selection = None;
 
-        // `initial_commit_selection = oldest` opens scoped to a single commit; narrow
-        // the loaded diff to it. Otherwise finalize the full-range diff.
-        if Self::is_strict_commit_selection(self.commit_selection_range, self.review_commits.len())
-        {
-            self.reload_inline_selection()?;
-        } else {
-            self.insert_commit_message_if_single();
-            self.sort_files_by_directory(true);
-            self.expand_all_dirs();
-            self.rebuild_annotations();
+        if let Some(files) = initial_diff {
+            self.diff_files = files;
+            Self::register_diff_files(&mut self.session, &self.diff_files, true);
+            self.reset_diff_state();
+            self.file_list_state = FileListState::default();
+            self.clear_expanded_gaps();
         }
-        Ok(())
+        self.insert_commit_message_if_single();
+        self.sort_files_by_directory(true);
+        self.expand_all_dirs();
+        self.rebuild_annotations();
     }
 
     pub(in crate::app) fn load_staged_and_unstaged_selection(
         &mut self,
         allow_empty: bool,
+        selected: Option<(&Path, &ReviewSession)>,
     ) -> Result<bool> {
         let highlighter = self.theme.syntax_highlighter();
         let fetched = Self::get_working_tree_diff_with_ignore(
@@ -633,6 +682,7 @@ impl App {
             DiffSource::StagedAndUnstaged,
             "No staged or unstaged changes",
             allow_empty,
+            selected,
         )
     }
 
@@ -641,7 +691,10 @@ impl App {
     /// This must record `SessionDiffSource::WorkingTree`. The source is part of
     /// the session identity, even though this loader and the staged-plus-
     /// unstaged loader read the same diff.
-    pub(in crate::app) fn load_working_tree_selection(&mut self) -> Result<bool> {
+    pub(in crate::app) fn load_working_tree_selection(
+        &mut self,
+        selected: Option<(&Path, &ReviewSession)>,
+    ) -> Result<bool> {
         let highlighter = self.theme.syntax_highlighter();
         let fetched = Self::get_working_tree_diff_with_ignore(
             self.vcs.as_ref(),
@@ -655,10 +708,15 @@ impl App {
             DiffSource::WorkingTree,
             "No working tree changes",
             false,
+            selected,
         )
     }
 
-    pub(in crate::app) fn load_staged_selection(&mut self, allow_empty: bool) -> Result<bool> {
+    pub(in crate::app) fn load_staged_selection(
+        &mut self,
+        allow_empty: bool,
+        selected: Option<(&Path, &ReviewSession)>,
+    ) -> Result<bool> {
         let highlighter = self.theme.syntax_highlighter();
         let fetched = Self::get_staged_diff_with_ignore(
             self.vcs.as_ref(),
@@ -672,10 +730,15 @@ impl App {
             DiffSource::Staged,
             "No staged changes",
             allow_empty,
+            selected,
         )
     }
 
-    pub(in crate::app) fn load_unstaged_selection(&mut self, allow_empty: bool) -> Result<bool> {
+    pub(in crate::app) fn load_unstaged_selection(
+        &mut self,
+        allow_empty: bool,
+        selected: Option<(&Path, &ReviewSession)>,
+    ) -> Result<bool> {
         let highlighter = self.theme.syntax_highlighter();
         let fetched = Self::get_unstaged_diff_with_ignore(
             self.vcs.as_ref(),
@@ -689,6 +752,7 @@ impl App {
             DiffSource::Unstaged,
             "No unstaged changes",
             allow_empty,
+            selected,
         )
     }
 
@@ -1373,6 +1437,7 @@ impl App {
         &mut self,
         selected_ids: Vec<String>,
         selected_commits: Vec<CommitInfo>,
+        selected: Option<(&Path, &ReviewSession)>,
     ) -> Result<bool> {
         let highlighter = self.theme.syntax_highlighter();
         let diff_files = match Self::get_working_tree_with_commits_diff_with_ignore(
@@ -1390,14 +1455,11 @@ impl App {
             Err(e) => return Err(e),
         };
 
+        let rows: Vec<CommitInfo> = selected_commits.into_iter().rev().collect();
+        let initial = self.prepare_initial_commit_diff(&rows, self.commit_selection_start, None)?;
         self.save_outgoing_session()?;
-        self.session =
-            Self::load_or_create_staged_unstaged_and_commits_session(&self.vcs_info, &selected_ids);
-
-        for file in &diff_files {
-            self.session.add_diff_file(file);
-        }
-        self.reset_persisted_session_tracking()?;
+        let fresh = Self::new_staged_unstaged_and_commits_session(&self.vcs_info, &selected_ids);
+        self.activate_local_session(fresh, selected, &diff_files)?;
 
         self.diff_files = diff_files;
         self.diff_source = DiffSource::StagedUnstagedAndCommits(selected_ids);
@@ -1406,8 +1468,7 @@ impl App {
         self.reset_diff_state();
         self.file_list_state = FileListState::default();
 
-        let rows: Vec<CommitInfo> = selected_commits.into_iter().rev().collect();
-        self.install_review_commits(rows, self.commit_selection_start)?;
+        self.install_prepared_review_commits(rows, self.commit_selection_start, initial);
         Ok(true)
     }
 

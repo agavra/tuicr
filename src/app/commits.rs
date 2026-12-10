@@ -532,18 +532,21 @@ impl App {
             }
         };
 
+        let selected = Some((summary.session_ref.path(), &session));
         let loaded = match session.diff_source {
             SessionDiffSource::CommitRange => {
                 let Some(commits) = self.session_range_commits(&session)? else {
                     return Ok(());
                 };
                 let ordered_ids = commits.iter().map(|c| c.id.clone()).collect();
-                self.load_commit_range_selection(ordered_ids, commits)
+                self.load_commit_range_selection(ordered_ids, commits, selected)
             }
-            SessionDiffSource::WorkingTree => self.load_working_tree_selection(),
-            SessionDiffSource::Unstaged => self.load_unstaged_selection(false),
-            SessionDiffSource::Staged => self.load_staged_selection(false),
-            SessionDiffSource::StagedAndUnstaged => self.load_staged_and_unstaged_selection(false),
+            SessionDiffSource::WorkingTree => self.load_working_tree_selection(selected),
+            SessionDiffSource::Unstaged => self.load_unstaged_selection(false, selected),
+            SessionDiffSource::Staged => self.load_staged_selection(false, selected),
+            SessionDiffSource::StagedAndUnstaged => {
+                self.load_staged_and_unstaged_selection(false, selected)
+            }
             SessionDiffSource::WorkingTreeAndCommits
             | SessionDiffSource::StagedUnstagedAndCommits => {
                 let Some(commits) = self.session_range_commits(&session)? else {
@@ -568,7 +571,7 @@ impl App {
                 if rows.unstaged {
                     commits.push(Self::unstaged_commit_entry());
                 }
-                self.load_staged_unstaged_and_commits_selection(ordered_ids, commits)
+                self.load_staged_unstaged_and_commits_selection(ordered_ids, commits, selected)
             }
             SessionDiffSource::Pristine => {
                 self.set_message("Restart tuicr with --all-files to open this review.");
@@ -596,20 +599,6 @@ impl App {
             return Ok(());
         }
 
-        // The loaders resolve a session from the *current* branch and HEAD, so
-        // they can hand back a different session than the row that was picked
-        // — a range saved on another branch, or an older working-tree session.
-        // Install the selected one and keep its comments and reviewed state.
-        // Read it again: the loaders just saved the outgoing session, and the
-        // row may be that very session, so the earlier read can be stale.
-        let session = match crate::persistence::storage::load_session(summary.session_ref.path()) {
-            Ok(session) => session,
-            Err(e) => {
-                self.set_error(format!("Failed to load session: {e}"));
-                return Ok(());
-            }
-        };
-        self.install_resumed_session(session)?;
         Ok(())
     }
 
@@ -632,20 +621,6 @@ impl App {
             return Ok(None);
         };
         Ok(Some(commits))
-    }
-
-    /// Adopt the session the user selected, carrying over the diff files the
-    /// loader just resolved so reviewed state and comments still line up.
-    fn install_resumed_session(&mut self, session: ReviewSession) -> Result<()> {
-        self.session = session;
-        let diff_files = std::mem::take(&mut self.diff_files);
-        for file in &diff_files {
-            self.session.add_diff_file(file);
-        }
-        self.diff_files = diff_files;
-        self.reset_persisted_session_tracking()?;
-        self.rebuild_annotations();
-        Ok(())
     }
 
     /// Whether the inline commit selector panel should be displayed.
@@ -1106,23 +1081,25 @@ impl App {
 
         if (selected_staged || selected_unstaged) && !selected_ids.is_empty() {
             return self
-                .load_staged_unstaged_and_commits_selection(selected_ids, selected_commits)
+                .load_staged_unstaged_and_commits_selection(selected_ids, selected_commits, None)
                 .map(|_| ());
         }
 
         if selected_staged && selected_unstaged {
-            return self.load_staged_and_unstaged_selection(true).map(|_| ());
+            return self
+                .load_staged_and_unstaged_selection(true, None)
+                .map(|_| ());
         }
 
         if selected_staged {
-            return self.load_staged_selection(true).map(|_| ());
+            return self.load_staged_selection(true, None).map(|_| ());
         }
 
         if selected_unstaged {
-            return self.load_unstaged_selection(true).map(|_| ());
+            return self.load_unstaged_selection(true, None).map(|_| ());
         }
 
-        self.load_commit_range_selection(selected_ids, selected_commits)
+        self.load_commit_range_selection(selected_ids, selected_commits, None)
             .map(|_| ())
     }
 
@@ -1133,6 +1110,7 @@ impl App {
         &mut self,
         selected_ids: Vec<String>,
         selected_commits: Vec<CommitInfo>,
+        selected: Option<(&Path, &ReviewSession)>,
     ) -> Result<bool> {
         // Get the diff for the selected commits
         let highlighter = self.theme.syntax_highlighter();
@@ -1151,14 +1129,12 @@ impl App {
             Err(e) => return Err(e),
         };
 
+        let review_commits: Vec<_> = selected_commits.into_iter().rev().collect();
+        let initial =
+            self.prepare_initial_commit_diff(&review_commits, self.commit_selection_start, None)?;
         self.save_outgoing_session()?;
-        self.session = Self::load_or_create_commit_range_session(&self.vcs_info, &selected_ids);
-
-        // Add files to session
-        for file in &diff_files {
-            self.session.add_diff_file(file);
-        }
-        self.reset_persisted_session_tracking()?;
+        let fresh = Self::new_commit_range_session(&self.vcs_info, &selected_ids);
+        self.activate_local_session(fresh, selected, &diff_files)?;
 
         // Update app state
         self.diff_files = diff_files;
@@ -1173,9 +1149,7 @@ impl App {
         self.reset_diff_state();
         self.file_list_state = FileListState::default();
 
-        // Newest-first display order
-        let review_commits = selected_commits.into_iter().rev().collect();
-        self.install_review_commits(review_commits, self.commit_selection_start)?;
+        self.install_prepared_review_commits(review_commits, self.commit_selection_start, initial);
         Ok(true)
     }
 
