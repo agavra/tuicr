@@ -362,6 +362,29 @@ fn read_path_from_index(repo: &Repository, index: &git2::Index, path: &Path) -> 
     Some(String::from_utf8_lossy(blob.content()).into_owned())
 }
 
+/// What a side of a diff holds: its blob id, or for a working-tree file libgit2
+/// left unhashed (untracked, too large) the file itself.
+fn side_identity(repo: &Repository, file: &git2::DiffFile<'_>, is_too_large: bool) -> Vec<u8> {
+    if !file.id().is_zero() {
+        return file.id().as_bytes().to_vec();
+    }
+    let Some(path) = repo
+        .workdir()
+        .zip(file.path())
+        .map(|(root, path)| root.join(path))
+    else {
+        return Vec::new();
+    };
+    if is_too_large {
+        return std::fs::metadata(&path)
+            .map(|metadata| crate::vcs::large_file_identity(&metadata))
+            .unwrap_or_default();
+    }
+    git2::Oid::hash_file(git2::ObjectType::Blob, &path)
+        .map(|id| id.as_bytes().to_vec())
+        .unwrap_or_default()
+}
+
 fn parse_diff(
     repo: &Repository,
     mut diff: Diff<'_>,
@@ -421,7 +444,23 @@ fn parse_diff(
             }
         };
 
-        let content_hash = DiffFile::compute_content_hash(&hunks);
+        let path_bytes = |path: &Option<PathBuf>| {
+            path.as_ref()
+                .map(|path| path.to_string_lossy().into_owned().into_bytes())
+                .unwrap_or_default()
+        };
+        let mode_bytes = |file: git2::DiffFile| u32::from(file.mode()).to_be_bytes();
+        let content_hash = DiffFile::compute_identity_hash(
+            &hunks,
+            &[
+                &side_identity(repo, &delta.old_file(), is_too_large),
+                &side_identity(repo, &delta.new_file(), is_too_large),
+                &mode_bytes(delta.old_file()),
+                &mode_bytes(delta.new_file()),
+                &path_bytes(&old_path),
+                &path_bytes(&new_path),
+            ],
+        );
         files.push(DiffFile {
             old_path,
             new_path,
@@ -1373,6 +1412,112 @@ mod tests {
             );
             assert_has_hunks(&files, "keep.txt", &format!("{label} subset"));
         }
+    }
+
+    /// Binary diffs have no hunks, so the content hash must come from what
+    /// the change is: two commits changing the same binary file differently
+    /// must not share a hash, or a review mark on one covers the other.
+    #[test]
+    fn should_tell_apart_two_changes_to_the_same_binary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        git_init_commit(dir.path(), &[("img.bin", b"\0one")]);
+        let mut ids = Vec::new();
+        for content in [b"\0two", b"\0six"] {
+            fs::write(dir.path().join("img.bin"), content).unwrap();
+            run_git(dir.path(), &["commit", "-qam", "change"]);
+            ids.push(run_git_rev_parse(dir.path()));
+        }
+        for (label, files) in single_commit_diffs(dir.path(), &ids) {
+            assert!(files[0].is_binary, "{label}: img.bin should be binary");
+            assert_ne!(
+                files[0].content_hash, files[1].content_hash,
+                "{label}: binary changes share a hash"
+            );
+        }
+    }
+
+    /// `chmod +x` then `chmod -x`: same blob and path on both sides, only
+    /// the modes swap.
+    #[test]
+    fn should_tell_apart_two_mode_changes_of_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        git_init_commit(dir.path(), &[("run.sh", b"echo hi\n")]);
+        let mut ids = Vec::new();
+        for chmod in ["--chmod=+x", "--chmod=-x"] {
+            run_git(dir.path(), &["update-index", chmod, "run.sh"]);
+            run_git(dir.path(), &["commit", "-qm", "chmod"]);
+            ids.push(run_git_rev_parse(dir.path()));
+        }
+        for (label, files) in single_commit_diffs(dir.path(), &ids) {
+            assert!(
+                files[0].hunks.is_empty(),
+                "{label}: a mode change has no hunk"
+            );
+            assert_ne!(
+                files[0].content_hash, files[1].content_hash,
+                "{label}: mode changes share a hash"
+            );
+        }
+    }
+
+    /// An untracked file has no blob id, so two versions of an untracked
+    /// binary or too-large file must still hash differently.
+    #[test]
+    fn should_tell_apart_two_versions_of_an_untracked_hunkless_file() {
+        let dir = tempfile::tempdir().unwrap();
+        git_init_commit(dir.path(), &[("keep.txt", b"keep\n")]);
+        let large = |extra: usize| vec![b'x'; 10 * 1024 * 1024 + extra];
+        let cases: [(&str, [Vec<u8>; 2]); 2] = [
+            ("new.bin", [b"\0two".to_vec(), b"\0six".to_vec()]),
+            ("huge.log", [large(1), large(2)]),
+        ];
+        for (label, backend) in mixed_backends(dir.path(), auto_mode()) {
+            for (name, versions) in &cases {
+                let hashes: Vec<_> = versions
+                    .iter()
+                    .map(|content| {
+                        fs::write(dir.path().join(name), content).unwrap();
+                        let files = backend
+                            .get_working_tree_diff(&SyntaxHighlighter::default())
+                            .unwrap_or_else(|e| panic!("{label}: diff failed: {e}"));
+                        let file = files
+                            .iter()
+                            .find(|file| file.display_path() == Path::new(name))
+                            .unwrap_or_else(|| panic!("{label}: {name} not listed"));
+                        assert!(file.hunks.is_empty(), "{label}: {name} has no hunk");
+                        file.content_hash
+                    })
+                    .collect();
+                assert_ne!(
+                    hashes[0], hashes[1],
+                    "{label}: {name} versions share a hash"
+                );
+                fs::remove_file(dir.path().join(name)).unwrap();
+            }
+        }
+    }
+
+    /// For each backend, the first file of each commit's own diff.
+    fn single_commit_diffs(dir: &Path, ids: &[String]) -> Vec<(&'static str, Vec<DiffFile>)> {
+        mixed_backends(dir, auto_mode())
+            .into_iter()
+            .map(|(label, backend)| {
+                let files = ids
+                    .iter()
+                    .map(|id| {
+                        let range = ResolvedRevisionRange::from_owned_commit_ids(
+                            vec![id.clone()],
+                            crate::vcs::RevisionDiffTarget::CommitList,
+                        );
+                        backend
+                            .get_commit_range_diff(&range, &SyntaxHighlighter::default())
+                            .unwrap_or_else(|e| panic!("{label}: diff failed: {e}"))
+                            .remove(0)
+                    })
+                    .collect();
+                (label, files)
+            })
+            .collect()
     }
 
     fn git_init_commit(dir: &Path, files: &[(&str, &[u8])]) {

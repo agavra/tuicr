@@ -73,6 +73,20 @@ pub(crate) const TAB_WIDTH: usize = 4;
 
 /// Expand tabs to spaces in diff line content so highlighted spans line up
 /// with the displayed text in side-by-side and unified rendering.
+/// Identity of a file too large to hash on every reload: its size and mtime.
+pub(crate) fn large_file_identity(metadata: &std::fs::Metadata) -> Vec<u8> {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    [
+        metadata.len().to_be_bytes().as_slice(),
+        &modified.to_be_bytes(),
+    ]
+    .concat()
+}
+
 pub(crate) fn tabify(s: &str) -> String {
     s.replace('\t', &" ".repeat(TAB_WIDTH))
 }

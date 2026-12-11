@@ -33,7 +33,7 @@ fn materialize_file_patch(patch: FilePatch) -> Result<DiffFile> {
     } else {
         parse_hunks(&patch.patch, file_path)?
     };
-    let content_hash = DiffFile::compute_content_hash(&hunks);
+    let content_hash = DiffFile::compute_identity_hash(&hunks, &[patch.patch.as_bytes()]);
 
     Ok(DiffFile {
         old_path: patch.old_path,
