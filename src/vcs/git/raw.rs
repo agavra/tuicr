@@ -239,6 +239,25 @@ fn parse_raw_records(raw: &[u8]) -> Result<Vec<RawRecord>> {
             .ok_or_else(|| malformed(format!("raw `{status_token}` record has no path")))?;
         let first_path = path_buf_from_bytes(first_path);
 
+        if status_code == b'T' {
+            // A type change (file <-> symlink or submodule) is one raw record
+            // but two patch blocks: Git prints the deletion, then the addition.
+            for (old_path, new_path, status) in [
+                (Some(first_path.clone()), None, FileStatus::Deleted),
+                (None, Some(first_path), FileStatus::Added),
+            ] {
+                records.push(RawRecord {
+                    metadata: FileMetadata {
+                        old_path,
+                        new_path,
+                        status,
+                    },
+                    has_patch: true,
+                });
+            }
+            continue;
+        }
+
         let record = match status_code {
             b'A' => FileMetadata {
                 old_path: None,
@@ -268,7 +287,7 @@ fn parse_raw_records(raw: &[u8]) -> Result<Vec<RawRecord>> {
                     },
                 }
             }
-            b'M' | b'T' | b'U' | b'X' | b'B' => FileMetadata {
+            b'M' | b'U' | b'X' | b'B' => FileMetadata {
                 old_path: Some(first_path.clone()),
                 new_path: Some(first_path),
                 status: FileStatus::Modified,
@@ -394,6 +413,24 @@ mod tests {
         assert_eq!(files[3].status, FileStatus::Copied);
         assert_eq!(files[3].old_path.as_deref(), Some(Path::new("source")));
         assert_eq!(files[3].new_path.as_deref(), Some(Path::new("copy")));
+    }
+
+    #[test]
+    fn splits_typechange_record_into_deletion_and_addition() {
+        // Git lists a file-to-symlink change as one `T` record but prints it
+        // as two patch blocks: the deletion, then the addition.
+        let output = b":100644 120000 aaaaaaa bbbbbbb T\0swap\0\0diff --git a/swap b/swap\ndeleted file mode 100644\n--- a/swap\n+++ /dev/null\n@@ -1 +0,0 @@\n-body\ndiff --git a/swap b/swap\nnew file mode 120000\n--- /dev/null\n+++ b/swap\n@@ -0,0 +1 @@\n+target\n\\ No newline at end of file\n";
+        let files = parse_raw_patch_output(output).unwrap();
+
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].status, FileStatus::Deleted);
+        assert_eq!(files[0].old_path.as_deref(), Some(Path::new("swap")));
+        assert_eq!(files[0].new_path, None);
+        assert!(files[0].patch.contains("-body"));
+        assert_eq!(files[1].status, FileStatus::Added);
+        assert_eq!(files[1].old_path, None);
+        assert_eq!(files[1].new_path.as_deref(), Some(Path::new("swap")));
+        assert!(files[1].patch.contains("+target"));
     }
 
     #[test]
