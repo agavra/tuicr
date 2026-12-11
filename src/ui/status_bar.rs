@@ -388,13 +388,30 @@ pub(crate) fn hint_line(
     line
 }
 
+/// Hints for a title or a popup footer: the keys bound to each item,
+/// `after_keys`, then its text (`j/k scroll, / search`).
+/// Unbound items are left out.
+pub(crate) fn hint_list(
+    app: &App,
+    context: KeyContext,
+    items: &[(&[crate::input::Action], &str)],
+    after_keys: &str,
+    between: &str,
+) -> String {
+    let hints: Vec<String> = items
+        .iter()
+        .filter_map(|(actions, text)| {
+            let keys = app.keymap.try_label(context, actions, app.leader_key)?;
+            Some(format!("{keys}{after_keys}{text}"))
+        })
+        .collect();
+    hints.join(between)
+}
+
 /// The keys bound to `actions`, as a hint spells them.
 /// `None` when no key is bound.
 fn hint_keys(app: &App, context: KeyContext, actions: &[crate::input::Action]) -> Option<String> {
-    let keys = app.keymap.label(context, actions, app.leader_key);
-    if keys == "\u{2014}" {
-        return None;
-    }
+    let keys = app.keymap.try_label(context, actions, app.leader_key)?;
     // Two cases of one action's key (`y/Y`) read as one key in a hint.
     let parts: Vec<&str> = keys.split('/').collect();
     let keys = parts
@@ -1329,6 +1346,44 @@ mod header_snapshot_tests {
             super::key_hints(&app, KeyContext::Diff),
             "   j/k scroll \u{00b7} {/} file \u{00b7} m/M comment \u{00b7} R file \u{00b7} r hunk \u{00b7} c comment"
         );
+    }
+
+    #[test]
+    fn should_hint_a_lone_space_under_a_space_leader() {
+        use crate::input::{KeyContext, Keymap};
+        let mut app = build_local_app(DiffSource::WorkingTree, "abc");
+        app.leader_key = ' ';
+        app.keymap = Keymap::with_defaults(' ');
+        assert_eq!(
+            super::key_hints(&app, KeyContext::Targets),
+            "   j/k navigate · space select · ↵ confirm · esc back"
+        );
+    }
+
+    #[test]
+    fn should_list_hints_for_a_title_and_skip_unbound_ones() {
+        use crate::input::{Action, Binding, KeyContext, Keymap};
+        let mut app = build_local_app(DiffSource::WorkingTree, "abc");
+        app.keymap = Keymap::build(
+            ';',
+            &[
+                Binding::new(KeyContext::Summary, "dd", Action::None),
+                Binding::new(KeyContext::Summary, "x", Action::Select),
+            ],
+        )
+        .0;
+        let hints = super::hint_list(
+            &app,
+            KeyContext::Summary,
+            &[
+                (&[Action::CursorDown(1), Action::CursorUp(1)], "select"),
+                (&[Action::DeleteComment], "delete"),
+                (&[Action::Select], "to jump"),
+            ],
+            " ",
+            ", ",
+        );
+        assert_eq!(hints, "j/k select, x/Enter to jump");
     }
 
     fn build_local_app(diff_source: DiffSource, head_commit: &str) -> App {

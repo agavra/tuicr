@@ -50,10 +50,18 @@ pub fn render_message_details(frame: &mut Frame, app: &mut App) {
         (false, true) => " ↓",
         (false, false) => "",
     };
+    let hints = crate::ui::status_bar::hint_list(
+        app,
+        K::Messages,
+        &[
+            (&[A::CursorDown(1), A::CursorUp(1)], "scroll"),
+            (&[A::ToggleHelp], "close"),
+        ],
+        " ",
+        ", ",
+    );
     frame.render_widget(
-        block.title(format!(
-            " Messages (j/k scroll, q/Esc close){scroll_indicator} "
-        )),
+        block.title(format!(" Messages ({hints}){scroll_indicator} ")),
         area,
     );
     frame.render_widget(
@@ -124,8 +132,24 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
     // Clear the area behind the popup
     frame.render_widget(Clear, area);
 
+    let hints = crate::ui::status_bar::hint_list(
+        app,
+        K::Help,
+        &[
+            (&[A::CursorDown(1), A::CursorUp(1)], "scroll"),
+            (&[A::ScrollLeft(4), A::ScrollRight(4)], "pan"),
+            (&[A::EnterSearchMode], "search"),
+        ],
+        " ",
+        ", ",
+    );
+    let close = app
+        .keymap
+        .try_label(K::Help, &[A::ToggleHelp], app.leader_key)
+        .map(|keys| format!(" - Press {keys} to close"))
+        .unwrap_or_default();
     let block = Block::default()
-        .title(" Help (j/k scroll, h/l pan, / search) - Press ? or Esc to close ")
+        .title(format!(" Help ({hints}){close} "))
         .borders(Borders::ALL)
         .style(styles::popup_style(theme))
         .border_style(styles::border_style(theme, true));
@@ -134,6 +158,12 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
     frame.render_widget(block, area);
 
     let label = |context: K, actions: &[A]| app.keymap.label(context, actions, app.leader_key);
+    let go_to_bottom = label(K::Diff, &[A::GoToBottom]);
+    let go_to_line = if app.keymap.is_bound(K::Diff, &A::GoToBottom) {
+        format!("{{N}}{go_to_bottom}")
+    } else {
+        go_to_bottom
+    };
     let keys = |context: K, actions: &[A]| key_column(&label(context, actions));
     let help_text = vec![
         Line::from(Span::styled(
@@ -209,7 +239,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
-                key_column(&format!("{{N}}{}", label(K::Diff, &[A::GoToBottom]))),
+                key_column(&go_to_line),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Go to source line N in current file"),
@@ -1585,6 +1615,17 @@ mod tests {
         let lines = help_lines(&bindings);
         // then
         let row = "  {N}G/B    Go to source line N in current file";
+        assert!(lines.iter().any(|line| line == row), "{row:?}");
+    }
+
+    #[test]
+    fn should_drop_the_count_prefix_from_a_row_with_no_key() {
+        // given
+        let bindings = [crate::input::Binding::new(K::Normal, "G", A::None)];
+        // when
+        let lines = help_lines(&bindings);
+        // then
+        let row = "  \u{2014}         Go to source line N in current file";
         assert!(lines.iter().any(|line| line == row), "{row:?}");
     }
 

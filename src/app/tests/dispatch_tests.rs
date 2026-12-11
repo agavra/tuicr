@@ -223,6 +223,41 @@ fn should_take_a_second_press_to_confirm_quit_with_unsaved_comments() {
     assert!(app.should_quit);
 }
 
+fn quit_warning(mut app: App, bindings: &[crate::input::Binding]) -> String {
+    app.keymap = crate::input::Keymap::build(app.leader_key, bindings).0;
+    dispatch_action(&mut app, Action::Quit);
+    app.message.expect("a warning").content
+}
+
+#[test]
+fn should_name_a_key_that_quits_in_the_unsaved_changes_warning() {
+    use crate::input::{Binding, KeyContext};
+    let with_q_quits = || {
+        let mut app = with_unsaved_comment();
+        app.q_quits = true;
+        app
+    };
+    let bound = [Binding::new(KeyContext::Normal, "x", Action::Quit)];
+    let unbound = [Binding::new(KeyContext::Normal, "q", Action::None)];
+
+    assert_eq!(
+        quit_warning(with_unsaved_comment(), &[]),
+        "Unsaved changes. Run :q again to quit."
+    );
+    assert_eq!(
+        quit_warning(with_unsaved_comment(), &bound),
+        "Unsaved changes. Press x again to quit."
+    );
+    assert_eq!(
+        quit_warning(with_q_quits(), &[]),
+        "Unsaved changes. Press q again to quit."
+    );
+    assert_eq!(
+        quit_warning(with_q_quits(), &unbound),
+        "Unsaved changes. Run :q again to quit."
+    );
+}
+
 #[test]
 fn should_ask_again_when_another_action_follows_the_quit_warning() {
     let mut app = with_unsaved_comment();

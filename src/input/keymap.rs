@@ -601,6 +601,11 @@ impl Keymap {
             .map(|(keys, _)| keys)
     }
 
+    /// Whether a key runs `action` in `context`.
+    pub fn is_bound(&self, context: KeyContext, action: &Action) -> bool {
+        self.sequences_for(context, action).next().is_some()
+    }
+
     /// Display strings of the keys bound to `action` in `context`.
     pub fn keys_for(&self, context: KeyContext, action: &Action) -> Vec<String> {
         self.sequences_for(context, action)
@@ -610,34 +615,28 @@ impl Keymap {
 
     /// A compact label for the keys running `actions` in `context`, for help
     /// and hints: every key of a single action (`c/Enter`), or the first key
-    /// of each of several (`j/k`). A leading whitespace leader shows as `␣`.
+    /// of each of several (`j/k`). `—` when no key is bound.
     pub fn label(&self, context: KeyContext, actions: &[Action], leader: char) -> String {
-        let show = |keys: &[KeyChord]| match keys.split_first() {
-            Some((first, rest)) if leader.is_whitespace() && *first == KeyChord::char(leader) => {
-                format!("\u{2423}{}", display_sequence(rest))
-            }
-            _ => display_sequence(keys),
-        };
+        self.try_label(context, actions, leader)
+            .unwrap_or_else(|| "\u{2014}".to_string())
+    }
+
+    /// [`Keymap::label`], or `None` when no key is bound.
+    pub fn try_label(
+        &self,
+        context: KeyContext,
+        actions: &[Action],
+        leader: char,
+    ) -> Option<String> {
         let mut parts: Vec<String> = match actions {
-            [action] => {
-                let mut sequences: Vec<&[KeyChord]> = self.sequences_for(context, action).collect();
-                // Lowercase before its capital, characters before named keys.
-                sequences.sort_by_key(|keys| {
-                    let first = keys[0];
-                    (
-                        first.plain_char().is_none(),
-                        first.plain_char().is_some_and(char::is_uppercase),
-                    )
-                });
-                sequences.into_iter().map(show).collect()
-            }
+            [action] => self.labels_of(context, action, leader),
             _ => actions
                 .iter()
-                .filter_map(|action| self.sequences_for(context, action).next().map(show))
+                .filter_map(|action| self.first_key(context, action, leader))
                 .collect(),
         };
         if parts.is_empty() {
-            return "\u{2014}".to_string();
+            return None;
         }
         for prefix in ["Ctrl-", "Alt-"] {
             if parts.len() > 1 && parts.iter().all(|part| part.starts_with(prefix)) {
@@ -646,7 +645,32 @@ impl Keymap {
                 }
             }
         }
-        parts.join("/")
+        Some(parts.join("/"))
+    }
+
+    /// The first key [`Keymap::label`] lists for `action`, if one is bound.
+    pub fn first_key(&self, context: KeyContext, action: &Action, leader: char) -> Option<String> {
+        self.labels_of(context, action, leader).into_iter().next()
+    }
+
+    /// The keys bound to `action`, in the order a label lists them.
+    fn labels_of(&self, context: KeyContext, action: &Action, leader: char) -> Vec<String> {
+        let mut sequences: Vec<&[KeyChord]> = self.sequences_for(context, action).collect();
+        sequences.sort_by_key(|keys| keys[0].label_order());
+        sequences
+            .into_iter()
+            .map(|keys| match keys.split_first() {
+                // A whitespace leader shows as `␣` where it starts a longer sequence.
+                Some((first, rest))
+                    if leader.is_whitespace()
+                        && !rest.is_empty()
+                        && *first == KeyChord::char(leader) =>
+                {
+                    format!("\u{2423}{}", display_sequence(rest))
+                }
+                _ => display_sequence(keys),
+            })
+            .collect()
     }
 
     fn lookup(&self, context: KeyContext, keys: &[KeyChord]) -> Resolution {
@@ -1249,6 +1273,46 @@ mod tests {
         assert_eq!(
             Keymap::with_defaults(' ').label(K::Diff, &[A::ToggleFileList], ' '),
             "\u{2423}e"
+        );
+    }
+
+    #[test]
+    fn should_label_a_lone_space_as_space_under_a_space_leader() {
+        let keymap = Keymap::with_defaults(' ');
+        assert_eq!(keymap.label(K::Targets, &[A::ToggleSelect], ' '), "Space");
+        assert_eq!(
+            keymap.label(K::Diff, &[A::ToggleFileList], ' '),
+            "\u{2423}e"
+        );
+    }
+
+    #[test]
+    fn should_label_a_rebound_key_ahead_of_a_named_one() {
+        let (keymap, _) = Keymap::build(
+            DEFAULT_LEADER_KEY,
+            &[
+                Binding::new(K::Normal, "j", A::None),
+                Binding::new(K::Normal, "n", A::CursorDown(1)),
+                Binding::new(K::Normal, "<C-f>", A::None),
+                Binding::new(K::Normal, "<C-n>", A::PageDown),
+            ],
+        );
+        let label = |actions: &[Action]| keymap.label(K::Diff, actions, DEFAULT_LEADER_KEY);
+        assert_eq!(label(&[A::CursorDown(1), A::CursorUp(1)]), "n/k");
+        assert_eq!(label(&[A::PageDown, A::PageUp]), "Ctrl-n/b");
+        assert_eq!(label(&[A::PageDown]), "Ctrl-n/PageDown");
+    }
+
+    #[test]
+    fn should_name_the_first_key_of_an_action() {
+        let keymap = defaults();
+        let first = |context, action| keymap.first_key(context, &action, DEFAULT_LEADER_KEY);
+        assert_eq!(first(K::SubmitConfirm, A::ConfirmYes).as_deref(), Some("y"));
+        assert_eq!(first(K::Diff, A::EnterSearchMode).as_deref(), Some("/"));
+        assert_eq!(first(K::Diff, A::SubmitPicker), None);
+        assert_eq!(
+            keymap.try_label(K::Diff, &[A::SubmitPicker], DEFAULT_LEADER_KEY),
+            None
         );
     }
 

@@ -307,10 +307,16 @@ fn render_sessions_tab(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     if app.sessions_tab.is_empty() {
-        let hint = if app.sessions_tab.show_empty() {
-            "  No saved reviews for this checkout"
-        } else {
-            "  No saved reviews for this checkout — press a to show empty ones"
+        let show_empty = app.keymap.try_label(
+            KeyContext::Targets,
+            &[Action::SessionsTabToggleShowEmpty],
+            app.leader_key,
+        );
+        let hint = match show_empty {
+            Some(key) if !app.sessions_tab.show_empty() => {
+                format!("  No saved reviews for this checkout — press {key} to show empty ones")
+            }
+            _ => "  No saved reviews for this checkout".to_string(),
         };
         let line = Line::from(Span::styled(hint, Style::default().fg(theme.fg_dim)));
         frame.render_widget(
@@ -448,10 +454,16 @@ fn render_pr_list(frame: &mut Frame, app: &App, area: Rect, view: &PrTabView<'_>
     match view.status {
         PrTabStatus::Disabled(_) | PrTabStatus::Loading | PrTabStatus::LoadingMore => return,
         PrTabStatus::Idle => {
-            let line = Line::from(Span::styled(
-                "  Press Tab again to load pull requests\u{2026}",
-                Style::default().fg(theme.fg_dim),
-            ));
+            let next_tab = app.keymap.try_label(
+                KeyContext::Targets,
+                &[Action::TargetSelectorTabNext],
+                app.leader_key,
+            );
+            let hint = match next_tab {
+                Some(key) => format!("  Press {key} again to load pull requests\u{2026}"),
+                None => "  Pull requests are not loaded yet".to_string(),
+            };
+            let line = Line::from(Span::styled(hint, Style::default().fg(theme.fg_dim)));
             frame.render_widget(
                 Paragraph::new(vec![line]).style(styles::panel_style(theme)),
                 area,
@@ -622,7 +634,11 @@ fn render_target_selector_footer(frame: &mut Frame, app: &App, area: Rect) {
                     (&[Action::ToggleSelect], "range"),
                     (&[Action::Select], "confirm"),
                 ]);
-                format!("{keys} · :q quit")
+                if keys.is_empty() {
+                    "   :q quit".to_string()
+                } else {
+                    format!("{keys} · :q quit")
+                }
             }
             TargetTab::PullRequests => {
                 // Name the scope the key switches to next, which depends on
@@ -1267,6 +1283,22 @@ mod selector_render_snapshot_tests {
             footer.contains("Failed to load commits"),
             "expected status message in selector footer, got: {footer:?}"
         );
+    }
+
+    #[test]
+    fn should_render_the_local_footer_with_every_key_unbound() {
+        use crate::input::{Action, Binding, KeyContext, Keymap};
+        let mut app = make_app(vec![commit(0), commit(1)]);
+        let unbound: Vec<Binding> = ["j", "k", "<Down>", "<Up>", "<Space>", "<CR>"]
+            .into_iter()
+            .map(|keys| Binding::new(KeyContext::Targets, keys, Action::None))
+            .collect();
+        app.keymap = Keymap::build(app.leader_key, &unbound).0;
+
+        let buffer = draw(&mut app);
+
+        let footer = row_text(&buffer, buffer.area.height - 1);
+        assert_eq!(footer.trim_end(), " SELECT    :q quit");
     }
 
     fn session_summary(slug: &str, comments: usize, active: bool) -> SessionSummary {

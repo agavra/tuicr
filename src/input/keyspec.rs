@@ -41,6 +41,17 @@ impl KeyChord {
         }
     }
 
+    /// Where this key sorts among the keys of one action in a label:
+    /// a plain character, then one held with a modifier, then a named key,
+    /// and a lowercase letter before its capital.
+    pub(crate) fn label_order(&self) -> (u8, bool) {
+        match self.code {
+            KeyCode::Char(c) if self.modifiers.is_empty() => (0, c.is_uppercase()),
+            KeyCode::Char(c) => (1, c.is_uppercase()),
+            _ => (2, false),
+        }
+    }
+
     /// How a key written in `[keys]` matches.
     /// A bare character other than a lowercase letter or digit, and Shift-Tab,
     /// accept any modifiers: terminals disagree on reporting Shift for them,

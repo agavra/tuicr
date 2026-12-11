@@ -91,13 +91,21 @@ impl App {
         self.commit_selection_range = Some(range);
         self.review_commits = mapped;
 
-        if let Some(message) = since_last_review_message {
-            if auto_scoped_since_last_review
-                && Self::is_strict_commit_selection(Some(range), self.pr_commits.len())
-            {
-                self.focused_panel = FocusedPanel::CommitSelector;
-                self.commit_list_cursor = self.pr_commits.len().saturating_sub(1);
-                self.commit_list_scroll_offset = self.commit_list_cursor.saturating_sub(5);
+        if let Some(mut message) = since_last_review_message {
+            if auto_scoped_since_last_review {
+                if Self::is_strict_commit_selection(Some(range), self.pr_commits.len()) {
+                    self.focused_panel = FocusedPanel::CommitSelector;
+                    self.commit_list_cursor = self.pr_commits.len().saturating_sub(1);
+                    self.commit_list_scroll_offset = self.commit_list_cursor.saturating_sub(5);
+                }
+                let select = self.keymap.try_label(
+                    crate::input::KeyContext::Commits,
+                    &[crate::input::Action::Select],
+                    self.leader_key,
+                );
+                if let Some(key) = select {
+                    message.push_str(&format!(" — press {key} to see all"));
+                }
             }
             return Some(message);
         }

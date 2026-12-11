@@ -2256,6 +2256,23 @@ pub fn handle_diff_action(app: &mut App, action: Action) {
 }
 
 /// Handle actions shared between file list and diff panels in Normal mode
+/// The warning for a first quit with unsaved comments.
+/// It names a key that quits, or `:q` when none does.
+fn unsaved_quit_warning(app: &App) -> String {
+    let context = app.key_context().unwrap_or(KeyContext::Normal);
+    let key = |action| app.keymap.first_key(context, &action, app.leader_key);
+    // Under `q_quits` the key bound to the hint quits.
+    let quit_hint = if app.q_quits {
+        key(Action::QuitHint)
+    } else {
+        None
+    };
+    match key(Action::Quit).or(quit_hint) {
+        Some(key) => format!("Unsaved changes. Press {key} again to quit."),
+        None => "Unsaved changes. Run :q again to quit.".to_string(),
+    }
+}
+
 fn handle_shared_normal_action(app: &mut App, action: Action) {
     // Reset quit_warned on any non-quit action
     if !matches!(action, Action::Quit) {
@@ -2265,14 +2282,7 @@ fn handle_shared_normal_action(app: &mut App, action: Action) {
     match action {
         Action::Quit => {
             if app.dirty && app.session.has_comments() && !app.quit_warned {
-                let context = app.key_context().unwrap_or(KeyContext::Normal);
-                // Under `q_quits` the quit key is the one bound to the hint.
-                let quit_key = [Action::Quit, Action::QuitHint]
-                    .into_iter()
-                    .find(|action| app.keymap.sequences_for(context, action).next().is_some())
-                    .unwrap_or(Action::Quit);
-                let key = app.keymap.label(context, &[quit_key], app.leader_key);
-                app.set_sticky_warning(format!("Unsaved changes. Press {key} again to quit."));
+                app.set_sticky_warning(unsaved_quit_warning(app));
                 app.quit_warned = true;
             } else if app.dirty && !app.session.has_comments() {
                 // Dirty from reviewed-file markers only: discard the state and
