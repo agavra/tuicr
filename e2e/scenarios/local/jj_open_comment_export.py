@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # jj journey end to end: open the working-copy change, comment on a line, export with --stdout. The markdown anchors
-# the comment at its file:line and the jj change it was made on (`(commit <id>)`). Needs real jj (SKIP without it,
-# FAIL with E2E_REQUIRE_JJ=1).
+# the comment at its file:line and the jj change it was made on (`(commit <change id>)`). Needs real jj (SKIP without
+# it, FAIL with E2E_REQUIRE_JJ=1).
 import re
 
 from e2e import TUICR_BIN, Scenario, grep, repos, scenario
@@ -30,6 +30,6 @@ def main(s: Scenario) -> None:
     text, errtext = out.read_bytes().decode(), err.read_bytes().decode()
     assert grep(r"^I reviewed your code", text), f"export lacks the intro\n{text}"
     assert any(
-        re.fullmatch(r"1\. `a\.txt:3` \(commit [0-9a-f]+\) - jj exported note", line) for line in text.split("\n")
+        re.fullmatch(r"1\. `a\.txt:3` \(commit [k-z]+\) - jj exported note", line) for line in text.split("\n")
     ), f"export lacks the anchored comment\n{text}"
     assert "tuicr-summary: reviewed 0/3 files, 1 comment added" in errtext, f"stderr lacks the summary\n{errtext}"

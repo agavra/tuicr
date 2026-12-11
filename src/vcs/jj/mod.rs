@@ -287,7 +287,7 @@ impl VcsBackend for JjBackend {
                 revisions,
                 "--no-graph",
                 "-T",
-                r#"commit_id ++ "\n""#,
+                r#"change_id ++ if(divergent, "/" ++ change_offset) ++ "\n""#,
             ],
         )?;
 
@@ -313,12 +313,13 @@ impl VcsBackend for JjBackend {
     fn get_recent_commits(&self, offset: usize, limit: usize) -> Result<Vec<CommitInfo>> {
         // Use jj log with a template to get structured output
         // Template fields separated by \x00, records separated by \x01
-        // Note: jj uses change_id for identifying changes, commit_id for the underlying git commit
+        // A commit is identified by its change id, which survives `jj describe`, `jj squash`,
+        // rebases and other rewrites, so comments and sessions keyed on it follow the change.
         //
         // jj log doesn't have a --skip option, so we fetch offset+limit commits
         // and skip the first `offset` in Rust code
         let fetch_count = offset + limit;
-        let template = r#"commit_id ++ "\x00" ++ commit_id.short() ++ "\x00" ++ description ++ "\x00" ++ author.email() ++ "\x00" ++ committer.timestamp() ++ "\x01""#;
+        let template = COMMIT_INFO_TEMPLATE;
         let output = run_jj_command(
             &self.info.root_path,
             [
@@ -418,7 +419,7 @@ impl VcsBackend for JjBackend {
             .map(|id| id.as_str())
             .collect::<Vec<_>>()
             .join(" | ");
-        let template = r#"commit_id ++ "\x00" ++ commit_id.short() ++ "\x00" ++ description ++ "\x00" ++ author.email() ++ "\x00" ++ committer.timestamp() ++ "\x01""#;
+        let template = COMMIT_INFO_TEMPLATE;
         let output = run_jj_command(
             &self.info.root_path,
             ["log", "-r", &revset, "--no-graph", "-T", template],
@@ -441,18 +442,27 @@ impl VcsBackend for JjBackend {
             let time = DateTime::parse_from_rfc3339(parts[4])
                 .map(|dt| dt.with_timezone(&Utc))
                 .unwrap_or_else(|_| Utc::now());
-            by_id.insert(
-                id.clone(),
-                CommitInfo {
-                    id,
-                    short_id,
-                    branch_name: None,
-                    summary,
-                    body,
-                    author,
-                    time,
-                },
-            );
+            let info = CommitInfo {
+                id: id.clone(),
+                short_id,
+                branch_name: None,
+                summary,
+                body,
+                author,
+                time,
+            };
+            // Sessions saved before commits were identified by change id hold commit ids.
+            // Keep resolving them, under the id they were saved with.
+            if let Some(commit_id) = parts.get(5) {
+                by_id.insert(
+                    commit_id.to_string(),
+                    CommitInfo {
+                        id: commit_id.to_string(),
+                        ..info.clone()
+                    },
+                );
+            }
+            by_id.insert(id, info);
         }
 
         // Return in input order
@@ -492,6 +502,14 @@ impl VcsBackend for JjBackend {
         Ok(files)
     }
 }
+
+/// Template for one commit: `id`, `short_id`, description, author email, committer timestamp, commit id.
+///
+/// The id is the change id, not the commit id: jj rewrites commit ids on every amend, so
+/// anything keyed on them (comments, sessions) would be orphaned. jj revsets accept change
+/// ids wherever they accept commit ids. A divergent change id names several commits, so it
+/// carries its `/<offset>` suffix, which pins one of them.
+const COMMIT_INFO_TEMPLATE: &str = r#"change_id ++ if(divergent, "/" ++ change_offset) ++ "\x00" ++ change_id.short() ++ if(divergent, "/" ++ change_offset) ++ "\x00" ++ description ++ "\x00" ++ author.email() ++ "\x00" ++ committer.timestamp() ++ "\x00" ++ commit_id ++ "\x01""#;
 
 /// Render `path` as a jj fileset argument that matches it and nothing else.
 ///
@@ -1104,6 +1122,184 @@ mod tests {
             .expect("Failed to commit");
 
         Some(temp_dir)
+    }
+
+    /// Stdout of a `jj log` template evaluated on `revset`.
+    fn jj_log(root: &Path, revset: &str, template: &str) -> String {
+        let output = jj_cmd()
+            .args(["log", "-r", revset, "--no-graph", "-T", template])
+            .current_dir(root)
+            .output()
+            .expect("Failed to run jj log");
+        assert!(
+            output.status.success(),
+            "jj log failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn test_jj_commit_ids_are_change_ids_that_survive_amends() {
+        let Some(temp) = setup_test_repo_with_commits() else {
+            eprintln!("Skipping test: jj command not available");
+            return;
+        };
+        let root = temp.path();
+        let backend = JjBackend::from_path(root.to_path_buf(), DiffWhitespaceMode::Normal)
+            .expect("Failed to create jj backend");
+        let second_change = jj_log(root, r#"description(substring:"Second")"#, "change_id");
+        let second_commit = jj_log(root, r#"description(substring:"Second")"#, "commit_id");
+
+        let id_of_second = |backend: &JjBackend| {
+            backend
+                .get_recent_commits(0, 10)
+                .expect("Failed to get commits")
+                .into_iter()
+                .find(|c| c.summary.starts_with("Second"))
+                .expect("Second commit is listed")
+        };
+        let before = id_of_second(&backend);
+        assert_eq!(before.id, second_change);
+        assert!(second_change.starts_with(&before.short_id));
+
+        // Rewriting the commit changes its commit id but not its change id.
+        let status = jj_cmd()
+            .args(["describe", "-r", &second_change, "-m", "Second, reworded"])
+            .current_dir(root)
+            .output()
+            .expect("Failed to describe");
+        assert!(status.status.success());
+        assert_ne!(
+            jj_log(root, &second_change, "commit_id"),
+            second_commit,
+            "describe should rewrite the commit id"
+        );
+        let after = id_of_second(&backend);
+        assert_eq!(after.id, before.id, "the id must survive the amend");
+
+        // The stored id still resolves to the amended commit and diffs.
+        let resolved = backend
+            .get_commits_info(std::slice::from_ref(&before.id))
+            .expect("Failed to resolve the id");
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].summary, "Second, reworded");
+        let files = backend
+            .get_commit_range_diff(
+                &ResolvedRevisionRange::from_commit_ids(
+                    std::slice::from_ref(&before.id),
+                    RevisionDiffTarget::CommitList,
+                ),
+                &SyntaxHighlighter::default(),
+            )
+            .expect("Failed to diff the change id");
+        let paths: Vec<_> = files
+            .iter()
+            .map(|f| f.display_path().to_path_buf())
+            .collect();
+        assert_eq!(paths, [PathBuf::from("file2.txt")]);
+    }
+
+    #[test]
+    fn test_jj_resolve_revision_range_returns_change_ids() {
+        let Some(temp) = setup_test_repo_with_commits() else {
+            eprintln!("Skipping test: jj command not available");
+            return;
+        };
+        let root = temp.path();
+        let backend = JjBackend::from_path(root.to_path_buf(), DiffWhitespaceMode::Normal)
+            .expect("Failed to create jj backend");
+
+        let range = backend
+            .resolve_revision_range(
+                r#"description(substring:"Second")::description(substring:"Third")"#,
+            )
+            .expect("Failed to resolve range");
+        let expected = jj_log(
+            root,
+            r#"description(substring:"Second")::description(substring:"Third")"#,
+            r#"change_id ++ " ""#,
+        );
+        let mut expected: Vec<&str> = expected.split_whitespace().collect();
+        expected.reverse(); // oldest first
+        assert_eq!(range.commit_ids.as_ref(), expected);
+    }
+
+    #[test]
+    fn test_jj_get_commits_info_still_resolves_saved_commit_ids() {
+        let Some(temp) = setup_test_repo_with_commits() else {
+            eprintln!("Skipping test: jj command not available");
+            return;
+        };
+        let root = temp.path();
+        let backend = JjBackend::from_path(root.to_path_buf(), DiffWhitespaceMode::Normal)
+            .expect("Failed to create jj backend");
+        let commit_id = jj_log(root, r#"description(substring:"Second")"#, "commit_id");
+
+        // A session written before change ids were used holds the commit id.
+        let resolved = backend
+            .get_commits_info(std::slice::from_ref(&commit_id))
+            .expect("Failed to resolve the commit id");
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].id, commit_id);
+        assert_eq!(resolved[0].summary, "Second commit");
+    }
+
+    #[test]
+    fn test_jj_divergent_change_ids_name_one_commit_each() {
+        let Some(temp) = setup_test_repo_with_commits() else {
+            eprintln!("Skipping test: jj command not available");
+            return;
+        };
+        let root = temp.path();
+        let backend = JjBackend::from_path(root.to_path_buf(), DiffWhitespaceMode::Normal)
+            .expect("Failed to create jj backend");
+        let change = jj_log(root, r#"description(substring:"Second")"#, "change_id");
+        // Rewriting the commit from an operation that predates another rewrite leaves two
+        // visible commits with one change id.
+        let op = jj_log_op(root);
+        for message in ["Second, reworded", "Second, other"] {
+            let mut cmd = jj_cmd();
+            if message == "Second, other" {
+                cmd.arg(format!("--at-op={op}"));
+            }
+            let describe = cmd
+                .args(["describe", "-r", &change, "-m", message])
+                .current_dir(root)
+                .output()
+                .expect("Failed to describe");
+            assert!(
+                describe.status.success(),
+                "{}",
+                String::from_utf8_lossy(&describe.stderr)
+            );
+        }
+        let ids = jj_log(
+            root,
+            &format!("change_id({change})"),
+            r#"change_id ++ "/" ++ change_offset ++ " ""#,
+        );
+        let ids: Vec<String> = ids.split_whitespace().map(str::to_string).collect();
+        assert_eq!(ids.len(), 2, "expected a divergent change: {ids:?}");
+
+        let resolved = backend.get_commits_info(&ids).expect("Failed to resolve");
+        let mut summaries: Vec<&str> = resolved.iter().map(|c| c.summary.as_str()).collect();
+        summaries.sort_unstable();
+        assert_eq!(summaries, ["Second, other", "Second, reworded"]);
+        assert_eq!(
+            resolved.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+            ids
+        );
+    }
+
+    /// Short id of the newest jj operation.
+    fn jj_log_op(root: &Path) -> String {
+        let output = jj_cmd()
+            .args(["op", "log", "--no-graph", "-n1", "-T", "id.short(12)"])
+            .current_dir(root)
+            .output()
+            .expect("Failed to run jj op log");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
     }
 
     #[test]
