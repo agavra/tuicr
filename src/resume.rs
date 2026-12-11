@@ -27,11 +27,17 @@ pub struct ResumeReporter {
 
 impl ResumeReporter {
     /// Takes the token out of the environment so the git, editor and forge
-    /// processes tuicr starts never see it. Call before any thread starts.
+    /// processes tuicr starts never see it.
     /// Returns `None` when the terminal does not speak OSC 7577.
-    pub fn take_from_env() -> Option<Self> {
+    ///
+    /// # Safety
+    ///
+    /// Removes an environment variable, so the same rules as
+    /// [`std::env::remove_var`] apply: no other thread may read or write the
+    /// environment at the same time. Call it before any thread starts.
+    pub unsafe fn take_from_env() -> Option<Self> {
         let token = std::env::var(TOKEN_ENV).ok();
-        // SAFETY: called first thing in `main`, before any other thread exists.
+        // SAFETY: the caller guarantees no other thread touches the environment.
         unsafe { std::env::remove_var(TOKEN_ENV) };
         let token = token.filter(|t| valid_token(t))?;
         let args: Option<Vec<String>> = std::env::args_os().map(|a| a.into_string().ok()).collect();
@@ -68,12 +74,16 @@ impl ResumeReporter {
     pub fn report<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
         match &self.command {
             Some(command) => self.send(writer, command),
-            None => self.clear(writer),
+            None => self.send(writer, "clear=1"),
         }
     }
 
     /// Clears the record: the user ended tuicr, so it should not come back.
+    /// A no-op when there is no command: `report` already cleared it.
     pub fn clear<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        if self.command.is_none() {
+            return Ok(());
+        }
         self.send(writer, "clear=1")
     }
 
@@ -104,7 +114,7 @@ fn is_bare_name(arg: &str) -> bool {
 /// `argv=…:cwd=…`, or `None` when the protocol cannot carry this command.
 fn encode_command(args: &[String], cwd: &str) -> Option<String> {
     let has_control = |s: &str| s.chars().any(char::is_control);
-    if args.is_empty()
+    if args.first().is_none_or(|first| first.is_empty())
         || args.len() > MAX_ARGS
         || args.iter().any(|a| has_control(a))
         || has_control(cwd)
@@ -157,6 +167,8 @@ mod tests {
         assert!(encode_command(&args(&["tuicr", "-r", "a\nb"]), "/repo").is_none());
         assert!(encode_command(&args(&["tuicr"]), "repo").is_none());
         assert!(encode_command(&vec!["x".to_string(); MAX_ARGS + 1], "/repo").is_none());
+        assert!(encode_command(&[], "/repo").is_none());
+        assert!(encode_command(&args(&["", "-r", "@"]), "/repo").is_none());
     }
 
     #[test]
@@ -167,6 +179,18 @@ mod tests {
         assert!(is_bare_name("tuicr"));
         assert!(!is_bare_name("./tuicr"));
         assert!(!is_bare_name("-tuicr"));
+    }
+
+    #[test]
+    fn quitting_sends_nothing_when_start_already_cleared() {
+        let reporter = ResumeReporter {
+            token: TOKEN.to_string(),
+            pid: 1,
+            command: None,
+        };
+        let mut out = Vec::new();
+        reporter.clear(&mut out).unwrap();
+        assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
     }
 
     #[test]

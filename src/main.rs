@@ -65,7 +65,8 @@ fn should_probe_keyboard_enhancement(output_to_stdout: bool, stdin_is_terminal: 
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut resume = ResumeReporter::take_from_env();
+    // SAFETY: first thing in `main`, before any other thread exists.
+    let mut resume = unsafe { ResumeReporter::take_from_env() };
     profile::init_from_env();
 
     // Setup panic hook to restore terminal on panic

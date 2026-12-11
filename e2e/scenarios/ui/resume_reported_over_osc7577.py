@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Covers OSC 7577 (Program Resume Protocol): a terminal that sets OSC7577_TOKEN gets a signed report of the command
-# that reopens the review on start, and a signed clear when the user quits.
+# Covers #1058, OSC 7577 (Program Resume Protocol): a terminal that sets OSC7577_TOKEN gets a signed report of the
+# command that reopens the review on start, and a signed clear when the user quits.
 import base64
 import hashlib
 import os
