@@ -440,15 +440,9 @@ impl App {
         let pr_number = current.key.number;
         let head_sha = current.key.head_sha.clone();
         let base_sha = current.base_sha.clone();
-        let show_pr_checks = self.show_pr_checks;
-        let show_pr_comments = self.show_pr_comments;
+        let forge_options = self.forge_backend_options;
         std::thread::spawn(move || {
-            let backend = create_forge_backend(
-                &repository,
-                local_checkout,
-                show_pr_checks,
-                show_pr_comments,
-            );
+            let backend = create_forge_backend(&repository, local_checkout, forge_options);
             let details = crate::forge::traits::PullRequestDetails {
                 repository: repository.clone(),
                 number: pr_number,
@@ -607,15 +601,9 @@ impl App {
 
         let repository = current.key.repository.clone();
         let pr_number = current.key.number;
-        let show_pr_checks = self.show_pr_checks;
-        let show_pr_comments = self.show_pr_comments;
+        let forge_options = self.forge_backend_options;
         std::thread::spawn(move || {
-            let backend = create_forge_backend(
-                &repository,
-                local_checkout,
-                show_pr_checks,
-                show_pr_comments,
-            );
+            let backend = create_forge_backend(&repository, local_checkout, forge_options);
             let target =
                 PullRequestTarget::with_repository(repository, pr_number, pr_number.to_string());
             let outcome = fetch_pr_data(backend.as_ref(), target).map_err(|e| e.to_string());
@@ -698,8 +686,7 @@ impl App {
             let backend = create_forge_backend(
                 &request.repository,
                 local_checkout.clone(),
-                self.show_pr_checks,
-                self.show_pr_comments,
+                self.forge_backend_options,
             );
             let previous_message = self.message.clone();
             self.enter_reloaded_pr_head(backend, opened)?;
@@ -867,8 +854,7 @@ impl App {
         let backend = create_forge_backend(
             &current.key.repository,
             local_checkout.clone(),
-            self.show_pr_checks,
-            self.show_pr_comments,
+            self.forge_backend_options,
         );
         self.reload_pull_request_with_backend(backend, local_checkout)
     }
@@ -981,8 +967,7 @@ impl App {
             return;
         }
 
-        let show_pr_checks = self.show_pr_checks;
-        let show_pr_comments = self.show_pr_comments;
+        let forge_options = self.forge_backend_options;
         let mut query = self.pr_list_query(origin.clone(), scope, 0);
         std::thread::spawn(move || {
             // Canonical resolution (fork parent lookup) is GitHub-only.
@@ -994,7 +979,7 @@ impl App {
                 let runner = SystemGhRunner;
                 resolve_canonical_repository(&origin, override_repo.as_ref(), &runner)
             };
-            let backend = create_forge_backend(&canonical, None, show_pr_checks, show_pr_comments);
+            let backend = create_forge_backend(&canonical, None, forge_options);
             query.repository = canonical.clone();
             let result = backend
                 .list_pull_requests(query)
@@ -1014,12 +999,10 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         self.pr_load_rx = Some(rx);
 
-        let show_pr_checks = self.show_pr_checks;
-        let show_pr_comments = self.show_pr_comments;
+        let forge_options = self.forge_backend_options;
         let query = self.pr_list_query(repository, scope, already_loaded);
         std::thread::spawn(move || {
-            let backend =
-                create_forge_backend(&query.repository, None, show_pr_checks, show_pr_comments);
+            let backend = create_forge_backend(&query.repository, None, forge_options);
             let result = backend
                 .list_pull_requests(query)
                 .map(|page| (page.pull_requests, page.has_more))
@@ -1180,15 +1163,9 @@ impl App {
         // Resolve the local checkout up front so Azure DevOps can source its
         // diff from the clone when opening a PR from the selector.
         let local_checkout = self.local_checkout_for(repository);
-        let show_pr_checks = self.show_pr_checks;
-        let show_pr_comments = self.show_pr_comments;
+        let forge_options = self.forge_backend_options;
         std::thread::spawn(move || {
-            let backend = create_forge_backend(
-                &summary_repo,
-                local_checkout,
-                show_pr_checks,
-                show_pr_comments,
-            );
+            let backend = create_forge_backend(&summary_repo, local_checkout, forge_options);
             let target =
                 PullRequestTarget::with_repository(summary_repo, pr_number, pr_number.to_string());
             let outcome = fetch_pr_data(backend.as_ref(), target).map_err(|e| e.to_string());
@@ -1279,8 +1256,7 @@ impl App {
         let backend = create_forge_backend(
             &request.repository,
             local_checkout.clone(),
-            self.show_pr_checks,
-            self.show_pr_comments,
+            self.forge_backend_options,
         );
         let previous_message = self.message.clone();
         self.enter_pr_diff_mode(backend, opened)?;
@@ -1315,16 +1291,10 @@ impl App {
         let repository = details.repository.clone();
         let pr_number = details.number;
         let head_sha = details.head_sha.clone();
-        let show_pr_checks = self.show_pr_checks;
-        let show_pr_comments = self.show_pr_comments;
+        let forge_options = self.forge_backend_options;
 
         std::thread::spawn(move || {
-            let backend = create_forge_backend(
-                &repository,
-                local_checkout,
-                show_pr_checks,
-                show_pr_comments,
-            );
+            let backend = create_forge_backend(&repository, local_checkout, forge_options);
             let threads = backend
                 .list_review_threads(&details_clone)
                 .map_err(|e| e.to_string());
@@ -1579,15 +1549,9 @@ impl App {
         self.pr_draft_delete_rx = Some(rx);
         self.set_message("Deleting draft comment…");
 
-        let show_pr_checks = self.show_pr_checks;
-        let show_pr_comments = self.show_pr_comments;
+        let forge_options = self.forge_backend_options;
         std::thread::spawn(move || {
-            let backend = create_forge_backend(
-                &details.repository,
-                local_checkout,
-                show_pr_checks,
-                show_pr_comments,
-            );
+            let backend = create_forge_backend(&details.repository, local_checkout, forge_options);
             let result = backend
                 .delete_draft_comment(&details, &comment_id)
                 .map_err(|e| e.to_string());
@@ -1708,15 +1672,9 @@ impl App {
             "Marking PR ready for review…"
         });
 
-        let show_pr_checks = self.show_pr_checks;
-        let show_pr_comments = self.show_pr_comments;
+        let forge_options = self.forge_backend_options;
         std::thread::spawn(move || {
-            let backend = create_forge_backend(
-                &details.repository,
-                local_checkout,
-                show_pr_checks,
-                show_pr_comments,
-            );
+            let backend = create_forge_backend(&details.repository, local_checkout, forge_options);
             let result = backend
                 .set_draft_state(&details, draft)
                 .map_err(|e| e.to_string());

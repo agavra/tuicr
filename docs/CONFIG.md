@@ -90,6 +90,7 @@ custom = true                 # ignore whitespace in *.custom files
 comment_type_prefix = true
 comment_type_format = "[{LABEL}] "
 pr_search = "review-requested:@me draft:false"
+gitlab_diff_page_size = 100
 
 [export]
 intro = "I reviewed your code and have the following comments. Please address them."
@@ -584,6 +585,7 @@ comment_type_prefix = false
 | `comment_type_prefix` | `true`  | Prepend `[TYPE] ` to comment bodies on submit (e.g. `[ISSUE] Magic number should be a constant`). The tag uses the type's `label`, uppercased — the same text the TUI badge and export show. Set to `false` to send the raw comment body without a classification tag. |
 | `comment_type_format` | `"[{LABEL}] "` | Template for that prefix. `{label}` is the type's `label` as written in `comment_types` (or its `id`), `{LABEL}` the same uppercased. Must contain one of them, otherwise it is ignored with a startup warning. Only affects submitted comments; the TUI badge and the clipboard export keep the `[TYPE]` form. |
 | `pr_search`           | unset   | GitHub search for the Pull Requests review scope (`r`). Same syntax as `gh pr list --search` (for example `review-requested:@me draft:false status:success`). Applied only on GitHub; other forges ignore it. Unset keeps `review-requested:@me`. When set, the scope shows as `search` in the PR tab. |
+| `gitlab_diff_page_size` | `100` | Files per page when tuicr reads a GitLab merge request's diff (`per_page` of the `/diffs` endpoint), from 1 to 100. Some self-hosted GitLab instances answer HTTP 500 for a page above their own limit, whatever the size of the merge request; tuicr then fails to open it and names this key. Set it to a value the instance accepts (for example `30`). Diffs are read up to 100 pages, so the largest merge request that opens is 100 × this value files. Applied only on GitLab. |
 
 When enabled (the default), submitted comments look like:
 

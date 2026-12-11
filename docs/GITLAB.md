@@ -126,7 +126,7 @@ to the default host (for example `gitlabssh.example.org` to
 ## Limitations and troubleshooting
 
 - Merge requests with more than 10,000 commits fail to open with an explicit error rather than showing a partial commit list.
-- Merge requests with more than 10,000 changed files fail to open with an error.
+- Merge requests with more than 10,000 changed files fail to open with an error (100 pages of `[forge] gitlab_diff_page_size` files, 100 by default).
 - Discussions, draft notes and diff versions are read up to 10,000 entries each; anything beyond that is silently left out.
 
 Reviewing a commit range within an MR requires a local checkout of the branch.
@@ -143,4 +143,5 @@ Common errors:
 | `GitLab integration requires glab.` | Install the GitLab CLI, then run `glab auth login`. |
 | `GitLab authentication failed.` | Run `glab auth login` for the host named in the error. |
 | `GitLab token lacks merge request write permission.` | Authenticate with an account or token that has merge request write access. |
+| `500 Internal Server Error` on opening a merge request, with a hint about `gitlab_diff_page_size` | The instance rejects the page size tuicr uses for the diff. Set a smaller one in config.toml, e.g. `[forge]` `gitlab_diff_page_size = 30` ([CONFIG.md](CONFIG.md#forge)). |
 | `404 Not Found` on an instance served from a subfolder | Set `glab config set subfolder <path> --host <host>`. See [Instances under a relative URL](#instances-under-a-relative-url). |

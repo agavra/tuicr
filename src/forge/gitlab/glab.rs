@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use sha1::{Digest, Sha1};
 
+use crate::config::{DEFAULT_GITLAB_DIFF_PAGE_SIZE, MAX_GITLAB_DIFF_PAGE_SIZE};
 use crate::error::{Result, TuicrError};
 use crate::forge::local_git::read_blob;
 use crate::forge::remote_comments::{RemoteReviewSummary, RemoteReviewThread};
@@ -33,6 +34,8 @@ const DEFAULT_GITLAB_HOST: &str = "gitlab.com";
 
 /// Pages of 100 walked for merge request commits before giving up.
 const MAX_COMMIT_PAGES: usize = 100;
+/// Pages of the merge request diff read before giving up, at any page size.
+const MAX_DIFF_PAGES: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GlabCommandError {
@@ -129,6 +132,8 @@ pub struct GitLabGlabBackend<R = SystemGlabRunner> {
     runner: R,
     local_checkout: Option<PathBuf>,
     subfolders: SubfolderCache,
+    /// `per_page` for the merge request `/diffs` endpoint.
+    diff_page_size: usize,
 }
 
 impl GitLabGlabBackend<SystemGlabRunner> {
@@ -138,6 +143,7 @@ impl GitLabGlabBackend<SystemGlabRunner> {
             runner: SystemGlabRunner,
             local_checkout: None,
             subfolders: SubfolderCache::default(),
+            diff_page_size: DEFAULT_GITLAB_DIFF_PAGE_SIZE,
         }
     }
 
@@ -157,7 +163,15 @@ where
             runner,
             local_checkout: None,
             subfolders: SubfolderCache::default(),
+            diff_page_size: DEFAULT_GITLAB_DIFF_PAGE_SIZE,
         }
+    }
+
+    /// Page size for the merge request diff (`[forge] gitlab_diff_page_size`).
+    /// Kept within `1..=100`, the range GitLab accepts.
+    pub fn with_diff_page_size(mut self, size: usize) -> Self {
+        self.diff_page_size = size.clamp(1, MAX_GITLAB_DIFF_PAGE_SIZE);
+        self
     }
 
     /// Like [`Self::with_runner`], with `host`'s install subfolder already
@@ -175,6 +189,7 @@ where
             runner,
             local_checkout: None,
             subfolders: SubfolderCache::seeded(host, subfolder),
+            diff_page_size: DEFAULT_GITLAB_DIFF_PAGE_SIZE,
         }
     }
 
@@ -457,23 +472,32 @@ where
 
     fn get_pull_request_diff(&self, pr: &PullRequestDetails) -> Result<Vec<FilePatch>> {
         let project = self.api_project(&pr.repository);
+        let per_page = self.diff_page_size;
         let mut patches = Vec::new();
-        for page in 1..=100 {
+        // One look-ahead page past the cap tells a full final page from a
+        // truncated diff.
+        for page in 1..=MAX_DIFF_PAGES + 1 {
             let endpoint = format!(
-                "projects/{project}/merge_requests/{}/diffs?per_page=100&page={page}",
+                "projects/{project}/merge_requests/{}/diffs?per_page={per_page}&page={page}",
                 pr.number
             );
-            let output = self.run_api(&pr.repository, endpoint)?;
+            let output = self
+                .run_api(&pr.repository, endpoint)
+                .map_err(|err| with_diff_page_size_hint(err, per_page))?;
             let rows: Vec<GlabDiff> = serde_json::from_str(&output)?;
             let received = rows.len();
+            if page > MAX_DIFF_PAGES && received > 0 {
+                break;
+            }
             patches.extend(rows.into_iter().map(GlabDiff::into_file_patch));
-            if received < 100 {
+            if received < per_page {
                 return Ok(patches);
             }
         }
-        Err(TuicrError::Forge(
-            "GitLab merge request diff exceeded 10000 files".into(),
-        ))
+        Err(TuicrError::Forge(format!(
+            "GitLab merge request diff exceeded {} files",
+            MAX_DIFF_PAGES * per_page
+        )))
     }
 
     fn local_checkout_path(&self) -> Option<PathBuf> {
@@ -1208,6 +1232,36 @@ fn subfolder_hint(host: &str) -> String {
     format!(
         "\nIf GitLab is installed under a subfolder, tell `glab` about it: `glab config set subfolder <path> --host {host}`."
     )
+}
+
+/// A failed `/diffs` call that looks like a server error gets a pointer to
+/// `[forge] gitlab_diff_page_size`: some self-hosted instances answer HTTP 500
+/// for a `per_page` above their own limit, whatever the size of the MR, and
+/// nothing in GitLab's answer says so. At a page size of 5 or less there is
+/// no smaller value worth suggesting, so the error passes through unchanged.
+fn with_diff_page_size_hint(error: TuicrError, per_page: usize) -> TuicrError {
+    match (error, smaller_diff_page_size(per_page)) {
+        (TuicrError::Forge(message), Some(smaller)) if looks_like_server_error(&message) => {
+            TuicrError::Forge(format!(
+                "{message}\nSome self-hosted GitLab instances reject a large page size on the merge request diff. \
+                 tuicr asked for {per_page} files per page; try a smaller one, e.g. `gitlab_diff_page_size = {smaller}` under `[forge]` in config.toml."
+            ))
+        }
+        (other, _) => other,
+    }
+}
+
+/// Half of `per_page`, rounded up to a multiple of 5, as the page size the
+/// hint suggests. Rounding up never reaches `per_page` above 5; at 5 and
+/// below, rounding down instead gives 0, so there is nothing to suggest.
+fn smaller_diff_page_size(per_page: usize) -> Option<usize> {
+    let suggested = per_page.div_ceil(10) * 5;
+    (suggested < per_page).then_some(suggested)
+}
+
+fn looks_like_server_error(stderr: &str) -> bool {
+    let lowered = stderr.to_ascii_lowercase();
+    lowered.contains("http 500") || lowered.contains("internal server error")
 }
 
 fn looks_like_not_found(stderr: &str) -> bool {
@@ -2819,6 +2873,218 @@ mod tests {
             backend.list_pull_request_commits(&pr),
             Err(TuicrError::ForgeLimit(_))
         ));
+    }
+
+    /// Serves `total` MR diff rows `per_page` at a time and records every
+    /// endpoint asked for. A `per_page` above `max_per_page` fails the way a
+    /// self-hosted GitLab that rejects large pages does.
+    struct PagedDiffRunner {
+        total: usize,
+        max_per_page: usize,
+        endpoints: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl PagedDiffRunner {
+        fn new(total: usize, max_per_page: usize) -> Self {
+            Self {
+                total,
+                max_per_page,
+                endpoints: std::sync::Mutex::default(),
+            }
+        }
+
+        fn endpoints(&self) -> Vec<String> {
+            self.endpoints.lock().unwrap().clone()
+        }
+    }
+
+    impl GlabCommandRunner for &PagedDiffRunner {
+        fn run(&self, args: &[String]) -> GlabCommandResult<String> {
+            let endpoint = args.iter().find(|a| a.starts_with("projects/")).unwrap();
+            self.endpoints.lock().unwrap().push(endpoint.clone());
+            let query = endpoint.split_once('?').unwrap().1;
+            let param = |name: &str| -> usize {
+                query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            };
+            let (per_page, page) = (param("per_page"), param("page"));
+            if per_page > self.max_per_page {
+                return Err(GlabCommandError::Failed {
+                    status: Some(1),
+                    stderr: "glab: 500 Internal Server Error (HTTP 500)".to_string(),
+                });
+            }
+            let rows: Vec<_> = ((page - 1) * per_page..(page * per_page).min(self.total))
+                .map(|i| {
+                    serde_json::json!({
+                        "old_path": format!("f{i}.txt"),
+                        "new_path": format!("f{i}.txt"),
+                        "new_file": true,
+                        "renamed_file": false,
+                        "deleted_file": false,
+                        "diff": "@@ -0,0 +1 @@\n+x\n",
+                    })
+                })
+                .collect();
+            Ok(serde_json::to_string(&rows).unwrap())
+        }
+
+        fn run_with_stdin(&self, _args: &[String], _stdin: &str) -> GlabCommandResult<String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn should_request_the_diff_at_the_configured_page_size_and_read_every_page() {
+        let repo = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
+        let pr = make_pr_details(repo.clone());
+        // 61 files at 30 per page: two full pages, then one short page.
+        let runner = PagedDiffRunner::new(61, 30);
+        let backend = GitLabGlabBackend::with_runner(Some(repo), &runner).with_diff_page_size(30);
+
+        let patches = backend.get_pull_request_diff(&pr).unwrap();
+
+        assert_eq!(patches.len(), 61);
+        let endpoints = runner.endpoints();
+        assert_eq!(endpoints.len(), 3, "{endpoints:?}");
+        for (i, endpoint) in endpoints.iter().enumerate() {
+            assert!(
+                endpoint.ends_with(&format!("/diffs?per_page=30&page={}", i + 1)),
+                "{endpoint}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_read_one_more_page_when_the_diff_fills_the_last_page_exactly() {
+        let repo = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
+        let pr = make_pr_details(repo.clone());
+        // A full page cannot tell "done" from "more to come"; only the empty
+        // page after it can.
+        let runner = PagedDiffRunner::new(60, 30);
+        let backend = GitLabGlabBackend::with_runner(Some(repo), &runner).with_diff_page_size(30);
+
+        assert_eq!(backend.get_pull_request_diff(&pr).unwrap().len(), 60);
+        assert_eq!(runner.endpoints().len(), 3);
+    }
+
+    #[test]
+    fn should_keep_the_diff_page_size_within_what_gitlab_accepts() {
+        let repo = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
+        let pr = make_pr_details(repo.clone());
+        for (asked, sent) in [(0, 1), (100, 100), (500, 100)] {
+            let runner = PagedDiffRunner::new(1, 100);
+            let backend = GitLabGlabBackend::with_runner(Some(repo.clone()), &runner)
+                .with_diff_page_size(asked);
+            backend.get_pull_request_diff(&pr).unwrap();
+            assert!(
+                runner.endpoints()[0].contains(&format!("per_page={sent}&")),
+                "asked {asked}: {:?}",
+                runner.endpoints()
+            );
+        }
+    }
+
+    #[test]
+    fn should_name_the_page_size_setting_when_the_diff_fails_with_a_server_error() {
+        let repo = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
+        let pr = make_pr_details(repo.clone());
+        let runner = PagedDiffRunner::new(17, 30);
+        let backend = GitLabGlabBackend::with_runner(Some(repo), &runner);
+
+        let Err(TuicrError::Forge(message)) = backend.get_pull_request_diff(&pr) else {
+            panic!("expected a forge error");
+        };
+
+        assert!(message.contains("HTTP 500"), "{message}");
+        assert!(message.contains("tuicr asked for 100 files"), "{message}");
+        assert!(message.contains("gitlab_diff_page_size"), "{message}");
+    }
+
+    #[test]
+    fn should_read_a_diff_that_fills_every_page_up_to_the_cap() {
+        let repo = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
+        let pr = make_pr_details(repo.clone());
+        // Exactly MAX_DIFF_PAGES full pages: only the empty look-ahead page
+        // after them shows the diff is complete.
+        let runner = PagedDiffRunner::new(MAX_DIFF_PAGES, 1);
+        let backend = GitLabGlabBackend::with_runner(Some(repo), &runner).with_diff_page_size(1);
+
+        assert_eq!(
+            backend.get_pull_request_diff(&pr).unwrap().len(),
+            MAX_DIFF_PAGES
+        );
+        assert_eq!(runner.endpoints().len(), MAX_DIFF_PAGES + 1);
+    }
+
+    #[test]
+    fn should_refuse_a_diff_one_file_past_the_cap() {
+        let repo = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
+        let pr = make_pr_details(repo.clone());
+        let runner = PagedDiffRunner::new(MAX_DIFF_PAGES + 1, 1);
+        let backend = GitLabGlabBackend::with_runner(Some(repo), &runner).with_diff_page_size(1);
+
+        let Err(TuicrError::Forge(message)) = backend.get_pull_request_diff(&pr) else {
+            panic!("expected a forge error");
+        };
+        assert!(
+            message.contains(&format!("exceeded {MAX_DIFF_PAGES} files")),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn should_suggest_half_the_page_size_rounded_up_to_a_multiple_of_five() {
+        for (per_page, suggested) in [
+            (100, 50),
+            (31, 20),
+            (30, 15),
+            (25, 15),
+            (20, 10),
+            (10, 5),
+            (6, 5),
+        ] {
+            let server_error =
+                TuicrError::Forge("glab: 500 Internal Server Error (HTTP 500)".to_string());
+            let TuicrError::Forge(message) = with_diff_page_size_hint(server_error, per_page)
+            else {
+                panic!("expected a forge error");
+            };
+            assert!(
+                message.contains(&format!("tuicr asked for {per_page} files per page")),
+                "{message}"
+            );
+            assert!(
+                message.contains(&format!("gitlab_diff_page_size = {suggested}`")),
+                "per_page {per_page}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_not_hint_at_a_smaller_page_size_when_there_is_none_worth_trying() {
+        for per_page in [5, 4, 1] {
+            let original = "glab: 500 Internal Server Error (HTTP 500)";
+            let server_error = TuicrError::Forge(original.to_string());
+            let TuicrError::Forge(message) = with_diff_page_size_hint(server_error, per_page)
+            else {
+                panic!("expected a forge error");
+            };
+            assert_eq!(message, original, "per_page {per_page}");
+        }
+    }
+
+    #[test]
+    fn should_not_add_the_page_size_hint_to_other_failures() {
+        let not_found = TuicrError::Forge("GitLab command failed: 404 Not Found".to_string());
+        let TuicrError::Forge(message) = with_diff_page_size_hint(not_found, 100) else {
+            panic!("expected a forge error");
+        };
+        assert!(!message.contains("gitlab_diff_page_size"), "{message}");
     }
 
     #[test]

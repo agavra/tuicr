@@ -100,9 +100,20 @@ pub struct ForgeConfig {
     /// GitHub search query for the Pull Requests review scope. `None` keeps
     /// `review-requested:@me`. Other forges ignore it.
     pub pr_search: Option<String>,
+    /// `per_page` for GitLab's merge request `/diffs` endpoint. Some
+    /// self-hosted instances answer HTTP 500 above a lower limit. Other
+    /// forges ignore it.
+    pub gitlab_diff_page_size: usize,
 }
 
 pub const DEFAULT_COMMENT_TYPE_FORMAT: &str = "[{LABEL}] ";
+
+/// `gitlab_diff_page_size` when unset: GitLab's own maximum page size.
+pub const DEFAULT_GITLAB_DIFF_PAGE_SIZE: usize = 100;
+
+/// Largest accepted `gitlab_diff_page_size`. GitLab caps `per_page` at 100,
+/// so a larger value would quietly get 100 rows back.
+pub const MAX_GITLAB_DIFF_PAGE_SIZE: usize = 100;
 
 impl Default for ForgeConfig {
     fn default() -> Self {
@@ -110,6 +121,7 @@ impl Default for ForgeConfig {
             comment_type_prefix: true,
             comment_type_format: DEFAULT_COMMENT_TYPE_FORMAT.to_string(),
             pr_search: None,
+            gitlab_diff_page_size: DEFAULT_GITLAB_DIFF_PAGE_SIZE,
         }
     }
 }
@@ -425,7 +437,12 @@ const KNOWN_KEYS: &[&str] = &[
     "keys",
 ];
 
-const FORGE_KNOWN_KEYS: &[&str] = &["comment_type_prefix", "comment_type_format", "pr_search"];
+const FORGE_KNOWN_KEYS: &[&str] = &[
+    "comment_type_prefix",
+    "comment_type_format",
+    "pr_search",
+    "gitlab_diff_page_size",
+];
 
 const EXPORT_KNOWN_KEYS: &[&str] = &[
     "intro",
@@ -957,7 +974,27 @@ fn parse_forge(value: &Value, warnings: &mut Vec<String>) -> Option<ForgeConfig>
         }
     }
 
+    if let Some(v) = read_gitlab_diff_page_size(table, warnings) {
+        cfg.gitlab_diff_page_size = v;
+        any_override = true;
+    }
+
     if any_override { Some(cfg) } else { None }
+}
+
+/// Read `forge.gitlab_diff_page_size`, pushing a warning unless it is an
+/// integer in `1..=MAX_GITLAB_DIFF_PAGE_SIZE`.
+fn read_gitlab_diff_page_size(table: &toml::Table, warnings: &mut Vec<String>) -> Option<usize> {
+    let val = table.get("gitlab_diff_page_size")?;
+    match val.as_integer() {
+        Some(n) if (1..=MAX_GITLAB_DIFF_PAGE_SIZE as i64).contains(&n) => Some(n as usize),
+        _ => {
+            warnings.push(format!(
+                "Warning: Config key 'forge.gitlab_diff_page_size' must be an integer between 1 and {MAX_GITLAB_DIFF_PAGE_SIZE}; got '{val}', ignoring"
+            ));
+            None
+        }
+    }
 }
 
 /// Parse `[keys.<context>]` tables of `"<keys>" = "<action>"`. An action of
@@ -3073,6 +3110,61 @@ pr_search = 1
                     .to_string()
             ]
         );
+    }
+
+    #[test]
+    fn should_default_gitlab_diff_page_size_to_gitlabs_maximum() {
+        assert_eq!(
+            ForgeConfig::default().gitlab_diff_page_size,
+            DEFAULT_GITLAB_DIFF_PAGE_SIZE
+        );
+        assert_eq!(DEFAULT_GITLAB_DIFF_PAGE_SIZE, 100);
+    }
+
+    #[test]
+    fn should_parse_forge_gitlab_diff_page_size() {
+        for size in [1, 30, 100] {
+            let outcome = parse_config(&format!("[forge]\ngitlab_diff_page_size = {size}\n"));
+            assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+            let forge = outcome.config.and_then(|cfg| cfg.forge).unwrap();
+            assert_eq!(forge.gitlab_diff_page_size, size);
+            // The other [forge] keys keep their defaults.
+            assert_eq!(
+                ForgeConfig {
+                    gitlab_diff_page_size: DEFAULT_GITLAB_DIFF_PAGE_SIZE,
+                    ..forge
+                },
+                ForgeConfig::default()
+            );
+        }
+    }
+
+    #[test]
+    fn should_warn_and_ignore_unusable_gitlab_diff_page_size() {
+        for (value, shown) in [
+            ("0", "0"),
+            ("101", "101"),
+            ("-5", "-5"),
+            ("\"30\"", "\"30\""),
+            ("30.5", "30.5"),
+        ] {
+            let outcome = parse_config(&format!("[forge]\ngitlab_diff_page_size = {value}\n"));
+            assert!(
+                outcome
+                    .config
+                    .as_ref()
+                    .and_then(|cfg| cfg.forge.clone())
+                    .is_none(),
+                "{value} should leave the forge section unset"
+            );
+            assert_eq!(
+                outcome.warnings,
+                vec![format!(
+                    "Warning: Config key 'forge.gitlab_diff_page_size' must be an integer between 1 and 100; got '{shown}', ignoring"
+                )],
+                "{value}"
+            );
+        }
     }
 
     #[test]

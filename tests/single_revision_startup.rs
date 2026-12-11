@@ -57,8 +57,10 @@ fn should_select_the_only_commit_when_started_with_one_revision() {
             path_filter: None,
             file_path: None,
             all_files: false,
-            show_pr_checks: false,
-            show_pr_comments: false,
+            forge_backend_options: tuicr::app::ForgeBackendOptions {
+                show_pr_comments: false,
+                ..tuicr::app::ForgeBackendOptions::default()
+            },
             pr_comments_visibility: None,
             git_backend_preference: GitBackendPreference::Libgit2,
             diff_whitespace_mode: DiffWhitespaceMode::default(),

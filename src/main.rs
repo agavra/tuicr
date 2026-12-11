@@ -257,6 +257,25 @@ fn main() -> anyhow::Result<()> {
         Some("hide") => Some(tuicr::forge::remote_comments::PrCommentsVisibility::Hide),
         _ => None,
     };
+    // Built once here: the backend that loads a PR named on the command line
+    // is created inside `App::new`, before the rest of the config is applied.
+    let forge_backend_options = {
+        let defaults = app::ForgeBackendOptions::default();
+        let cfg = config_outcome.config.as_ref();
+        app::ForgeBackendOptions {
+            show_pr_checks: cfg
+                .and_then(|cfg| cfg.show_pr_checks)
+                .unwrap_or(defaults.show_pr_checks),
+            show_pr_comments: cfg
+                .and_then(|cfg| cfg.show_pr_comments)
+                .unwrap_or(defaults.show_pr_comments),
+            gitlab_diff_page_size: cfg
+                .and_then(|cfg| cfg.forge.as_ref())
+                .map_or(defaults.gitlab_diff_page_size, |forge| {
+                    forge.gitlab_diff_page_size
+                }),
+        }
+    };
 
     let mut app = match profile::time("startup.app_init", || {
         App::new_with_revision_drafts(
@@ -276,16 +295,7 @@ fn main() -> anyhow::Result<()> {
                     None
                 },
                 all_files: cli_args.all_files,
-                show_pr_checks: config_outcome
-                    .config
-                    .as_ref()
-                    .and_then(|cfg| cfg.show_pr_checks)
-                    .unwrap_or(false),
-                show_pr_comments: config_outcome
-                    .config
-                    .as_ref()
-                    .and_then(|cfg| cfg.show_pr_comments)
-                    .unwrap_or(true),
+                forge_backend_options,
                 pr_comments_visibility,
                 git_backend_preference,
                 diff_whitespace_mode,
@@ -405,8 +415,7 @@ fn main() -> anyhow::Result<()> {
 
     // Apply config-driven defaults
     if let Some(ref cfg) = config_outcome.config {
-        app.show_pr_checks = cfg.show_pr_checks.unwrap_or(false);
-        app.show_pr_comments = cfg.show_pr_comments.unwrap_or(true);
+        app.forge_backend_options = forge_backend_options;
         app.initial_comments_visibility = pr_comments_visibility;
         app.set_compact_folders(cfg.compact_folders.unwrap_or(false));
         if cfg.file_list_position.as_deref() == Some("right") {
