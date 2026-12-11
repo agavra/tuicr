@@ -204,4 +204,4 @@ Which fake answers is decided by the repository's origin URL (`s.forge_open(url)
 
 ## CI
 
-`.github/workflows/e2e.yml` runs the suite on ubuntu-24.04 and macos-latest with real Mercurial and Jujutsu (`E2E_REQUIRE_HG=1`, `E2E_REQUIRE_JJ=1`) and `E2E_REQUIRE_SKIPS_ZERO=1`, so any SKIP fails the job. It runs the harness self-test (`e2e/selftest/run.py`) before the suite, provisions Python with `astral-sh/setup-uv` (`uv run --python 3.14`), and uploads `$E2E_OUT` as an artifact on failure. See [COVERAGE.md](COVERAGE.md) for what is covered.
+`.github/workflows/e2e.yml` runs the suite on ubuntu-latest and macos-latest with real Mercurial and Jujutsu (`E2E_REQUIRE_HG=1`, `E2E_REQUIRE_JJ=1`) and `E2E_REQUIRE_SKIPS_ZERO=1`, so any SKIP fails the job. It runs the harness self-test (`e2e/selftest/run.py`) before the suite, provisions Python with `astral-sh/setup-uv` (`uv run --python 3.14`), and uploads `$E2E_OUT` as an artifact on failure. See [COVERAGE.md](COVERAGE.md) for what is covered.
