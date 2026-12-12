@@ -9,7 +9,7 @@ Subsystem invariants, loaded on demand from `AGENTS.md`. Cross-cutting rules and
 - `FileTreeFilter` has a hand-written `Default` because `show_reviewed` defaults to *true*.
 - Marking a file reviewed while hiding deletes the cursor's row, so `toggle_reviewed_for_file_idx` calls `advance_past_hidden_file()` (next visible file, wrapping, parking at the overview when empty) regardless of `adjust_cursor`.
 - `file_filter.draft` makes the tree a text-input sub-state of `InputMode::Normal` (same shape as `pr_filter_draft`); `App::key_context()` returns `None` while it is `Some`, so keys go to the prompt editor (`map_prompt_key`). An open prompt owns input whatever panel has focus (a click can move focus to the diff): `handler::handle_normal_action` checks it before `focused_panel`, and a diff drag is ignored while it is open (no `VisualSelect`).
-- `handler::handle_paste` is the one paste table: prompts and picker filters accept paste; other Normal-mode paste is dropped on purpose.
+- `handler::handle_paste` is the one paste table: an open prompt or picker filter takes the paste; with the diff focused, Normal-mode paste starts a line comment (`VisualSelect`: a range comment) through the same path as `c`, then fills it; other Normal-mode paste is dropped on purpose.
 - `main.rs` routes keys through `handler::handle_key`, so tests drive the real path. Keys are focus-scoped through `KeyContext::FileTree`: the tree claims `i`/`e`/`I`/`E`, and its handler reads `/` (`EnterSearchMode`) as the path search; the diff keeps `i` = edit comment, `/` = search diff.
 - Filters apply at render/measure time and are never persisted, unlike `.tuicrignore`, which drops files at load time.
 
@@ -84,7 +84,7 @@ Local and PR session slug identity (`resolve_owner_repo`): `docs/FORGES.md` F12.
 
 ## Clipboard and export (`src/output/markdown.rs`)
 
-- `copy_method_order`: config `clipboard = [...]` replaces the per-environment order, with OSC 52 appended when omitted. Per-environment defaults: CLI.md "Environment variables"; on non-macOS, SSH (`SSH_TTY` or `SSH_CONNECTION`) and Rex use only OSC 52 (macOS keeps `pbcopy` first), since local tools would copy on the remote host.
+- `copy_method_order`: config `clipboard = [...]` replaces the per-environment order, with OSC 52 appended when omitted. Per-environment defaults: CLI.md "Environment variables"; on non-macOS, SSH (`SSH_TTY` or `SSH_CONNECTION`) and Rex use only OSC 52 (macOS keeps `pbcopy` first), since local tools would copy on the remote host. A failing method, the relay included, falls through to the next one (`first_copy_success`). The OSC 52 escape goes to `/dev/tty`, never stdout, which under `--stdout` carries only the export.
 - `clipboard_command` runs through `sh -c` (`cmd /C` on Windows) before all of them, in its own process group, with a fixed 5 s `CLIPBOARD_COMMAND_TIMEOUT` (the stdin write runs on a thread so a non-reading command cannot outlast it); success needs the whole text written and exit 0. On timeout the group is killed and the child reaped.
 - Any failure falls back to that order and `ClipboardCopy::fallback_warning` names the failure and the method used; callers show it through `App::set_copy_status`, except the `:wq` copy offer, which quits at once and prints it to stderr after teardown (`App::pending_exit_warning`).
 - `:clip`/`:export` → `export_to_clipboard()` (stdout with `--stdout`). `[export] code_context` blocks come from the loaded hunks (`App::export_diff()`), never fetched.

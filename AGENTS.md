@@ -14,7 +14,7 @@ tuicr is a Rust TUI and library for code review; `src/lib.rs` is the public crat
 
 - Every user-visible bug fix or behaviour change adds or updates an e2e scenario `e2e/scenarios/<area>/<behaviour>.py`, named after the behaviour, with the PR/issue in its header comment. Unit tests are still required.
 - **Red first.** Write the scenario before touching the code, run it on the unchanged parent and watch it go red, failing on the assertion that names the behaviour (not a typo, a missing fixture or a timeout in setup). Only then make the change and watch it go green. A scenario you never saw red proves nothing: it may be passing for the wrong reason. Put both results (the red failure line, then the green PASS) in the PR's test plan. For a new feature the red run is the scenario failing because the feature is absent.
-- Run: `cargo build --release && TUICR_BIN=target/release/tuicr uv run --python 3.12 e2e/run.py [<area>/<behaviour>…]`. Scenarios are `.py` on `e2e/lib/e2e/` only. A new `e2e/scenarios/<area>/` needs a row in `e2e/COVERAGE.md` (which lists areas, not scenarios; `run.py` refuses to run without the row).
+- Run: `cargo build --release && TUICR_BIN=target/release/tuicr uv run --python 3.14 e2e/run.py [<area>/<behaviour>…]`. Scenarios are `.py` on `e2e/lib/e2e/` only. A new `e2e/scenarios/<area>/` needs a row in `e2e/COVERAGE.md` (which lists areas, not scenarios; `run.py` refuses to run without the row).
 - Forges are always faked (`e2e/fakeforge/`); a scenario touches no real forge, network or credentials.
 - Python changes pass the pinned ruff/ty checks in `CONTRIBUTING.md#python-checks` before commit.
 
