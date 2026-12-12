@@ -58,6 +58,14 @@ fn startup_options(working_tree: bool) -> AppStartupOptions<'static> {
 #[test]
 fn empty_revision_range_is_no_changes_unless_working_tree_is_requested() {
     let temp = tempfile::tempdir().unwrap();
+    // Sessions created at startup must not reach the real data dir (HOME on
+    // macOS, XDG_DATA_HOME on Linux).
+    let home = tempfile::tempdir().unwrap();
+    // SAFETY: the only test in this process, set before any thread starts.
+    unsafe {
+        std::env::set_var("HOME", home.path());
+        std::env::set_var("XDG_DATA_HOME", home.path().join("data"));
+    }
     let repo = Repository::init(temp.path()).unwrap();
     commit_file(&repo, "first\n", "first commit");
     commit_file(&repo, "second\n", "second commit");
@@ -80,4 +88,8 @@ fn empty_revision_range_is_no_changes_unless_working_tree_is_requested() {
     );
 
     std::env::set_current_dir(original_dir).unwrap();
+    assert!(
+        std::fs::read_dir(home.path()).unwrap().next().is_some(),
+        "startup should have created its reviews dir under the temporary HOME"
+    );
 }

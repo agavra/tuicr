@@ -51,13 +51,17 @@ pub(crate) fn unmerged_file_patch(metadata: FileMetadata) -> FilePatch {
 }
 
 /// User config that changes the shape of `git diff` output: forced color wraps
-/// headers in ANSI escapes and `suppressBlankEmpty` drops the space prefix of
-/// blank context lines. `--no-color` is a `diff` flag, so it is passed there.
-pub(crate) const NO_USER_DIFF_CONFIG: [&str; 4] = [
+/// headers in ANSI escapes, `suppressBlankEmpty` drops the space prefix of
+/// blank context lines, and `diff.submodule=log|diff` replaces a submodule's
+/// `diff --git` block with a `Submodule …` summary (so raw records no longer
+/// pair with patch blocks). `--no-color` is a `diff` flag, so it is passed there.
+pub(crate) const NO_USER_DIFF_CONFIG: [&str; 6] = [
     "-c",
     "color.diff=false",
     "-c",
     "diff.suppressBlankEmpty=false",
+    "-c",
+    "diff.submodule=short",
 ];
 
 /// Run Git with the structured diff flags used by non-CLI-backend callers.
@@ -455,6 +459,54 @@ mod tests {
             files[0].new_path.as_ref().unwrap().as_os_str().as_bytes(),
             b"bad-\xff-name"
         );
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "git {args:?}: {status:?}");
+    }
+
+    #[test]
+    fn run_git_diff_ignores_user_diff_submodule_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let sub = root.join("sub");
+        git(root, &["init", "-q"]);
+        git(root, &["init", "-q", "sub"]);
+        std::fs::write(sub.join("s.txt"), "one\n").unwrap();
+        git(&sub, &["add", "s.txt"]);
+        git(&sub, &["commit", "-qm", "base"]);
+        std::fs::write(root.join("a.txt"), "alpha\n").unwrap();
+        git(root, &["add", "a.txt", "sub"]);
+        git(root, &["commit", "-qm", "base"]);
+        std::fs::write(root.join("a.txt"), "alpha\nbeta\n").unwrap();
+        std::fs::write(sub.join("s.txt"), "two\n").unwrap();
+        git(&sub, &["commit", "-qam", "moved"]);
+
+        for mode in ["log", "diff"] {
+            git(root, &["config", "diff.submodule", mode]);
+            let files = run_git_diff(root, &["HEAD", "--"]).unwrap();
+            let paths: Vec<_> = files.iter().map(|f| f.new_path.clone().unwrap()).collect();
+            assert_eq!(
+                paths,
+                [PathBuf::from("a.txt"), PathBuf::from("sub")],
+                "diff.submodule={mode}"
+            );
+        }
     }
 
     #[test]
