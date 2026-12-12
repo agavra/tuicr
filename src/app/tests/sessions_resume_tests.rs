@@ -6,7 +6,9 @@
 //! routed `WorkingTree` to the unstaged-only loader, so it guarded nothing.
 
 use crate::app::*;
-use crate::handler::{CommandAfterDispatch, WriteQuitKey, finish_write_quit};
+use crate::handler::{
+    CommandAfterDispatch, WriteQuitKey, finish_write_quit, handle_export_and_quit,
+};
 use crate::input::Action;
 use crate::model::FileStatus;
 use crate::review_store::{SessionKind, SessionSummary};
@@ -685,6 +687,34 @@ fn should_keep_quit_prompts_quitting() {
     // then — routing delete through Confirm must not have broken this
     assert!(app.should_quit);
     assert_eq!(app.input_mode, InputMode::Normal);
+}
+
+#[test]
+fn export_and_quit_stays_open_when_export_fails() {
+    let (mut app, _calls) = build_app(vec![commit("aaa")]);
+
+    handle_export_and_quit(&mut app);
+
+    assert!(!app.should_quit);
+    assert_eq!(
+        app.message.as_ref().map(|message| message.content.as_str()),
+        Some("No comments to export - skipping copy")
+    );
+}
+
+#[test]
+fn confirming_copy_and_quit_stays_open_when_export_fails() {
+    let (mut app, _calls) = build_app(vec![commit("aaa")]);
+    app.enter_confirm_mode(ConfirmAction::CopyAndQuit);
+
+    crate::handler::handle_confirm_action(&mut app, Action::ConfirmYes);
+
+    assert!(!app.should_quit);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(
+        app.message.as_ref().map(|message| message.content.as_str()),
+        Some("No comments to export - skipping copy")
+    );
 }
 
 fn app_with_review_comment() -> App {

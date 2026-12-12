@@ -313,7 +313,7 @@ impl App {
         }
     }
 
-    fn ensure_valid_tree_selection(&mut self) {
+    pub(in crate::app) fn ensure_valid_tree_selection(&mut self) {
         use std::path::Path;
 
         let visible_items = self.build_visible_items();
@@ -323,14 +323,12 @@ impl App {
         }
 
         let current_file_idx = self.diff_state.current_file_idx;
-        let file_visible = visible_items.iter().any(|item| {
+        let file_tree_idx = visible_items.iter().position(|item| {
             matches!(item, FileTreeItem::File { file_idx, .. } if *file_idx == current_file_idx)
         });
 
-        if file_visible {
-            if let Some(tree_idx) = self.file_idx_to_tree_idx(current_file_idx) {
-                self.file_list_state.select(tree_idx);
-            }
+        if let Some(tree_idx) = file_tree_idx {
+            self.file_list_state.select(tree_idx);
         } else {
             if let Some(file) = self.diff_files.get(current_file_idx) {
                 let file_path = file.display_path();

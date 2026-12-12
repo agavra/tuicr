@@ -24,13 +24,13 @@ use std::path::Path;
 use crossterm::event::KeyCode::{
     BackTab, Backspace, Delete, Down, End, Enter, Esc, Home, Left, PageDown, PageUp, Right, Tab, Up,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::render_perf_tests::{app_with, file};
 use crate::app::*;
-use crate::handler::{handle_key, handle_paste, map_normal_path_key};
+use crate::handler::{handle_key, handle_mouse_event, handle_paste, map_normal_path_key};
 use crate::input::Action as A;
 use crate::model::{Comment, LineSide};
 use crate::persistence::storage;
@@ -1082,6 +1082,46 @@ fn should_redraw_on_ctrl_l_without_typing_it() {
     let mut diff = review();
     handle_key(&mut diff, ctrl('l'));
     assert!(diff.take_full_redraw());
+}
+
+#[test]
+fn mouse_input_cancels_a_pending_key_sequence() {
+    let mut app = on_comment();
+    let comments_before = app.session.comment_count();
+    press(&mut app, "d");
+    assert!(!app.pending_keys.is_empty());
+
+    handle_mouse_event(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+    );
+
+    assert!(app.pending_keys.is_empty());
+    press(&mut app, "d");
+    assert_eq!(app.session.comment_count(), comments_before);
+}
+
+#[test]
+fn passive_mouse_movement_keeps_a_pending_key_sequence() {
+    let mut app = on_comment();
+    press(&mut app, "d");
+
+    handle_mouse_event(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        },
+    );
+
+    assert!(!app.pending_keys.is_empty());
 }
 
 #[test]
