@@ -2,6 +2,75 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.31.0] - 2026-12-12
+
+### Bug Fixes
+
+- **sbs:** Allow suggestions across a deletion run (#986)
+- **skills:** Create wrapper temp files in $TMPDIR (#1002)
+- **input:** Request modifyOtherKeys when the kitty probe fails (#985)
+- **skills:** Quote the target directory in the tmux pane command (#1001)
+- **diff:** Keep a revision range's base for `-r` with `-w` (#1003)
+- **pr:** Wrap tokens wider than the PR info panel (#1013)
+- **diff:** Keep g on the current file in single-file view (#1015)
+- **ui:** Align the Local branch indicator by display width (#1017)
+- **export:** Include unresolved PR threads on stdout write-quit (#1018)
+- **github:** Read the PR diff from a local checkout before calling gh (#1016)
+- **comment:** Make Vim Ctrl-W deletion undoable (#1014)
+- **pr:** Keep unchanged folders collapsed when reloading a PR (#1037)
+- **review:** Report already-deleted sessions when rm or prune fails (#1044)
+- **persistence:** Keep active session markers fresh while the TUI is open (#1043)
+- **skills:** Launch the Rex wrapper without REX_SESSION (#1047)
+- **clipboard:** Detect Rex panes by REX_BLOCK (#1054)
+- **comment:** Save the session when a comment is deleted (#1052)
+- **pr:** Leave out what a base merge brought in from a commit range diff (#1026)
+- **git:** Split a typechange raw record into its deletion and addition (#1060)
+- **jj:** Identify commits by change id so comments survive amends (#1059)
+- **ui,theme:** Fix SBS caret/row-height bugs and mixed-case local theme loading (#1062)
+- **nav,input:** Map tree index on cursor sync, clear pending keys on mouse, keep TUI open on export-quit error (#1063)
+- **git,test:** Force diff.submodule=short in raw git diff and isolate empty_revision_startup test (#1064)
+- **persistence,review:** Preserve locked comments on clear, follow symlinks, recover stale PR manifest, reject ambiguous review targets (#1065)
+- **export,docs:** Fall through on TerminalRelay error, write OSC52 to tty, mark Left remote threads, and fix stale docs (#1066)
+
+### Features
+
+- **diff:** Mark staged and unstaged lines in the gutter (#883)
+- **cli:** Review untracked files alongside Git revisions (#998)
+- **layout:** Size the file list to its content, capped at 20% (#770)
+- **config:** Add copy_on_quit to control the clipboard step of :wq/:x/ZZ (#827)
+- **input:** Support half and full page motions in visual mode (#1008)
+- **command:** Add :clipq to copy the review and quit without saving (#1006)
+- **diff:** Read piped diffs from stdin so tuicr works as git pager.diff (#831)
+- **local:** Refresh symbolic revision ranges on :reload (#1010)
+- **comments:** Start a comment when text is pasted outside an input (#812)
+- **pr:** Add :ready and :draft commands (#1005)
+- **local:** Reopen a revision review by its -r expression (#1039)
+- **config:** Add advance_on_reviewed to move on after r and R (#1023)
+- **config:** Bind keys to actions under [keys.<context>] (#1038)
+- **comment:** Add readline editing keys to the comment box (#1040)
+- **export:** Add exclude_types to leave comment types out of the export (#1053)
+- **editor:** Support `{file}`/`{line}` placeholders and leading `~/` expansion (#1050)
+- **gitlab:** Make the MR diff page size configurable (#1056)
+- **ui:** Report the resume command over OSC 7577 (#1058)
+- **ui:** Read help and status hint keys from the keymap (#1055)
+
+### Miscellaneous
+
+- Remove redundant .github/copilot-instructions.md (#1034)
+- **nix,ci:** Modernize flake, update tool pins, and upgrade Nix CI (#1033)
+- **ci:** Move e2e Linux runner to ubuntu-latest (Ubuntu 26.04) (#1061)
+
+### Refactor
+
+- **input:** Register named actions and dispatch counts in one place (#1009)
+- **input:** Resolve : commands and prefix keys to registered actions (#1022)
+- **input:** Resolve keys through a context keymap (#1025)
+
+### Testing
+
+- **input:** Pin the action of every default key and the routing around it (#1004)
+- **input:** Reset the reviews dir when a default-keys test ends (#1012)
+- **e2e:** Fix race conditions in stdout_write_quit_pr_threads and summary_jump (#1036)
 ## [0.30.0] - 2026-11-23
 
 ### Bug Fixes
