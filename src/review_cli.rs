@@ -366,17 +366,23 @@ impl JsonCommentTarget {
             Some(side) => parse_line_side(&side)?,
             None => LineSideArg::New,
         };
-        let inferred_type = if self.file.is_none() {
-            "review"
-        } else if self.line.is_some() || self.start_line.is_some() {
-            if self.end_line.is_some() {
-                "line_range"
-            } else {
-                "line"
-            }
-        } else {
-            "file"
-        };
+        let inferred_type = match (
+            self.file.as_ref(),
+            self.line,
+            self.start_line,
+            self.end_line,
+        ) {
+            (None, None, None, None) => Ok("review"),
+            (None, _, _, _) => Err(TuicrError::InvalidInput(
+                "target.file is required when a nested target includes line fields".to_string(),
+            )),
+            (Some(_), None, None, None) => Ok("file"),
+            (Some(_), None, None, Some(_)) => Err(TuicrError::InvalidInput(
+                "target.end_line requires target.line or target.start_line".to_string(),
+            )),
+            (Some(_), _, _, Some(_)) => Ok("line_range"),
+            (Some(_), _, _, None) => Ok("line"),
+        }?;
         let target_type = self
             .target_type
             .unwrap_or_else(|| inferred_type.to_string())
@@ -907,6 +913,47 @@ mod tests {
                 side: LineSide::Old,
             } if path.as_path() == Path::new("src/main.rs")
         ));
+    }
+
+    #[test]
+    fn should_reject_inferred_nested_line_target_without_file() {
+        let result = build_add_request_parts(AddCommentOptions {
+            input: Some(r#"{"content":"mis-scoped","target":{"line":42}}"#.to_string()),
+            comment_type: "note".to_string(),
+            file: None,
+            line: None,
+            end_line: None,
+            side: LineSideArg::New,
+            username: None,
+            content: None,
+        });
+
+        assert!(
+            matches!(result, Err(TuicrError::InvalidInput(message)) if message.contains("target.file")),
+            "malformed nested target was accepted or returned the wrong error"
+        );
+    }
+
+    #[test]
+    fn should_reject_inferred_nested_end_line_without_start_line() {
+        let result = build_add_request_parts(AddCommentOptions {
+            input: Some(
+                r#"{"content":"mis-scoped","target":{"file":"src/main.rs","end_line":42}}"#
+                    .to_string(),
+            ),
+            comment_type: "note".to_string(),
+            file: None,
+            line: None,
+            end_line: None,
+            side: LineSideArg::New,
+            username: None,
+            content: None,
+        });
+
+        assert!(
+            matches!(result, Err(TuicrError::InvalidInput(message)) if message.contains("target.end_line")),
+            "malformed nested target was accepted or returned the wrong error"
+        );
     }
 
     #[test]

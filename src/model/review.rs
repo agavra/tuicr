@@ -432,11 +432,16 @@ impl ReviewSession {
     pub fn clear_comments(&mut self, scope: ClearScope) -> (usize, usize) {
         let mut cleared = self.review_comments.len();
         let mut unreviewed = 0;
-        self.review_comments.clear();
+        self.review_comments.retain(Comment::is_locked);
+        cleared -= self.review_comments.len();
         for file in self.files.values_mut() {
-            cleared += file.comment_count();
-            file.file_comments.clear();
-            file.line_comments.clear();
+            let comments_before = file.comment_count();
+            file.file_comments.retain(Comment::is_locked);
+            file.line_comments.retain(|_, comments| {
+                comments.retain(Comment::is_locked);
+                !comments.is_empty()
+            });
+            cleared += comments_before - file.comment_count();
             if scope == ClearScope::CommentsAndReviewed {
                 if file.reviewed || !file.reviewed_hunks.is_empty() {
                     unreviewed += 1;
@@ -467,7 +472,7 @@ impl ReviewSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::comment::{Comment, CommentType};
+    use crate::model::comment::{Comment, CommentLifecycleState, CommentType};
     use crate::model::{DiffHunk, DiffLine, LineOrigin};
 
     // Arbitrary hash value for tests that don't care about the specific hash.
@@ -565,6 +570,65 @@ mod tests {
         let file = session.files.get(&path).unwrap();
         assert!(file.file_comments.is_empty());
         assert!(file.line_comments.is_empty());
+    }
+
+    #[test]
+    fn should_preserve_locked_comments_when_clearing() {
+        let mut session = test_session();
+        let path = PathBuf::from("src/main.rs");
+        session.add_file(path.clone(), FileStatus::Modified, SOME_HASH);
+
+        let mut pushed = Comment::new(
+            "pushed review".to_string(),
+            CommentType::from_id("note"),
+            None,
+        );
+        pushed.lifecycle_state = CommentLifecycleState::PushedDraft;
+        session.review_comments.push(pushed);
+        session.review_comments.push(Comment::new(
+            "local review".to_string(),
+            CommentType::from_id("note"),
+            None,
+        ));
+
+        let mut submitted = Comment::new(
+            "submitted file".to_string(),
+            CommentType::from_id("note"),
+            None,
+        );
+        submitted.lifecycle_state = CommentLifecycleState::Submitted;
+        let file = session.get_file_mut(&path).unwrap();
+        file.add_file_comment(submitted);
+        file.add_file_comment(Comment::new(
+            "local file".to_string(),
+            CommentType::from_id("note"),
+            None,
+        ));
+
+        let mut pushed_line = Comment::new(
+            "pushed line".to_string(),
+            CommentType::from_id("note"),
+            Some(LineSide::New),
+        );
+        pushed_line.lifecycle_state = CommentLifecycleState::PushedDraft;
+        file.add_line_comment(10, pushed_line);
+        file.add_line_comment(
+            10,
+            Comment::new(
+                "local line".to_string(),
+                CommentType::from_id("note"),
+                Some(LineSide::New),
+            ),
+        );
+
+        let (cleared, unreviewed) = session.clear_comments(ClearScope::CommentsOnly);
+
+        assert_eq!((cleared, unreviewed), (3, 0));
+        assert_eq!(session.comment_count(), 3);
+        assert_eq!(session.review_comments[0].content, "pushed review");
+        let file = session.files.get(&path).unwrap();
+        assert_eq!(file.file_comments[0].content, "submitted file");
+        assert_eq!(file.line_comments[&10][0].content, "pushed line");
     }
 
     #[test]
