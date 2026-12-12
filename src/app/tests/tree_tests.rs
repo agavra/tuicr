@@ -30,6 +30,41 @@ fn visible_dir_count(app: &App) -> usize {
 }
 
 #[test]
+fn cursor_sync_selects_the_file_tree_row_including_directory_rows() {
+    let mut app = app_with(&["README.md", "src/app.rs"]);
+    app.expand_all_dirs();
+    app.jump_to_file(1);
+    assert_eq!(app.file_list_state.selected(), 2);
+
+    app.file_list_state.select(0);
+    app.update_current_file_from_cursor();
+
+    assert_eq!(app.diff_state.current_file_idx, 1);
+    assert_eq!(app.file_list_state.selected(), 2);
+    assert!(matches!(
+        app.get_selected_tree_item(),
+        Some(FileTreeItem::File { file_idx: 1, .. })
+    ));
+}
+
+#[test]
+fn cursor_sync_selects_collapsed_ancestor_for_a_hidden_file() {
+    let mut app = app_with(&["README.md", "src/app.rs"]);
+    app.expand_all_dirs();
+    app.jump_to_file(1);
+    app.collapse_all_dirs();
+    app.file_list_state.select(0);
+
+    app.update_current_file_from_cursor();
+
+    assert_eq!(app.file_list_state.selected(), 1);
+    assert!(matches!(
+        app.get_selected_tree_item(),
+        Some(FileTreeItem::Directory { path, .. }) if path == "src"
+    ));
+}
+
+#[test]
 fn test_expand_all_shows_all_files() {
     let mut app = app_with(&["src/ui/app.rs", "src/ui/help.rs", "src/main.rs"]);
     app.collapse_all_dirs();

@@ -1577,7 +1577,7 @@ impl App {
         if self.diff_state.cursor_line < cumulative {
             if !self.diff_files.is_empty() {
                 self.diff_state.current_file_idx = 0;
-                self.file_list_state.select(0);
+                self.ensure_valid_tree_selection();
             }
             return;
         }
@@ -1585,14 +1585,15 @@ impl App {
             let height = self.file_render_height(i, file);
             if cumulative + height > self.diff_state.cursor_line {
                 self.diff_state.current_file_idx = i;
-                self.file_list_state.select(i);
+                self.ensure_valid_tree_selection();
                 return;
             }
             cumulative += height;
         }
         if !self.diff_files.is_empty() {
-            self.diff_state.current_file_idx = self.diff_files.len() - 1;
-            self.file_list_state.select(self.diff_files.len() - 1);
+            let file_idx = self.diff_files.len() - 1;
+            self.diff_state.current_file_idx = file_idx;
+            self.ensure_valid_tree_selection();
         }
     }
 

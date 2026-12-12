@@ -505,6 +505,10 @@ fn map_text_key(app: &App, key: KeyEvent) -> Action {
 }
 
 pub fn handle_mouse_event(app: &mut App, event: MouseEvent) {
+    if event.kind != MouseEventKind::Moved {
+        app.pending_keys.clear();
+        app.pending_count = None;
+    }
     let pos = Position::new(event.column, event.row);
     match event.kind {
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -937,8 +941,9 @@ fn quit_copy_plan(policy: app::CopyOnQuit, key: WriteQuitKey) -> QuitCopyPlan {
 /// When --stdout is set, stores export content and quits.
 /// Otherwise, exports to clipboard and quits.
 pub fn handle_export_and_quit(app: &mut App) {
-    handle_export(app);
-    app.should_quit = true;
+    if export_review(app, true) {
+        app.should_quit = true;
+    }
 }
 
 fn comment_line_start(buffer: &str, cursor: usize) -> usize {
@@ -1717,41 +1722,14 @@ pub fn handle_confirm_action(app: &mut App, action: Action) {
             {
                 app.spawn_set_draft_state();
             }
-            if let Some(app::ConfirmAction::CopyAndQuit) = app.pending_confirm {
-                let slug = app.session_slug();
-                if app.output_to_stdout {
-                    match generate_export_content(
-                        &app.session,
-                        &app.diff_source,
-                        &app.comment_types,
-                        &app.export,
-                        &app.forge_review_threads,
-                        slug.as_deref(),
-                        &app.export_diff(),
-                    ) {
-                        Ok(content) => app.pending_stdout_output = Some(content),
-                        Err(e) => app.set_warning(format!("{e}")),
-                    }
+            let export_succeeded =
+                if let Some(app::ConfirmAction::CopyAndQuit) = app.pending_confirm {
+                    export_review(app, true)
                 } else {
-                    match export_to_clipboard_with(
-                        &app.session,
-                        &app.diff_source,
-                        &app.comment_types,
-                        &app.export,
-                        &app.forge_review_threads,
-                        slug.as_deref(),
-                        &app.export_diff(),
-                        app.clipboard_override.as_deref(),
-                        app.clipboard_command.as_deref(),
-                    ) {
-                        // tuicr quits next, so the status bar would never show it.
-                        Ok(copy) => app.pending_exit_warning = copy.fallback_warning,
-                        Err(e) => app.set_warning(format!("{e}")),
-                    }
-                }
-            }
+                    true
+                };
             app.exit_confirm_mode();
-            app.should_quit = quits;
+            app.should_quit = quits && export_succeeded;
         }
         Action::ConfirmNo => {
             app.exit_confirm_mode();
