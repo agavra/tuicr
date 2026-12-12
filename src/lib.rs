@@ -14,6 +14,7 @@ pub mod output;
 pub mod persistence;
 pub mod process;
 pub mod profile;
+pub mod resume;
 pub mod review_cli;
 pub mod review_store;
 pub mod slug;

@@ -5,7 +5,8 @@ terminal, so `/dev/tty` is that pty too) the size of the pane; keys pass through
 the Tui drives it as usual. Every synchronized update the command draws (`CSI ?2026h` ... `CSI ?2026l`) is logged as
 one JSON line: its size in bytes and how many reads of the pty it took. `frames(log)` reads them back. With
 `da1_only=True` the pty also answers the startup keyboard probe the way tmux does (a Primary Device Attributes reply,
-no kitty flags), and the command's terminal-control requests are logged for `controls(log)`. Stdlib only: this file
+no kitty flags), and the command's terminal-control requests are logged for `controls(log)`. OSC 7577 resume
+reports are logged for `resume_reports(log)`. Stdlib only: this file
 runs as a script in the pane.
 """
 
@@ -16,6 +17,7 @@ import fcntl
 import json
 import os
 import pty
+import re
 import select
 import sys
 import termios
@@ -27,6 +29,7 @@ OPEN, CLOSE = b"\x1b[?2026h", b"\x1b[?2026l"
 PROBE = b"\x1b[?u\x1b[c"
 DA1_ONLY = b"\x1b[?1;2c"
 CONTROLS = {b"\x1b[>4;1m": "modify-other-keys:1", b"\x1b[>4;0m": "modify-other-keys:0"}
+OSC7577 = re.compile(rb"\x1b\]7577;([^\x07\x1b]*)(?:\x07|\x1b\\)")
 
 
 def argv(log: str | os.PathLike[str], *cmd: str, da1_only: bool = False) -> list[str]:
@@ -48,6 +51,14 @@ def controls(log: str | os.PathLike[str]) -> list[str]:
     if not path.exists():
         return []
     return [e["control"] for e in map(json.loads, path.read_text().splitlines()) if "control" in e]
+
+
+def resume_reports(log: str | os.PathLike[str]) -> list[str]:
+    """The OSC 7577 (program resume) bodies the command sent so far, oldest first."""
+    path = Path(log)
+    if not path.exists():
+        return []
+    return [e["osc7577"] for e in map(json.loads, path.read_text().splitlines()) if "osc7577" in e]
 
 
 def _log_frames(stream: bytearray, ends: list[int], done: int, log: TextIO) -> int:
@@ -75,6 +86,7 @@ class Terminal:
         self.carry = b""
         self.probe_answered = False
         self.seen: set[bytes] = set()
+        self.osc = b""
 
     def observe(self, data: bytes, master: int) -> None:
         """Consume the command's output: answer the startup probe and log each control request once."""
@@ -87,6 +99,14 @@ class Terminal:
             if seq in window and seq not in self.seen:
                 self.seen.add(seq)
                 print(json.dumps({"control": name}), file=self.log, flush=True)
+        self.osc += data
+        end = 0
+        for m in OSC7577.finditer(self.osc):
+            print(json.dumps({"osc7577": m.group(1).decode()}), file=self.log, flush=True)
+            end = m.end()
+        # Keep an unfinished report, or a tail that may hold the start of one, for the next read.
+        start = self.osc.rfind(b"\x1b]7577;", end)
+        self.osc = self.osc[start:] if start >= 0 else self.osc[max(end, len(self.osc) - 7) :]
         self.carry = window[-max(len(PROBE), *(len(s) for s in CONTROLS)) :]
 
 
