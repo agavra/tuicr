@@ -1019,10 +1019,11 @@ fn write_back_local_unlocked(
     reviews_dir: &Path,
     path: &Path,
 ) -> Result<()> {
+    let canonical = fs::canonicalize(path)?;
     let json = serde_json::to_string_pretty(session)?;
-    write_atomic(path, json.as_bytes())?;
+    write_atomic(&canonical, json.as_bytes())?;
 
-    let (Ok(canonical), Ok(root)) = (fs::canonicalize(path), fs::canonicalize(reviews_dir)) else {
+    let Ok(root) = fs::canonicalize(reviews_dir) else {
         return Ok(());
     };
     let Ok(relative) = canonical.strip_prefix(&root) else {
@@ -1854,7 +1855,13 @@ fn find_pr_session(
         }
         let full_path = reviews_dir.join(&entry.path);
         let session = if entry_host.is_some() {
-            load_session(&full_path)?
+            match load_session(&full_path) {
+                Ok(session) => session,
+                Err(TuicrError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
         } else {
             match read_legacy_holder(&full_path)? {
                 Some(session) => session,
@@ -2735,6 +2742,18 @@ mod tests {
     }
 
     #[test]
+    fn should_ignore_a_stale_host_aware_pr_manifest_entry() {
+        let _g = with_test_reviews_dir();
+        let key = make_pr_key(126, "abcdef0123456789");
+        let path = save_session(&make_pr_session(&key)).unwrap();
+        fs::remove_file(path).unwrap();
+
+        let loaded = load_pr_session(&key).unwrap();
+
+        assert!(loaded.is_none());
+    }
+
+    #[test]
     fn should_roundtrip_pr_description_reviewed_and_keep_session_on_cleanup() {
         let _g = with_test_reviews_dir();
         let key = make_pr_key(126, "abcdef0123456789");
@@ -3203,6 +3222,38 @@ mod tests {
         let listed = manifest_paths(&reviews_dir);
         assert_eq!(listed.len(), 1);
         assert!(listed.iter().all(|p| p.starts_with(SESSIONS_DIRNAME)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_write_back_through_a_session_symlink_and_refresh_the_manifest() {
+        let _g = with_test_reviews_dir();
+        let reviews_dir = get_reviews_dir().unwrap();
+        let session = make_local_session(
+            make_repo(),
+            "abc1234",
+            Some("main"),
+            SessionDiffSource::WorkingTree,
+            None,
+        );
+        let backing = save_session(&session).unwrap();
+        let alias = reviews_dir.join(SESSIONS_DIRNAME).join("alias.json");
+        std::os::unix::fs::symlink(&backing, &alias).unwrap();
+
+        update_session_in_dir(&alias, &reviews_dir, add_note).unwrap();
+
+        assert!(
+            alias.is_symlink(),
+            "write-back replaced the session symlink"
+        );
+        assert_eq!(load_session(&backing).unwrap().comment_count(), 1);
+        let manifest = manifest::load_manifest(&reviews_dir).unwrap();
+        let relative = manifest_relative_path(&backing, &reviews_dir);
+        let entry = manifest
+            .iter()
+            .find_map(|(_, entry)| (entry.path == relative).then_some(entry))
+            .expect("backing session remains indexed");
+        assert_eq!(entry.display.comment_count, 1);
     }
 
     #[test]

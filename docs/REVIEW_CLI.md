@@ -205,13 +205,13 @@ comment that does not exist is an error. Only local drafts can be deleted: a
 comment already pushed to the forge is refused with `Comment already pushed to
 <forge> — read only in tuicr`.
 
-Clear every comment in a session:
+Clear every local draft comment in a session:
 
 ```bash
 tuicr review clearc --session agavra/tuicr@main/worktree
 ```
 
-`clearc` keeps review marks. `clear` also resets them:
+Comments already pushed or submitted to a forge are read-only and remain in the session. `clearc` keeps review marks. `clear` also resets them:
 
 ```bash
 tuicr review clear --session agavra/tuicr@main/worktree
@@ -277,8 +277,10 @@ Target types:
 
 Inside `target`, `kind` is accepted as an alias for `type`, and `-` is read as `_`, so
 `"kind": "line-range"` works. When `type` is omitted it is inferred from the
-fields present: no `file` means `review`, `file` alone means `file`, a `line` or
-`start_line` means `line`, and an added `end_line` means `line_range`.
+fields present: no target fields means `review`, `file` alone means `file`, a
+`line` or `start_line` with `file` means `line`, and an added `end_line` means
+`line_range`. Line fields without `file`, or `end_line` without a start line,
+are rejected instead of being attached at a broader scope.
 
 ## Output
 
