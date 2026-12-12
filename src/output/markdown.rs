@@ -11,8 +11,8 @@ use crate::app::{CommentTypeDefinition, DiffSource, resolve_comment_type_label};
 use crate::config::ExportConfig;
 use crate::error::{Result, TuicrError};
 use crate::forge::remote_comments::{
-    PrCommentsVisibility, RemoteReviewComment, RemoteReviewThread, filter_threads,
-    group_threads_by_path,
+    PrCommentsVisibility, RemoteCommentSide, RemoteReviewComment, RemoteReviewThread,
+    filter_threads, group_threads_by_path,
 };
 use crate::model::{
     Comment, CommentType, DiffFile, DiffHunk, DiffLine, LineOrigin, LineRange, LineSide,
@@ -369,27 +369,37 @@ fn copy_with_method_order(
     text: &str,
     clipboard_override: Option<&[CopyMethod]>,
 ) -> Result<&'static str> {
-    for method in copy_method_order(&ClipboardEnv::detect(), clipboard_override) {
-        match method {
-            CopyMethod::Pbcopy if try_clipboard_cmd("pbcopy", &[], text) => return Ok("pbcopy"),
-            CopyMethod::SubProcess => {
-                if let Some(tool) = try_copy_via_subprocess(text) {
-                    return Ok(tool);
-                }
-            }
-            CopyMethod::Arboard
-                if Clipboard::new()
-                    .and_then(|mut cb| cb.set_text(text))
-                    .is_ok() =>
-            {
-                return Ok("arboard");
-            }
-            CopyMethod::TerminalRelay => return copy_osc52(text),
-            _ => {}
+    let order = copy_method_order(&ClipboardEnv::detect(), clipboard_override);
+    first_copy_success(order, |method| match method {
+        CopyMethod::Pbcopy => Ok(try_clipboard_cmd("pbcopy", &[], text).then_some("pbcopy")),
+        CopyMethod::SubProcess => Ok(try_copy_via_subprocess(text)),
+        CopyMethod::Arboard => Ok(Clipboard::new()
+            .and_then(|mut cb| cb.set_text(text))
+            .is_ok()
+            .then_some("arboard")),
+        CopyMethod::TerminalRelay => copy_osc52(text).map(Some),
+    })
+}
+
+/// Try each method in `order` until one copies. `attempt` returns the method
+/// that copied, `None` when it is unavailable, or an error. A failure falls
+/// through to the next method (the relay can sit anywhere in a configured
+/// order); the last error is reported when none copies.
+fn first_copy_success(
+    order: Vec<CopyMethod>,
+    mut attempt: impl FnMut(CopyMethod) -> Result<Option<&'static str>>,
+) -> Result<&'static str> {
+    let mut failure = None;
+    for method in order {
+        match attempt(method) {
+            Ok(Some(via)) => return Ok(via),
+            Ok(None) => {}
+            Err(e) => failure = Some(e),
         }
     }
-    // Breaks loudly if a future branch forgets to add it
-    unreachable!("copy_method_order must end with TerminalRelay")
+    Err(failure.unwrap_or_else(|| {
+        TuicrError::Clipboard("no clipboard method copied the text".to_string())
+    }))
 }
 
 /// Run the user's `clipboard_command` through the shell with the text on
@@ -518,8 +528,32 @@ fn copy_osc52(text: &str) -> Result<&'static str> {
     if std::env::var("TMUX").is_ok() {
         copy_via_tmux(text).map(|()| VIA_TMUX)
     } else {
-        let mut stdout = std::io::stdout().lock();
-        write_osc52(&mut stdout, text).map(|()| VIA_OSC52)
+        write_osc52_to_terminal(text, open_terminal).map(|()| VIA_OSC52)
+    }
+}
+
+/// The controlling terminal. OSC 52 goes there, not to stdout: under
+/// `--stdout` the TUI draws on `/dev/tty` and stdout carries only the export.
+fn open_terminal() -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        std::fs::OpenOptions::new().write(true).open("/dev/tty")
+    }
+    #[cfg(not(unix))]
+    {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Write OSC 52 to the terminal `open` returns, or to stdout when there is
+/// no terminal device (Windows, or no controlling terminal).
+fn write_osc52_to_terminal(
+    text: &str,
+    open: impl FnOnce() -> std::io::Result<std::fs::File>,
+) -> Result<()> {
+    match open() {
+        Ok(mut tty) => write_osc52(&mut tty, text),
+        Err(_) => write_osc52(&mut std::io::stdout().lock(), text),
     }
 }
 
@@ -898,7 +932,16 @@ fn generate_markdown(
                     if let Some(root) = thread.root() {
                         let author = root.author.as_deref().unwrap_or("unknown");
                         let draft = draft_marker(root);
-                        let line_marker = thread.line.map(|l| format!(":{l}")).unwrap_or_default();
+                        // Deleted-line threads take the `~` marker local old-side comments use.
+                        let side = if thread.side == RemoteCommentSide::Left {
+                            "~"
+                        } else {
+                            ""
+                        };
+                        let line_marker = thread
+                            .line
+                            .map(|l| format!(":{side}{l}"))
+                            .unwrap_or_default();
                         let marker = format!("{thread_n}.");
                         let indent = " ".repeat(marker.len() + 1);
                         write_remote_body(
@@ -2725,6 +2768,42 @@ mod tests {
     }
 
     #[test]
+    fn should_mark_remote_threads_on_deleted_lines_as_old_side() {
+        // given an unresolved remote thread on a deleted (LEFT) line next to a RIGHT one
+        let session = ReviewSession::new(
+            PathBuf::from("forge:github.com/agavra/tuicr"),
+            "abc1234deadbeef".to_string(),
+            Some("reviews".to_string()),
+            SessionDiffSource::PullRequest,
+        );
+        let mut left = sample_remote_thread("a", "alice", "why remove this?", 7, false);
+        left.side = RemoteCommentSide::Left;
+        let right = sample_remote_thread("b", "bob", "new side", 8, false);
+
+        // when
+        let content = generate_export_content(
+            &session,
+            &sample_pr_diff_source(),
+            &comment_types(),
+            &ExportConfig::default(),
+            &[left, right],
+            None,
+            &ExportDiff::default(),
+        )
+        .unwrap();
+
+        // then the LEFT thread carries the same `~` marker as a local old-side comment
+        assert!(
+            content.contains("`src/lib.rs:~7` @alice - why remove this?"),
+            "{content}"
+        );
+        assert!(
+            content.contains("`src/lib.rs:8` @bob - new side"),
+            "{content}"
+        );
+    }
+
+    #[test]
     fn should_not_include_remote_comments_outside_pr_mode_in_export() {
         // given — local working-tree mode + non-empty threads (should be ignored)
         let mut session = ReviewSession::new(
@@ -3063,6 +3142,66 @@ mod tests {
         for (e, want) in cases {
             assert_eq!(copy_method_order(&e, None), want);
         }
+    }
+
+    fn relay_failure() -> TuicrError {
+        TuicrError::Clipboard("tmux load-buffer exited with error".to_string())
+    }
+
+    #[test]
+    fn should_try_later_methods_when_the_terminal_relay_fails() {
+        // given clipboard = ["osc52", "pbcopy"] with a failing relay
+        let order = vec![CopyMethod::TerminalRelay, CopyMethod::Pbcopy];
+        let mut tried = Vec::new();
+
+        // when
+        let via = first_copy_success(order, |method| {
+            tried.push(method);
+            match method {
+                CopyMethod::TerminalRelay => Err(relay_failure()),
+                _ => Ok(Some("pbcopy")),
+            }
+        });
+
+        // then
+        assert_eq!(via.unwrap(), "pbcopy");
+        assert_eq!(tried, [CopyMethod::TerminalRelay, CopyMethod::Pbcopy]);
+    }
+
+    #[test]
+    fn should_report_the_relay_error_when_every_method_fails() {
+        // given a relay that fails and a later method that is unavailable
+        let order = vec![CopyMethod::TerminalRelay, CopyMethod::Arboard];
+
+        // when
+        let err = first_copy_success(order, |method| match method {
+            CopyMethod::TerminalRelay => Err(relay_failure()),
+            _ => Ok(None),
+        })
+        .unwrap_err();
+
+        // then
+        assert_eq!(err.to_string(), relay_failure().to_string());
+    }
+
+    #[test]
+    fn should_write_osc52_to_the_terminal_not_stdout() {
+        // given a terminal device standing in for /dev/tty
+        let tty = tempfile::NamedTempFile::new().unwrap();
+        let path = tty.path().to_path_buf();
+
+        // when
+        write_osc52_to_terminal("copied", || {
+            std::fs::OpenOptions::new().write(true).open(&path)
+        })
+        .unwrap();
+
+        // then the escape lands on the terminal
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            written,
+            format!("\x1b]52;c;{}\x07", BASE64.encode("copied"))
+        );
     }
 
     #[test]

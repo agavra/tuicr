@@ -185,7 +185,7 @@ The title shows the selected comment's position and the total (`Comments · 17/3
 | `r` | Toggle file reviewed (on the PR description: mark it reviewed and collapse it to one row) |
 | `R` | Toggle hunk reviewed |
 | `Space` | Expand / collapse the file under the cursor, independent of reviewed/generated status (diff panel; no effect in single-file view) |
-| `c` | Add line comment (or file comment if not on a diff line) |
+| `c` | Add line comment (on a file or hunk header it asks you to move to a diff line; use `C` for a file comment) |
 | `C` | Add file comment |
 | `<leader>c` | Add review comment |
 | `v` / `V` | Enter visual mode for range comments |
