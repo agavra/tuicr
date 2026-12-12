@@ -83,6 +83,31 @@ pub(crate) fn annotation_row_height(app: &App, idx: usize) -> usize {
         | AnnotatedLine::LineComment { .. }
         | AnnotatedLine::IssueComment { .. } => 1,
 
+        // Commit-message prose renders full width, outside `sbs_meta`
+        // (`render_commit_message_line_side_by_side`): indicator, two-space
+        // indent, then the text, wrapped at the viewport width.
+        AnnotatedLine::SideBySideLine {
+            file_idx,
+            hunk_idx,
+            add_line_idx: Some(add),
+            ..
+        } if app.diff_view_mode == DiffViewMode::SideBySide
+            && app
+                .diff_files
+                .get(*file_idx)
+                .is_some_and(|f| f.is_commit_message) =>
+        {
+            let content = app
+                .diff_files
+                .get(*file_idx)
+                .and_then(|f| f.hunks.get(*hunk_idx))
+                .and_then(|h| h.lines.get(*add))
+                .map(|dl| dl.content.as_str())
+                .unwrap_or_default();
+            let indicator = diff_view::cursor_indicator(idx, app.diff_state.cursor_line);
+            wrap_len(&format!("{indicator}  {content}"), viewport_width)
+        }
+
         AnnotatedLine::SideBySideLine {
             file_idx,
             hunk_idx,
@@ -677,6 +702,63 @@ mod tests {
         )
         .expect("expand gap");
         app
+    }
+
+    fn commit_message_file(lines: &[&str]) -> DiffFile {
+        let lines: Vec<DiffLine> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| DiffLine {
+                origin: LineOrigin::Context,
+                content: (*line).to_string(),
+                old_lineno: None,
+                new_lineno: Some(i as u32 + 1),
+                raw_content: None,
+                highlighted_spans: None,
+                stage: None,
+            })
+            .collect();
+        let new_count = lines.len() as u32;
+        let hunks = vec![DiffHunk {
+            header: String::new(),
+            lines,
+            old_start: 0,
+            old_count: 0,
+            new_start: 1,
+            new_count,
+        }];
+        let content_hash = DiffFile::compute_content_hash(&hunks);
+        DiffFile {
+            old_path: None,
+            new_path: Some(PathBuf::from("Commit Message (abc1234)")),
+            status: FileStatus::Added,
+            hunks,
+            is_binary: false,
+            is_too_large: false,
+            is_commit_message: true,
+            content_hash,
+        }
+    }
+
+    /// Side-by-side draws commit-message prose full width, so its wrapped
+    /// height must be measured at the viewport width, not a diff column's.
+    #[test]
+    fn should_measure_side_by_side_commit_message_rows_at_full_width() {
+        let mut app = make_app();
+        let prose = format!("Summary {}", "word ".repeat(40));
+        app.diff_files
+            .insert(0, commit_message_file(&[&prose, &prose, "short"]));
+        app.set_diff_wrap(true);
+        render_diff(&mut app, DiffViewMode::SideBySide, 100, 400);
+        assert_parity(&app);
+        let commit_rows: Vec<usize> = app
+            .line_annotations
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| matches!(a, AnnotatedLine::SideBySideLine { file_idx: 0, .. }))
+            .map(|(idx, _)| annotation_row_height(&app, idx))
+            .collect();
+        assert_eq!(commit_rows, vec![3, 3, 1]);
     }
 
     fn render_diff(app: &mut App, mode: DiffViewMode, w: u16, h: u16) {

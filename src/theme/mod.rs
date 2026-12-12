@@ -2307,7 +2307,7 @@ fn load_local_theme_from_path(path: &Path) -> Result<(Theme, Vec<String>), Strin
     Ok((theme, warnings))
 }
 
-fn normalize_local_theme_name(name: &str) -> Result<String, String> {
+fn validate_local_theme_name(name: &str) -> Result<String, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err("theme name cannot be empty".to_string());
@@ -2321,7 +2321,7 @@ fn normalize_local_theme_name(name: &str) -> Result<String, String> {
         return Err("theme name must be a plain name, not a path".to_string());
     }
 
-    Ok(trimmed.to_ascii_lowercase())
+    Ok(trimmed.to_string())
 }
 
 pub(crate) fn resolve_theme_name(
@@ -2332,11 +2332,19 @@ pub(crate) fn resolve_theme_name(
         return Ok(Some((resolve_theme(theme), Vec::new())));
     }
 
-    let normalized = normalize_local_theme_name(name)?;
-    let path = theme_dir.join(format!("{normalized}.toml"));
-    if !path.exists() {
+    // The exact name first: `list_local_theme_names` (the `:theme` picker)
+    // hands back raw file stems such as `MyTheme`. Then the lowercase name,
+    // so `Local-Teal` keeps finding `local-teal.toml` on case-sensitive
+    // filesystems.
+    let name = validate_local_theme_name(name)?;
+    let lowercase = name.to_ascii_lowercase();
+    let Some(path) = [name.as_str(), lowercase.as_str()]
+        .into_iter()
+        .map(|stem| theme_dir.join(format!("{stem}.toml")))
+        .find(|path| path.exists())
+    else {
         return Ok(None);
-    }
+    };
 
     load_local_theme_from_path(&path).map(Some)
 }
@@ -2917,6 +2925,29 @@ mode_bg = "#82aaff"
         assert_eq!(
             list_local_theme_names(dir.path()),
             vec!["alpha".to_string(), "zeta".to_string()]
+        );
+    }
+
+    /// The `:theme` picker lists raw file stems, so a mixed-case file such as
+    /// `MyTheme.toml` must resolve under that name on case-sensitive
+    /// filesystems, while a differently cased name for a lowercase file keeps
+    /// working.
+    #[test]
+    fn should_resolve_every_listed_local_theme_name_including_mixed_case() {
+        let dir = tempdir().expect("failed to create temp dir");
+        write_local_theme(dir.path(), "MyTheme", &sample_local_theme_body(""));
+        write_local_theme(dir.path(), "local-teal", &sample_local_theme_body(""));
+
+        for name in list_local_theme_names(dir.path()) {
+            let resolved =
+                resolve_theme_name(&name, dir.path()).unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert!(resolved.is_some(), "listed theme {name:?} did not resolve");
+        }
+        assert!(
+            resolve_theme_name("Local-Teal", dir.path())
+                .expect("theme resolution should succeed")
+                .is_some(),
+            "a differently cased name still finds the lowercase file"
         );
     }
 

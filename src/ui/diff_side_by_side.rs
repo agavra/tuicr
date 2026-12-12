@@ -280,8 +280,23 @@ fn paint_sbs_active_side_caret(
     content_width: usize,
     row_heights: &[usize],
 ) {
-    // Only the New side needs moving; Old keeps the left-slot caret.
-    if !matches!(app.get_line_at_cursor(), Some((_, LineSide::New))) {
+    // Only the New side needs moving; Old keeps the left-slot caret. A
+    // zero-width pane has no caret slot (its `inner.x` may be the right
+    // border or outside the buffer).
+    if inner.width == 0 || !matches!(app.get_line_at_cursor(), Some((_, LineSide::New))) {
+        return;
+    }
+    // Commit-message lines are full-width prose with no column split
+    // (`render_commit_message_line_side_by_side`): there is no new side to
+    // point at, so the left-slot caret stays.
+    let on_commit_message = match app.line_annotations.get(app.diff_state.cursor_line) {
+        Some(crate::app::AnnotatedLine::SideBySideLine { file_idx, .. }) => app
+            .diff_files
+            .get(*file_idx)
+            .is_some_and(|f| f.is_commit_message),
+        _ => false,
+    };
+    if on_commit_message {
         return;
     }
     let scroll_offset = app.diff_state.scroll_offset;
@@ -2709,6 +2724,80 @@ mod remote_comments_side_by_side_snapshot_tests {
             checked, 1,
             "expected the commit message body to render exactly once, got {checked}"
         );
+    }
+
+    /// Cursor on a commit-message line (new side only, like every
+    /// commit-message line): the caret stays in the left slot and nothing is
+    /// stamped into the full-width prose.
+    #[test]
+    fn should_keep_left_caret_on_side_by_side_commit_message_lines() {
+        let prose = format!("COMMITMSG {}", "lorem ipsum dolor sit amet ".repeat(5));
+        for wrap in [false, true] {
+            let mut app = make_pr_app();
+            app.diff_files = vec![commit_message_file(&prose)];
+            app.set_diff_wrap(wrap);
+            app.rebuild_annotations();
+            let target = app
+                .line_annotations
+                .iter()
+                .position(|a| matches!(a, crate::app::AnnotatedLine::SideBySideLine { .. }))
+                .expect("commit message row");
+            app.diff_state.cursor_line = target;
+            app.cursor_side = LineSide::New;
+            assert_eq!(app.get_line_at_cursor(), Some((1, LineSide::New)));
+
+            let buf = draw_sbs(&mut app, 160, 20);
+            let rows = rows(&buf);
+            let row = rows
+                .iter()
+                .find(|row| row.contains("COMMITMSG"))
+                .expect("commit message row drawn");
+            let carets: Vec<usize> = row
+                .chars()
+                .enumerate()
+                .filter(|(_, c)| *c == '▶')
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(
+                carets,
+                vec![1],
+                "wrap={wrap}: caret must stay only in the left slot: {row:?}"
+            );
+        }
+    }
+
+    /// A zero-width inner rect (bordered pane of width 1 or 2) must neither
+    /// panic nor overwrite the right border when the cursor is on the new side.
+    #[test]
+    fn should_not_paint_new_side_caret_outside_a_zero_width_pane() {
+        for w in [1u16, 2] {
+            let mut app = make_pr_app();
+            app.rebuild_annotations();
+            let target = app
+                .line_annotations
+                .iter()
+                .position(|a| {
+                    matches!(
+                        a,
+                        crate::app::AnnotatedLine::SideBySideLine {
+                            old_lineno: None,
+                            ..
+                        }
+                    )
+                })
+                .expect("addition row");
+            app.diff_state.cursor_line = target;
+            app.diff_state.scroll_offset = target;
+            app.cursor_side = LineSide::New;
+            let buf = draw_sbs(&mut app, w, 10);
+            let inner = app.diff_inner_area.expect("inner area");
+            assert_eq!(inner.width, 0, "w={w}");
+            if w == 2 {
+                for y in 1..buf.area.height - 1 {
+                    assert_eq!(char_at(&buf, 1, y), "│", "right border at row {y}");
+                }
+            }
+        }
     }
 
     fn wrapping_diff_file(count: u32) -> DiffFile {
