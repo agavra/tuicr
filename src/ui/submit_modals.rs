@@ -12,6 +12,8 @@ use ratatui::{
 
 use crate::app::{App, SUBMIT_PICKER_EVENTS};
 use crate::forge::submit::{ResolverAction, SubmitEvent, UnmappableItem};
+use crate::input::{Action, KeyContext};
+use crate::ui::status_bar::hint_list;
 use crate::ui::styles;
 use crate::ui::text_utils::wrap_spans;
 
@@ -49,7 +51,16 @@ pub fn render_submit_action_picker(frame: &mut Frame, app: &App) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "Enter: submit   Esc: cancel",
+        hint_list(
+            app,
+            KeyContext::SubmitPicker,
+            &[
+                (&[Action::Select], "submit"),
+                (&[Action::ExitMode], "cancel"),
+            ],
+            ": ",
+            "   ",
+        ),
         Style::default().fg(theme.fg_secondary),
     )));
 
@@ -121,7 +132,17 @@ pub fn render_submit_resolver(frame: &mut Frame, app: &App) {
     frame.render_stateful_widget(list, list_area, &mut list_state);
 
     let footer = Paragraph::new(Line::from(Span::styled(
-        "Enter: toggle action   s: submit   Esc: cancel",
+        hint_list(
+            app,
+            KeyContext::SubmitResolver,
+            &[
+                (&[Action::Select], "toggle action"),
+                (&[Action::SubmitResolverAdvance], "submit"),
+                (&[Action::ExitMode], "cancel"),
+            ],
+            ": ",
+            "   ",
+        ),
         Style::default().fg(theme.fg_secondary),
     )))
     .style(styles::popup_style(theme));
@@ -216,7 +237,7 @@ pub fn render_submit_confirm(frame: &mut Frame, app: &App) {
     }
 
     lines.push(Line::from(""));
-    lines.push(Line::from(prompt_spans(stale, state.event)));
+    lines.push(Line::from(prompt_spans(app, stale, state.event)));
 
     let paragraph = Paragraph::new(lines)
         .style(styles::popup_style(theme))
@@ -268,24 +289,33 @@ fn short_sha(sha: &str) -> String {
     sha.chars().take(7).collect()
 }
 
-fn prompt_spans(stale: bool, event: SubmitEvent) -> Vec<Span<'static>> {
+/// The confirm prompt: `[y] submit    [n] cancel`, and `[r] reload` when the head moved.
+/// Each choice shows the first key bound to it, and a choice with no key is left out.
+fn prompt_spans(app: &App, stale: bool, event: SubmitEvent) -> Vec<Span<'static>> {
     let primary = match event {
         SubmitEvent::Draft => "push draft",
         _ => "submit",
     };
-    let mut spans = vec![
-        Span::styled("[y] ", Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw(format!("{primary}    ")),
-        Span::styled("[n] ", Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw("cancel"),
-    ];
+    let mut choices = vec![(Action::ConfirmYes, primary), (Action::ConfirmNo, "cancel")];
     if stale {
-        spans.push(Span::raw("    "));
+        choices.push((Action::SubmitReloadPr, "reload"));
+    }
+    let mut spans = Vec::new();
+    for (action, text) in choices {
+        let Some(key) = app
+            .keymap
+            .first_key(KeyContext::SubmitConfirm, &action, app.leader_key)
+        else {
+            continue;
+        };
+        if !spans.is_empty() {
+            spans.push(Span::raw("    "));
+        }
         spans.push(Span::styled(
-            "[r] ",
+            format!("[{key}] "),
             Style::default().add_modifier(Modifier::BOLD),
         ));
-        spans.push(Span::raw("reload"));
+        spans.push(Span::raw(text));
     }
     spans
 }
@@ -670,6 +700,53 @@ mod tests {
             None,
         ));
         assert_eq!(body_summary_label(&app, 0), "1 review comment");
+    }
+
+    #[test]
+    fn confirm_prompt_shows_the_first_key_bound_to_each_choice() {
+        use crate::input::{Binding, Keymap};
+        let mut app = make_pr_app();
+        app.submit_state = Some(SubmitState {
+            event: SubmitEvent::Comment,
+            mappable: vec![inline(11)],
+            unmappable: Vec::new(),
+            resolver_choices: Vec::new(),
+            resolver_cursor: 0,
+            commit_id: "abcdef0123".to_string(),
+            base_commit_id: None,
+            skip_confirm: false,
+        });
+        let text = buffer_text(&draw_confirm(&app));
+        assert!(text.contains("[y] submit    [n] cancel"), "{text}");
+
+        app.keymap = Keymap::build(
+            app.leader_key,
+            &[
+                Binding::new(KeyContext::SubmitConfirm, "y", Action::None),
+                Binding::new(KeyContext::SubmitConfirm, "Y", Action::None),
+            ],
+        )
+        .0;
+        let text = buffer_text(&draw_confirm(&app));
+        assert!(text.contains("[Enter] submit    [n] cancel"), "{text}");
+    }
+
+    #[test]
+    fn picker_footer_shows_rebound_keys_and_skips_unbound_ones() {
+        use crate::input::{Binding, Keymap};
+        let mut app = make_pr_app();
+        app.keymap = Keymap::build(
+            app.leader_key,
+            &[
+                Binding::new(KeyContext::SubmitPicker, "<CR>", Action::None),
+                Binding::new(KeyContext::SubmitPicker, "o", Action::Select),
+                Binding::new(KeyContext::SubmitPicker, "<Esc>", Action::None),
+            ],
+        )
+        .0;
+        let text = buffer_text(&draw_picker(&app));
+        assert!(text.contains("o: submit"), "{text}");
+        assert!(!text.contains("cancel"), "{text}");
     }
 
     #[test]

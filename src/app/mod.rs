@@ -504,7 +504,7 @@ fn commits_since_last_review_selection(
     Some(SinceLastReviewSelection {
         range: Some((0, reviewed_index - 1)),
         reviewed_index,
-        message: format!("Showing {count} {noun} since your last review — press Enter to see all"),
+        message: format!("Showing {count} {noun} since your last review"),
     })
 }
 

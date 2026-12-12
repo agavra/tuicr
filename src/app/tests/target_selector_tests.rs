@@ -698,10 +698,7 @@ fn should_select_commits_since_viewers_last_review() {
 
     assert_eq!(selection.range, Some((0, 0)));
     assert_eq!(selection.reviewed_index, 1);
-    assert_eq!(
-        selection.message,
-        "Showing 1 commit since your last review — press Enter to see all"
-    );
+    assert_eq!(selection.message, "Showing 1 commit since your last review");
 }
 
 #[test]

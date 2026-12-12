@@ -590,11 +590,86 @@ impl Keymap {
             .map(|(keys, action)| (keys.as_slice(), action))
     }
 
+    /// Key sequences bound to `action` in `context`.
+    pub fn sequences_for<'a>(
+        &'a self,
+        context: KeyContext,
+        action: &'a Action,
+    ) -> impl Iterator<Item = &'a [KeyChord]> {
+        self.bindings(context)
+            .filter(move |(_, bound)| *bound == action)
+            .map(|(keys, _)| keys)
+    }
+
+    /// Whether a key runs `action` in `context`.
+    pub fn is_bound(&self, context: KeyContext, action: &Action) -> bool {
+        self.sequences_for(context, action).next().is_some()
+    }
+
     /// Display strings of the keys bound to `action` in `context`.
     pub fn keys_for(&self, context: KeyContext, action: &Action) -> Vec<String> {
-        self.bindings(context)
-            .filter(|(_, bound)| *bound == action)
-            .map(|(keys, _)| display_sequence(keys))
+        self.sequences_for(context, action)
+            .map(display_sequence)
+            .collect()
+    }
+
+    /// A compact label for the keys running `actions` in `context`, for help
+    /// and hints: every key of a single action (`c/Enter`), or the first key
+    /// of each of several (`j/k`). `—` when no key is bound.
+    pub fn label(&self, context: KeyContext, actions: &[Action], leader: char) -> String {
+        self.try_label(context, actions, leader)
+            .unwrap_or_else(|| "\u{2014}".to_string())
+    }
+
+    /// [`Keymap::label`], or `None` when no key is bound.
+    pub fn try_label(
+        &self,
+        context: KeyContext,
+        actions: &[Action],
+        leader: char,
+    ) -> Option<String> {
+        let mut parts: Vec<String> = match actions {
+            [action] => self.labels_of(context, action, leader),
+            _ => actions
+                .iter()
+                .filter_map(|action| self.first_key(context, action, leader))
+                .collect(),
+        };
+        if parts.is_empty() {
+            return None;
+        }
+        for prefix in ["Ctrl-", "Alt-"] {
+            if parts.len() > 1 && parts.iter().all(|part| part.starts_with(prefix)) {
+                for part in parts.iter_mut().skip(1) {
+                    part.drain(..prefix.len());
+                }
+            }
+        }
+        Some(parts.join("/"))
+    }
+
+    /// The first key [`Keymap::label`] lists for `action`, if one is bound.
+    pub fn first_key(&self, context: KeyContext, action: &Action, leader: char) -> Option<String> {
+        self.labels_of(context, action, leader).into_iter().next()
+    }
+
+    /// The keys bound to `action`, in the order a label lists them.
+    fn labels_of(&self, context: KeyContext, action: &Action, leader: char) -> Vec<String> {
+        let mut sequences: Vec<&[KeyChord]> = self.sequences_for(context, action).collect();
+        sequences.sort_by_key(|keys| keys[0].label_order());
+        sequences
+            .into_iter()
+            .map(|keys| match keys.split_first() {
+                // A whitespace leader shows as `␣` where it starts a longer sequence.
+                Some((first, rest))
+                    if leader.is_whitespace()
+                        && !rest.is_empty()
+                        && *first == KeyChord::char(leader) =>
+                {
+                    format!("\u{2423}{}", display_sequence(rest))
+                }
+                _ => display_sequence(keys),
+            })
             .collect()
     }
 
@@ -1178,6 +1253,67 @@ mod tests {
         );
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("unknown key <Nope>"), "{warnings:?}");
+    }
+
+    #[test]
+    fn should_label_keys_compactly() {
+        let keymap = defaults();
+        let label = |context, actions: &[Action]| keymap.label(context, actions, ';');
+        assert_eq!(label(K::Diff, &[A::CursorDown(1), A::CursorUp(1)]), "j/k");
+        assert_eq!(
+            label(K::Diff, &[A::ScrollViewDown(1), A::ScrollViewUp(1)]),
+            "Ctrl-e/y"
+        );
+        assert_eq!(label(K::Visual, &[A::ExitMode]), "v/V/Esc");
+        assert_eq!(
+            label(K::Diff, &[A::FocusPaneLeft, A::FocusPaneRight]),
+            ";h/;l"
+        );
+        assert_eq!(label(K::Diff, &[A::SubmitPicker]), "\u{2014}");
+        assert_eq!(
+            Keymap::with_defaults(' ').label(K::Diff, &[A::ToggleFileList], ' '),
+            "\u{2423}e"
+        );
+    }
+
+    #[test]
+    fn should_label_a_lone_space_as_space_under_a_space_leader() {
+        let keymap = Keymap::with_defaults(' ');
+        assert_eq!(keymap.label(K::Targets, &[A::ToggleSelect], ' '), "Space");
+        assert_eq!(
+            keymap.label(K::Diff, &[A::ToggleFileList], ' '),
+            "\u{2423}e"
+        );
+    }
+
+    #[test]
+    fn should_label_a_rebound_key_ahead_of_a_named_one() {
+        let (keymap, _) = Keymap::build(
+            DEFAULT_LEADER_KEY,
+            &[
+                Binding::new(K::Normal, "j", A::None),
+                Binding::new(K::Normal, "n", A::CursorDown(1)),
+                Binding::new(K::Normal, "<C-f>", A::None),
+                Binding::new(K::Normal, "<C-n>", A::PageDown),
+            ],
+        );
+        let label = |actions: &[Action]| keymap.label(K::Diff, actions, DEFAULT_LEADER_KEY);
+        assert_eq!(label(&[A::CursorDown(1), A::CursorUp(1)]), "n/k");
+        assert_eq!(label(&[A::PageDown, A::PageUp]), "Ctrl-n/b");
+        assert_eq!(label(&[A::PageDown]), "Ctrl-n/PageDown");
+    }
+
+    #[test]
+    fn should_name_the_first_key_of_an_action() {
+        let keymap = defaults();
+        let first = |context, action| keymap.first_key(context, &action, DEFAULT_LEADER_KEY);
+        assert_eq!(first(K::SubmitConfirm, A::ConfirmYes).as_deref(), Some("y"));
+        assert_eq!(first(K::Diff, A::EnterSearchMode).as_deref(), Some("/"));
+        assert_eq!(first(K::Diff, A::SubmitPicker), None);
+        assert_eq!(
+            keymap.try_label(K::Diff, &[A::SubmitPicker], DEFAULT_LEADER_KEY),
+            None
+        );
     }
 
     #[test]

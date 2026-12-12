@@ -11,6 +11,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{App, TargetTab, sessions_tab};
 use crate::forge::selector::{PrTabStatus, PrTabView};
 use crate::forge::traits::PullRequestListScope;
+use crate::input::{Action, KeyContext};
 use crate::ui::commit_row::{
     CURSOR_GLYPH, CommitRowSpec, format_relative_short, render_commit_row,
 };
@@ -306,10 +307,16 @@ fn render_sessions_tab(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     if app.sessions_tab.is_empty() {
-        let hint = if app.sessions_tab.show_empty() {
-            "  No saved reviews for this checkout"
-        } else {
-            "  No saved reviews for this checkout — press a to show empty ones"
+        let show_empty = app.keymap.try_label(
+            KeyContext::Targets,
+            &[Action::SessionsTabToggleShowEmpty],
+            app.leader_key,
+        );
+        let hint = match show_empty {
+            Some(key) if !app.sessions_tab.show_empty() => {
+                format!("  No saved reviews for this checkout — press {key} to show empty ones")
+            }
+            _ => "  No saved reviews for this checkout".to_string(),
         };
         let line = Line::from(Span::styled(hint, Style::default().fg(theme.fg_dim)));
         frame.render_widget(
@@ -447,10 +454,16 @@ fn render_pr_list(frame: &mut Frame, app: &App, area: Rect, view: &PrTabView<'_>
     match view.status {
         PrTabStatus::Disabled(_) | PrTabStatus::Loading | PrTabStatus::LoadingMore => return,
         PrTabStatus::Idle => {
-            let line = Line::from(Span::styled(
-                "  Press Tab again to load pull requests\u{2026}",
-                Style::default().fg(theme.fg_dim),
-            ));
+            let next_tab = app.keymap.try_label(
+                KeyContext::Targets,
+                &[Action::TargetSelectorTabNext],
+                app.leader_key,
+            );
+            let hint = match next_tab {
+                Some(key) => format!("  Press {key} again to load pull requests\u{2026}"),
+                None => "  Pull requests are not loaded yet".to_string(),
+            };
+            let line = Line::from(Span::styled(hint, Style::default().fg(theme.fg_dim)));
             frame.render_widget(
                 Paragraph::new(vec![line]).style(styles::panel_style(theme)),
                 area,
@@ -611,32 +624,55 @@ fn render_target_selector_footer(frame: &mut Frame, app: &App, area: Rect) {
     let hints = if app.message.is_some() {
         String::new()
     } else {
+        let down_up = [Action::CursorDown(1), Action::CursorUp(1)];
+        let hints =
+            |items: &[(&[Action], &str)]| status_bar::hint_line(app, KeyContext::Targets, items);
         match app.target_tab {
             TargetTab::Local => {
-                "   j/k navigate \u{00b7} space range \u{00b7} \u{21b5} confirm \u{00b7} :q quit"
-                    .to_string()
+                let keys = hints(&[
+                    (&down_up, "navigate"),
+                    (&[Action::ToggleSelect], "range"),
+                    (&[Action::Select], "confirm"),
+                ]);
+                if keys.is_empty() {
+                    "   :q quit".to_string()
+                } else {
+                    format!("{keys} · :q quit")
+                }
             }
             TargetTab::PullRequests => {
-                // Name the scope `r` switches to next, which depends on
+                // Name the scope the key switches to next, which depends on
                 // the scopes the forge supports.
                 let next_scope = app
                     .pr_tab
                     .repository()
                     .map(|repo| app.pr_tab.scope().next_for(repo.kind))
                     .unwrap_or(PullRequestListScope::ReviewRequested);
-                let scope_hint = match next_scope {
-                    PullRequestListScope::Open => "r all PRs".to_string(),
-                    other => format!("r {}", app.pr_scope_label(other)),
+                let scope = match next_scope {
+                    PullRequestListScope::Open => "all PRs".to_string(),
+                    other => app.pr_scope_label(other).to_string(),
                 };
-                format!("   j/k navigate · ↵ open · {scope_hint} · / filter · esc back")
+                hints(&[
+                    (&down_up, "navigate"),
+                    (&[Action::Select], "open"),
+                    (&[Action::TogglePrReviewRequestedFilter], &scope),
+                    (&[Action::EnterSearchMode], "filter"),
+                    (&[Action::ExitMode], "back"),
+                ])
             }
             TargetTab::Sessions => {
-                let empty_hint = if app.sessions_tab.show_empty() {
-                    "a hide empty"
+                let empty = if app.sessions_tab.show_empty() {
+                    "hide empty"
                 } else {
-                    "a show empty"
+                    "show empty"
                 };
-                format!("   j/k navigate · ↵ resume · dd delete · {empty_hint} · esc back")
+                hints(&[
+                    (&down_up, "navigate"),
+                    (&[Action::Select], "resume"),
+                    (&[Action::SessionsTabDelete], "delete"),
+                    (&[Action::SessionsTabToggleShowEmpty], empty),
+                    (&[Action::ExitMode], "back"),
+                ])
             }
         }
     };
@@ -1247,6 +1283,22 @@ mod selector_render_snapshot_tests {
             footer.contains("Failed to load commits"),
             "expected status message in selector footer, got: {footer:?}"
         );
+    }
+
+    #[test]
+    fn should_render_the_local_footer_with_every_key_unbound() {
+        use crate::input::{Action, Binding, KeyContext, Keymap};
+        let mut app = make_app(vec![commit(0), commit(1)]);
+        let unbound: Vec<Binding> = ["j", "k", "<Down>", "<Up>", "<Space>", "<CR>"]
+            .into_iter()
+            .map(|keys| Binding::new(KeyContext::Targets, keys, Action::None))
+            .collect();
+        app.keymap = Keymap::build(app.leader_key, &unbound).0;
+
+        let buffer = draw(&mut app);
+
+        let footer = row_text(&buffer, buffer.area.height - 1);
+        assert_eq!(footer.trim_end(), " SELECT    :q quit");
     }
 
     fn session_summary(slug: &str, comments: usize, active: bool) -> SessionSummary {

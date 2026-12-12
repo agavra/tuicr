@@ -54,9 +54,24 @@ struct SummaryContent {
 pub fn render_summary(frame: &mut Frame, app: &mut App, area: Rect) {
     let pending = collect_pending_comments(app);
     let pending_count = pending.len();
-    let title = format!(
-        " Pending Comments ({pending_count}) — j/k select, dd delete, Enter to jump, Esc to return "
+    use crate::input::{Action, KeyContext};
+    let hints = crate::ui::status_bar::hint_list(
+        app,
+        KeyContext::Summary,
+        &[
+            (&[Action::CursorDown(1), Action::CursorUp(1)], "select"),
+            (&[Action::DeleteComment], "delete"),
+            (&[Action::Select], "to jump"),
+            (&[Action::ExitMode], "to return"),
+        ],
+        " ",
+        ", ",
     );
+    let title = if hints.is_empty() {
+        format!(" Pending Comments ({pending_count}) ")
+    } else {
+        format!(" Pending Comments ({pending_count}) — {hints} ")
+    };
     let block = Block::default()
         .title(title)
         .title_alignment(Alignment::Center)
