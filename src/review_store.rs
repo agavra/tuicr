@@ -113,6 +113,21 @@ impl ReviewStore {
         Ok(removed)
     }
 
+    /// Attach a guide to a persisted session, or remove it with `None`.
+    pub fn set_guide(
+        &self,
+        session_ref: &SessionRef,
+        guide: Option<crate::model::ReviewGuide>,
+    ) -> Result<ReviewSession> {
+        let reviews_dir = self.reviews_dir()?;
+        let (session, ()) =
+            storage::update_session_in_dir(session_ref.path(), &reviews_dir, |session| {
+                session.guide = guide;
+                Ok(())
+            })?;
+        Ok(session)
+    }
+
     /// Clear comments from a persisted session.
     pub fn clear_comments(
         &self,

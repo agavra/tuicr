@@ -9,7 +9,7 @@ use crate::app::{
     AnnotatedLine, App, DiffViewMode, ExpandDirection, GAP_EXPAND_BATCH, GapId, VisualSelection,
 };
 use crate::model::{
-    Comment, DiffFile, DiffHunk, DiffLine, FileStatus, LineOrigin, LineSide, StageState,
+    Comment, DiffFile, DiffHunk, DiffLine, FileKind, FileStatus, LineOrigin, LineSide, StageState,
 };
 use crate::theme::Theme;
 use crate::ui::comment_panel;
@@ -46,6 +46,7 @@ pub(super) fn file_header_prefix_text(app: &App, file_idx: usize, file: &DiffFil
     } else {
         ""
     };
+    let (kind_icon, kind_tag) = kind_marks(app, file);
     // A collapsed body hides its comments and remote threads, so the header
     // is the only place left to say they exist.
     let comment_mark = match app.collapsed_file_comment_count(file_idx) {
@@ -55,21 +56,44 @@ pub(super) fn file_header_prefix_text(app: &App, file_idx: usize, file: &DiffFil
     };
     if file.is_commit_message || app.is_pristine_mode {
         format!(
-            "═══ {}{}{}{} ",
+            "═══ {}{}{}{}{}{} ",
             review_mark,
             path.display(),
+            kind_icon,
+            kind_tag,
             generated_mark,
             comment_mark
         )
     } else {
         format!(
-            "═══ {}{} [{}]{}{} ",
+            "═══ {}{}{} [{}]{}{}{} ",
             review_mark,
             path.display(),
+            kind_icon,
             file.status.as_char(),
+            kind_tag,
             generated_mark,
             comment_mark
         )
+    }
+}
+
+/// Marks a docs or test file in a guided review: a Nerd Font icon beside
+/// its name, or else a `[docs]` / `[test]` tag after its status. Generated
+/// files carry `[generated]` instead.
+fn kind_marks(app: &App, file: &DiffFile) -> (String, String) {
+    if app.active_guide().is_none() {
+        return Default::default();
+    }
+    let kind = app.file_kind(file);
+    let mark = match kind {
+        FileKind::Docs | FileKind::Test => kind.mark(app.nerd_font_icons),
+        FileKind::Code | FileKind::Generated => None,
+    };
+    match mark {
+        Some(icon) if app.nerd_font_icons => (format!(" {icon}"), String::new()),
+        Some(word) => (String::new(), format!(" [{word}]")),
+        None => Default::default(),
     }
 }
 
@@ -394,7 +418,19 @@ pub(super) fn diff_title(app: &App, area_width: u16) -> String {
         .saturating_sub(stats_reserve + chrome_reserve)
         .max(8);
 
-    format!(" {} ", truncate_path_smart(&path, max_path_width))
+    let kind_icon = app
+        .diff_files
+        .get(app.diff_state.current_file_idx)
+        .map(|file| {
+            let (icon, tag) = kind_marks(app, file);
+            icon + &tag
+        })
+        .unwrap_or_default();
+
+    format!(
+        " {}{kind_icon} ",
+        truncate_path_smart(&path, max_path_width.saturating_sub(kind_icon.width()))
+    )
 }
 
 /// Truncate `path` to fit within `max_width` cells by dropping leading path

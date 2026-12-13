@@ -979,7 +979,9 @@ impl App {
                 return;
             }
         }
-        if let Some(first_idx) = self.first_visible_file_idx() {
+        if self.active_guide().is_some() {
+            self.go_to_guide_overview();
+        } else if let Some(first_idx) = self.first_visible_file_idx() {
             self.jump_to_file(first_idx);
         } else {
             self.diff_state.cursor_line = 0;

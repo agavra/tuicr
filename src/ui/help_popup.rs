@@ -260,6 +260,27 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                keys(K::Diff, &[A::PrevSection, A::NextSection]),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Jump to prev/next guide section"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                keys(K::Diff, &[A::ToggleSectionReviewed, A::ToggleGuide]),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Mark section reviewed / guide on-off"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                keys(K::Diff, &[A::CopyGuideRequest]),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Copy a guide request for your agent (:guide-copy)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 keys(K::Diff, &[A::NextComment, A::PrevComment]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
@@ -939,6 +960,27 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                "  :guide    ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Toggle the guide on/off"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :guide-copy",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  Copy a guide request to paste to your agent"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :guide-clear",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  Remove the guide from the review"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 "  :wrap     ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
@@ -1107,6 +1149,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("  Enable/toggle relative rendered-row numbers"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :set nerdfont!",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  Toggle Nerd Font icons for guide docs and tests"),
         ]),
         Line::from(vec![
             Span::styled(

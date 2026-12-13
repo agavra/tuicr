@@ -224,6 +224,31 @@ adding to it while the TUI watches. If the TUI created that session it removes
 it on exit when still empty; otherwise the empty session stays behind, hidden
 on the Sessions tab (`a` shows it, `dd` deletes it).
 
+## Guided review
+
+A guide groups a session's files into ordered sections with an overview each
+(see [Guided review](KEYBINDINGS.md#guided-review)). Agents attach one to an
+open review:
+
+```bash
+tuicr review guide prompt                      # the instructions ([guide] prompt) and JSON shape
+tuicr review guide set --session <slug> guide.json
+echo "$GUIDE_JSON" | tuicr review guide set --session <slug> -
+tuicr review guide show --session <slug>       # the guide, or null
+tuicr review guide clear --session <slug>
+```
+
+`set` accepts a guide (`{ title, intent, sections: [{ title, overview, diffs:
+[{ file, summary }] }], unplacedFiles }`), also when it is wrapped under a
+`guide` key. Text around a single JSON object is ignored, so an
+agent's reply can be piped in as is. It replaces any guide the session had and
+prints `{ "title", "sections", "missingFiles" }`, where `missingFiles` lists
+guide paths the session has no file for. An open tuicr picks the guide up on its
+next review poll (`review_watch_interval_ms`, 1 s by default), re-sorts the file
+list and shows the guide panel. A guide counts as review state: a session that
+holds only a guide is not removed as empty, and `guide clear` removes it once
+nothing else is left.
+
 ## JSON Input
 
 For machine input, pass a JSON payload with `--input`. The value can be literal

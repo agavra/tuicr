@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use super::comment::{Comment, LineSide};
 use super::diff_types::{DiffFile, FileStatus};
+use super::guide::ReviewGuide;
 use crate::forge::remote_comments::PrCommentsVisibility;
 use crate::forge::traits::PrSessionKey;
 
@@ -224,6 +225,9 @@ pub struct ReviewSession {
     /// deserialize as `false`.
     #[serde(default)]
     pub pr_description_reviewed: bool,
+    /// The guided-review walkthrough attached to this review, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<ReviewGuide>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
@@ -258,6 +262,7 @@ impl ReviewSession {
             commit_selection_range: None,
             revision_spec: None,
             pr_description_reviewed: false,
+            guide: None,
             created_at: now,
             updated_at: now,
             review_comments: Vec::new(),
@@ -272,6 +277,7 @@ impl ReviewSession {
 
     pub fn has_reviewed_state(&self) -> bool {
         self.pr_description_reviewed
+            || self.guide.is_some()
             || self
                 .files
                 .values()

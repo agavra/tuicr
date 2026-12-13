@@ -192,6 +192,17 @@ pub enum FileTreeItem {
         file_idx: usize,
         depth: usize,
     },
+    /// A guide section heading; its files follow it.
+    Section {
+        group: guide::GuideGroup,
+    },
+    /// The guide's first row; opens the intent and the list of sections.
+    GuideOverview,
+    /// A label over a section's test, docs or generated files.
+    KindHeading {
+        group: guide::GuideGroup,
+        kind: crate::model::FileKind,
+    },
 }
 
 /// Identifies a gap between hunks in a file (for context expansion)
@@ -1333,6 +1344,8 @@ pub struct App {
     pub focused_panel: FocusedPanel,
     pub diff_view_mode: DiffViewMode,
     pub relative_line_numbers: bool,
+    pub nerd_font_icons: bool,
+    pub guide_prompt: Option<String>,
     /// Emphasize the changed words of paired deletion/addition lines.
     /// Config `word_diff`, toggled with `:set worddiff!`.
     pub word_diff: bool,
@@ -1671,6 +1684,13 @@ pub struct App {
     /// Source line from `--line`, applied once after the first render
     /// (when the viewport height is known) so the target can be centered.
     pub pending_start_line: Option<u32>,
+    /// Whether an attached guide orders the files and shows its panel.
+    pub guide_view: bool,
+    /// A `--guide` waiting for the first diff to attach to.
+    pub pending_guide: Option<crate::model::ReviewGuide>,
+    /// Section and position of each file the guide places.
+    pub(crate) guide_placements: HashMap<PathBuf, crate::model::guide::GuidePlacement>,
+    /// Shell command that turns the guide prompt on stdin into guide JSON.
 
     // Inline commit selector state (shown at top of diff view for multi-commit reviews)
     /// CommitInfo for commits in the current review (display order: newest first)
@@ -2330,6 +2350,7 @@ mod file_filter;
 mod file_picker;
 mod gaps;
 mod generated;
+pub mod guide;
 mod init;
 mod modes;
 mod navigation;

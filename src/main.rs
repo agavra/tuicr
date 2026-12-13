@@ -386,6 +386,18 @@ fn main() -> anyhow::Result<()> {
     app.commit_order = commit_order;
     app.commit_selection_start = commit_selection;
     app.pending_start_line = cli_args.start_line;
+    if let Some(path) = cli_args.guide_path.as_ref() {
+        let guide = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| tuicr::model::ReviewGuide::parse(&text).map_err(|e| e.to_string()));
+        match guide {
+            Ok(guide) => app.pending_guide = Some(guide),
+            Err(err) => {
+                eprintln!("Error: --guide {}: {err}", path.display());
+                std::process::exit(2);
+            }
+        }
+    }
 
     if let Err(e) = app.ensure_ephemeral_session_file() {
         startup_warnings.push(format!("Failed to initialize review session file: {e}"));
@@ -463,6 +475,8 @@ fn main() -> anyhow::Result<()> {
             app.wrap_style = app::WrapStyle::Gutter;
         }
         app.relative_line_numbers = cfg.relative_line_numbers.unwrap_or(false);
+        app.nerd_font_icons = cfg.nerd_font_icons.unwrap_or(false);
+        app.guide_prompt = cfg.guide_prompt.clone();
         app.word_diff = cfg.word_diff.unwrap_or(true);
         // Open in single-file view when the user opts in. Pristine
         // `--all-files` already turned it on inside `App::new`, so we
@@ -555,6 +569,7 @@ fn main() -> anyhow::Result<()> {
         needs_redraw |= app.poll_persisted_session_changes();
         needs_redraw |= app.poll_active_session_heartbeat();
         needs_redraw |= app.poll_diff_watch_changes();
+        needs_redraw |= app.apply_pending_guide();
         needs_redraw |= pr_pending;
 
         if needs_redraw {

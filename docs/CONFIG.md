@@ -52,6 +52,7 @@ wrap = false
 wrap_style = "flow"
 export_legend = true # superseded by [export].legend
 relative_line_numbers = false
+nerd_font_icons = false
 word_diff = true
 cursor_line = true
 search_highlight = true
@@ -97,6 +98,9 @@ intro = "I reviewed your code and have the following comments. Please address th
 scope_line = true
 pr_metadata = true
 comments_header = "## Local tuicr Comments"
+
+[guide]
+prompt = "Group the files by user-facing feature. Put tests in the section of the code they cover."
 remote_comments_header = "## Existing GitHub Comments"
 legend = true
 session_header = true
@@ -149,6 +153,7 @@ count = true
 | `wrap`                     | `false`      | Line wrap in the diff view. Toggle with `:set wrap!`.                                                                                                      |
 | `wrap_style`               | `flow`       | Where wrapped unified diff rows continue: `flow` wraps from the left edge, `gutter` keeps wrapped content after the line-number gutter, leaving continuation rows without a line number or change bar. |
 | `relative_line_numbers`    | `false`      | Show gutter numbers as rendered-row distances from the cursor; the cursor line keeps its own line number. Toggle with `:set relativenumber!`.              |
+| `nerd_font_icons`          | `false`      | In a guided review, mark docs, test and generated files with Nerd Font icons instead of `[docs]` / `[test]` text. Needs a Nerd Font. Toggle with `:set nerdfont!`. |
 | `word_diff`                | `true`       | Pair each changed line's old and new versions and give the words that differ a stronger background. Lines rewritten past recognition stay unemphasized. Toggle with `:set worddiff!`. |
 | `cursor_line`              | `true`       | Highlight the current cursor line and visual selection.                                                                                                    |
 | `search_highlight`         | `true`       | Highlight `/` search matches in the diff view. Clear at runtime with `Esc`; `n` / `N` re-enable.                                                           |
@@ -284,6 +289,8 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `prev-hunk`               | Previous hunk                                                      |                                 |
 | `next-comment`            | Next comment                                                       |                                 |
 | `prev-comment`            | Previous comment                                                   |                                 |
+| `next-section`            | Next guide section                                                 |                                |
+| `prev-section`            | Previous guide section                                             |                                |
 | `next-commit`             | Show next commit                                                   |                                 |
 | `prev-commit`             | Show previous commit                                               |                                 |
 | `center-cursor`           | Center the cursor line                                             |                                 |
@@ -348,6 +355,7 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `set-relativenumber`      | Show relative line numbers                                         | `:set relativenumber`           |
 | `set-norelativenumber`    | Show absolute line numbers                                         | `:set norelativenumber`         |
 | `toggle-relativenumber`   | Toggle relative line numbers                                       | `:set relativenumber!`          |
+| `toggle-nerdfont`         | Switch file-kind marks between Nerd Font icons and text            | `:set nerdfont!`                |
 | `set-worddiff`            | Emphasize changed words                                            | `:set worddiff`                 |
 | `set-noworddiff`          | Do not emphasize changed words                                     | `:set noworddiff`               |
 | `toggle-worddiff`         | Toggle changed-word emphasis                                       | `:set worddiff!`                |
@@ -392,6 +400,10 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `submit-advance`          | Continue to submit confirmation                                    |                                 |
 | `reload-pr`               | Reload the pull request                                            |                                 |
 | `file-picker`             | Jump to a file by path                                             |                                 |
+| `toggle-section-reviewed` | Toggle the guide section reviewed                                  |                                |
+| `toggle-guide`            | Show or hide the guide                                             | `:guide`                       |
+| `copy-guide-request`      | Copy a request for your agent to write a guide                     | `:guide-copy`                  |
+| `clear-guide`             | Remove the guide from the review                                   | `:guide-clear`                 |
 | `yes`                     | Confirm                                                            |                                 |
 | `no`                      | Decline                                                            |                                 |
 
@@ -702,6 +714,15 @@ Excluded comments stay in the session, so `:submit` still posts them and `tuicr 
 ### Relationship to `export_legend`
 
 The top-level `export_legend` key predates this section and still works. When both are set, `legend` wins. When `[export]` omits `legend`, `export_legend` stays in force, so adding an `[export]` block to trim the intro will not switch the legend back on.
+
+## Guide
+
+`<leader>G` (`:guide-copy`) copies a request for your agent to write a guided review, and `tuicr review guide prompt` prints the same instructions. `[guide] prompt` replaces the instructions on how to group the files and what to write. The rules tuicr needs to read the guide always follow it: every file appears once, paths as the review lists them, and the guide JSON shape.
+
+```toml
+[guide]
+prompt = "Group the files by user-facing feature. Put tests in the section of the code they cover."
+```
 
 ## Generated files
 

@@ -303,6 +303,33 @@ comments in later reads. Remove a misplaced comment with
 `tuicr review delete --session <slug> --comment-id <id>`, then add it on a
 line the diff shows.
 
+## Attach A Guided Review
+
+A guide orders the user's review: the changed files grouped into sections in
+reading order, each with a short overview, and a one-line summary per file.
+tuicr shows the sections in its file list and the current section's overview
+above the diff. Write one when the user asks for a guide or walkthrough, or when
+you open a review of a change you made that spans several areas. You know why
+each change was made, so write it from that, not only from the diff.
+
+1. Run `tuicr review guide prompt` and follow its instructions and JSON shape.
+2. Use every path exactly as `tuicr review comments` or the diff names it. Put
+   each changed file in one section's `diffs`, or in `unplacedFiles` for
+   trivial files (lockfiles, generated code).
+3. Attach it to the session the user has open:
+
+```bash
+tuicr review guide set --repo /path/to/repo --session <slug> guide.json
+```
+
+Or start a new review with it: `tuicr --guide guide.json` (add the same target
+flags you would otherwise pass).
+
+The command prints `missingFiles`: guide paths the session has no file for. Fix
+those paths and set the guide again. The open TUI picks the guide up within a
+second. Do not attach a guide to a review the user is in the middle of without
+asking: it reorders their file list.
+
 ## Wrapper Export Output
 
 When the user exports on exit, the tmux, Zellij, and Herdr wrappers print the

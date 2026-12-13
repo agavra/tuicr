@@ -32,6 +32,8 @@ pub struct CliArgs {
     pub stdin: bool,
     /// Source line (new side) to put the cursor on at startup.
     pub start_line: Option<u32>,
+    /// Guide file to attach to the review (`--guide`).
+    pub guide_path: Option<PathBuf>,
     /// Direct PR target from `tuicr pr <target>`.
     pub pr_target: Option<String>,
     /// `tuicr pr` without a target: review the PR for the current branch.
@@ -118,6 +120,11 @@ struct TuiOptions {
     /// --file or --path; with several files, applies to the first.
     #[arg(long = "line", value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     start_line: Option<u32>,
+
+    /// Attach a guided-review walkthrough (guide JSON) that orders the files
+    /// into sections.
+    #[arg(long = "guide", value_name = "FILE")]
+    guide_path: Option<PathBuf>,
 
     /// Review every tracked file in the cwd's git repo.
     #[arg(
@@ -210,6 +217,43 @@ struct PrCommand {
 
     #[command(flatten)]
     options: TuiOptions,
+}
+
+/// `tuicr review guide` commands.
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum GuideCommand {
+    /// Attach a guide to a session. An open tuicr picks it up within a second.
+    Set {
+        /// Session slug from `tuicr review list` (local or PR), or path to a
+        /// session JSON file.
+        #[arg(long, value_name = "SESSION")]
+        session: String,
+
+        /// Repo selector used to resolve a local session slug (path or
+        /// `owner/repo`). PR slugs and JSON paths resolve without it.
+        #[arg(long, value_name = "PATH|OWNER/REPO", default_value = ".")]
+        repo: PathBuf,
+
+        /// Guide JSON file, or - for stdin.
+        #[arg(value_name = "FILE|-")]
+        input: String,
+    },
+    /// Print a session's guide as JSON.
+    Show {
+        #[arg(long, value_name = "SESSION")]
+        session: String,
+        #[arg(long, value_name = "PATH|OWNER/REPO", default_value = ".")]
+        repo: PathBuf,
+    },
+    /// Remove a session's guide.
+    Clear {
+        #[arg(long, value_name = "SESSION")]
+        session: String,
+        #[arg(long, value_name = "PATH|OWNER/REPO", default_value = ".")]
+        repo: PathBuf,
+    },
+    /// Print the instructions and JSON shape for writing a guide.
+    Prompt,
 }
 
 /// Non-interactive review session commands.
@@ -313,6 +357,12 @@ pub enum ReviewCommand {
         /// `owner/repo`). PR slugs and JSON paths resolve without it.
         #[arg(long, value_name = "PATH|OWNER/REPO", default_value = ".")]
         repo: PathBuf,
+    },
+
+    /// Attach, show, or remove a session's guided-review walkthrough.
+    Guide {
+        #[command(subcommand)]
+        command: GuideCommand,
     },
 
     /// Clear all comments in a persisted session, keeping review marks.
@@ -458,6 +508,7 @@ impl From<Cli> for CliArgs {
             all_files: options.all_files,
             stdin: options.stdin,
             start_line: options.start_line,
+            guide_path: options.guide_path,
             pr_current_branch: matches!(pr, Some(None)),
             pr_target: pr.flatten(),
             repo_url: options.repo_url,
@@ -480,6 +531,7 @@ impl TuiOptions {
             || self.path_filter.is_some()
             || !self.file_paths.is_empty()
             || self.start_line.is_some()
+            || self.guide_path.is_some()
             || self.all_files
             || self.stdin
             || self.repo_url.is_some()
@@ -506,6 +558,7 @@ impl TuiOptions {
             path_filter: later.path_filter.or(self.path_filter),
             file_paths,
             start_line: later.start_line.or(self.start_line),
+            guide_path: later.guide_path.or(self.guide_path),
             all_files: self.all_files || later.all_files,
             stdin: self.stdin || later.stdin,
             repo_url: later.repo_url.or(self.repo_url),

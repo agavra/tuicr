@@ -31,6 +31,9 @@ pub enum Action {
     PrevHunk,
     NextComment,
     PrevComment,
+    /// Jump to the first file of the next guide section.
+    NextSection,
+    PrevSection,
     ScrollLeft(usize),
     ScrollRight(usize),
     ScrollViewDown(usize),
@@ -91,6 +94,14 @@ pub enum Action {
     ThemePicker,
     /// Open the file picker popup (`<leader>p`).
     FilePicker,
+    /// Mark every file of the current guide section reviewed, or unreviewed.
+    ToggleSectionReviewed,
+    /// Switch the guide's order and panel on or off.
+    ToggleGuide,
+    /// Ask the guide command to write a guide for this diff.
+    /// Remove the guide from the review.
+    ClearGuide,
+    CopyGuideRequest,
     Version,
     CheckUpdate,
     /// Transitional hint for the removed `q`-quits binding: shows a message
@@ -133,6 +144,7 @@ pub enum Action {
     SetRelativeNumber,
     SetNoRelativeNumber,
     ToggleRelativeNumber,
+    ToggleNerdFontIcons,
     SetVim,
     SetNoVim,
     ToggleVim,
@@ -365,6 +377,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::PrevHunk, "prev-hunk", Repeat, "Previous hunk"),
     spec(A::NextComment, "next-comment", Ignore, "Next comment"),
     spec(A::PrevComment, "prev-comment", Ignore, "Previous comment"),
+    spec(A::NextSection, "next-section", Ignore, "Next guide section"),
+    spec(A::PrevSection, "prev-section", Ignore, "Previous guide section"),
     spec(A::CycleCommitNext, "next-commit", Ignore, "Show next commit"),
     spec(A::CycleCommitPrev, "prev-commit", Ignore, "Show previous commit"),
     spec(A::CenterCursor, "center-cursor", Ignore, "Center the cursor line"),
@@ -435,6 +449,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::SetRelativeNumber, "set-relativenumber", Ignore, "Show relative line numbers").cmd(&["set relativenumber"]),
     spec(A::SetNoRelativeNumber, "set-norelativenumber", Ignore, "Show absolute line numbers").cmd(&["set norelativenumber"]),
     spec(A::ToggleRelativeNumber, "toggle-relativenumber", Ignore, "Toggle relative line numbers").cmd(&["set relativenumber!"]),
+    spec(A::ToggleNerdFontIcons, "toggle-nerdfont", Ignore, "Switch file-kind marks between Nerd Font icons and text").cmd(&["set nerdfont!"]),
     spec(A::SetWordDiff, "set-worddiff", Ignore, "Emphasize changed words").cmd(&["set worddiff"]),
     spec(A::SetNoWordDiff, "set-noworddiff", Ignore, "Do not emphasize changed words").cmd(&["set noworddiff"]),
     spec(A::ToggleWordDiff, "toggle-worddiff", Ignore, "Toggle changed-word emphasis").cmd(&["set worddiff!"]),
@@ -481,6 +496,10 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::SubmitResolverAdvance, "submit-advance", Ignore, "Continue to submit confirmation"),
     spec(A::SubmitReloadPr, "reload-pr", Ignore, "Reload the pull request"),
     spec(A::FilePicker, "file-picker", Ignore, "Jump to a file by path"),
+    spec(A::ToggleSectionReviewed, "toggle-section-reviewed", Ignore, "Toggle the guide section reviewed"),
+    spec(A::ToggleGuide, "toggle-guide", Ignore, "Show or hide the guide").cmd(&["guide"]),
+    spec(A::ClearGuide, "clear-guide", Ignore, "Remove the guide from the review").cmd(&["guide-clear"]),
+    spec(A::CopyGuideRequest, "copy-guide-request", Ignore, "Copy a request for your agent to write a guide").cmd(&["guide-copy"]),
     // Dialogs
     spec(A::ConfirmYes, "yes", Ignore, "Confirm"),
     spec(A::ConfirmNo, "no", Ignore, "Decline"),

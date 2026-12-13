@@ -209,6 +209,11 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     B::new(K::Normal, "<leader><*-f>", A::ToggleSingleFileView),
     B::new(K::Normal, "<leader><*-n>", A::ToggleRelativeNumber),
     B::new(K::Normal, "<leader><*-p>", A::FilePicker),
+    B::new(K::Normal, "<leader>]", A::NextSection),
+    B::new(K::Normal, "<leader>[", A::PrevSection),
+    B::new(K::Normal, "<leader><*-r>", A::ToggleSectionReviewed),
+    B::new(K::Normal, "<leader><*-g>", A::ToggleGuide),
+    B::new(K::Normal, "<leader><*-G>", A::CopyGuideRequest),
     // The tree claims these; the diff keeps `i` = edit comment, `e` = edit file.
     B::new(K::FileTree, "i", A::FileTreeFilterInclude),
     B::new(K::FileTree, "e", A::FileTreeFilterExclude),
@@ -763,6 +768,22 @@ mod tests {
 
     fn defaults() -> Keymap {
         Keymap::with_defaults(DEFAULT_LEADER_KEY)
+    }
+
+    #[test]
+    fn should_map_the_guide_keys_in_both_review_panes() {
+        let keymap = defaults();
+        for context in [K::Diff, K::FileTree] {
+            let guide = |keys| run(&keymap, context, keys);
+            assert_eq!(guide("<leader>]"), Resolution::Run(A::NextSection));
+            assert_eq!(guide("<leader>["), Resolution::Run(A::PrevSection));
+            assert_eq!(
+                guide("<leader>r"),
+                Resolution::Run(A::ToggleSectionReviewed)
+            );
+            assert_eq!(guide("<leader>g"), Resolution::Run(A::ToggleGuide));
+            assert_eq!(guide("<leader>G"), Resolution::Run(A::CopyGuideRequest));
+        }
     }
 
     #[test]

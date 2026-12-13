@@ -242,12 +242,17 @@ fn sidebar_width(
 }
 
 fn render_content_view(frame: &mut Frame, app: &mut App, area: Rect) {
-    app.diff_area = Some(area);
     if app.input_mode == InputMode::Summary {
+        app.diff_area = Some(area);
         summary_popup::render_summary(frame, app, area);
-    } else {
-        render_diff_view(frame, app, area);
+        return;
     }
+    let (guide_area, area) = crate::ui::guide_panel::split(app, area);
+    if let Some(guide_area) = guide_area {
+        crate::ui::guide_panel::render(frame, app, guide_area);
+    }
+    app.diff_area = Some(area);
+    render_diff_view(frame, app, area);
 }
 
 /// The prompt to draw, if keys are currently routed to it. Gating on the mode

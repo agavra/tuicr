@@ -21,6 +21,7 @@ Related references: [CONFIG.md](CONFIG.md) for the config file and themes,
 | `tuicr review comments` (`tuicr review get`) | Print a session's comments |
 | `tuicr review delete` | Delete one local draft comment (`--comment-id <ID>`) |
 | `tuicr review clearc` | Clear every comment in a session, keeping review marks |
+| `tuicr review guide set\|show\|clear\|prompt` | Attach, print or remove a session's guided-review walkthrough, or print the instructions for writing one ([REVIEW_CLI.md](REVIEW_CLI.md#guided-review)) |
 | `tuicr review clear` | Clear every comment and review mark in a session |
 | `tuicr review rm` (`tuicr review remove`) | Remove one inactive saved session; `--empty` protects sessions with comments or reviewed state |
 | `tuicr review prune` | Remove inactive sessions matching `--empty` or `--older-than DURATION`; scope with `--repo` or `--all`, preview with `--dry-run` |
@@ -82,6 +83,7 @@ local-review flags `-r`, `-w`, `-p`, `--file` and `-A`.
 | `--working-tree` | `-w` | | Include uncommitted changes and skip the target selector |
 | `--file` | | `PATH` | Annotate a file or directory with no VCS required. With a Git revision range, add an untracked file. Repeat to include more files |
 | `--line` | | `N` | Start with the cursor on line `N` (new side). Requires `--file` or `--path`; not with `pr` |
+| `--guide` | | `FILE` | Attach a guided-review walkthrough (guide JSON) to the review; it attaches once the diff loads, also in PR mode. An unreadable or invalid file exits with status 2 before the TUI starts. See [Guided review](KEYBINDINGS.md#guided-review) |
 | `--all-files` | `-A` | | Review every tracked file in the current repo |
 | `--stdin` | | | Read a unified diff from stdin (use as `pager.diff`) |
 | `--stdout` | | | Print the export to stdout instead of copying to the clipboard |

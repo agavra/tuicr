@@ -294,6 +294,8 @@ pub struct AppConfig {
     /// `"gutter"`.
     pub wrap_style: Option<String>,
     pub relative_line_numbers: Option<bool>,
+    /// Draw file-kind marks with Nerd Font icons instead of text tags.
+    pub nerd_font_icons: Option<bool>,
     /// Emphasize the changed words of paired deletion/addition lines.
     pub word_diff: Option<bool>,
     pub export_legend: Option<bool>,
@@ -354,6 +356,9 @@ pub struct AppConfig {
     /// `[forge]` section settings. Always present; `None` means "no override"
     /// and downstream code should treat it as `ForgeConfig::default()`.
     pub forge: Option<ForgeConfig>,
+    /// `[guide] prompt`: instructions for writing a guide, in place of the
+    /// default ones. The guide JSON shape always follows them.
+    pub guide_prompt: Option<String>,
     /// `[export]` section settings. `None` means "no override"; downstream
     /// code should treat it as `ExportConfig::default()`.
     pub export: Option<ExportConfig>,
@@ -408,6 +413,7 @@ const KNOWN_KEYS: &[&str] = &[
     "wrap",
     "wrap_style",
     "relative_line_numbers",
+    "nerd_font_icons",
     "word_diff",
     "export_legend",
     "cursor_line",
@@ -433,6 +439,7 @@ const KNOWN_KEYS: &[&str] = &[
     "clipboard_command",
     "forge",
     "export",
+    "guide",
     "generated",
     "keys",
 ];
@@ -844,6 +851,7 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
             &mut warnings,
         ),
         relative_line_numbers: read_bool(table, "relative_line_numbers", &mut warnings),
+        nerd_font_icons: read_bool(table, "nerd_font_icons", &mut warnings),
         word_diff: read_bool(table, "word_diff", &mut warnings),
         commit_order: read_enum(
             table,
@@ -906,6 +914,9 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
         export: table
             .get("export")
             .and_then(|v| parse_export(v, &mut warnings)),
+        guide_prompt: table
+            .get("guide")
+            .and_then(|v| parse_guide(v, &mut warnings)),
         generated: table
             .get("generated")
             .and_then(|v| parse_generated(v, &mut warnings)),
@@ -1044,6 +1055,20 @@ fn parse_keys(value: &Value, warnings: &mut Vec<String>) -> Vec<Binding> {
         }
     }
     bindings
+}
+
+/// Parse the `[guide]` section: its only key is `prompt`.
+fn parse_guide(value: &Value, warnings: &mut Vec<String>) -> Option<String> {
+    let Some(table) = value.as_table() else {
+        warnings.push("Warning: Config key 'guide' must be a table; ignoring value".to_string());
+        return None;
+    };
+    for key in table.keys().filter(|key| key.as_str() != "prompt") {
+        warnings.push(format!(
+            "Warning: Unknown config key 'guide.{key}', ignoring"
+        ));
+    }
+    read_section_string(table, "guide", "prompt", warnings)
 }
 
 /// Parse the `[export]` section. Returns `Some` only when at least one
@@ -1817,6 +1842,26 @@ mod tests {
         assert_eq!(
             outcome.config.as_ref().and_then(|cfg| cfg.word_diff),
             Some(false)
+        );
+        assert!(outcome.warnings.is_empty());
+    }
+
+    #[test]
+    fn should_parse_the_guide_prompt() {
+        let outcome = parse_config("[guide]\nprompt = \"Group by feature.\"\n");
+        assert_eq!(
+            outcome.config.and_then(|cfg| cfg.guide_prompt).as_deref(),
+            Some("Group by feature.")
+        );
+        assert!(outcome.warnings.is_empty());
+    }
+
+    #[test]
+    fn should_parse_nerd_font_icons() {
+        let outcome = parse_config("nerd_font_icons = true\n");
+        assert_eq!(
+            outcome.config.as_ref().and_then(|cfg| cfg.nerd_font_icons),
+            Some(true)
         );
         assert!(outcome.warnings.is_empty());
     }

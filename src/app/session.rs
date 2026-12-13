@@ -439,13 +439,20 @@ impl App {
 
         let latest = crate::persistence::storage::load_session(&path)?;
         let before_count = Self::comment_count(&self.session);
+        let guide_before = self.session.guide.clone();
         let changed = Self::merge_external_session_changes(
             &mut self.session,
             &self.persisted_session_snapshot,
             &latest,
         );
         self.observe_persisted_session(Some(path), Some(state), || Ok(latest))?;
-        if changed > 0 {
+        if self.session.guide != guide_before {
+            self.guide_view = true;
+            self.apply_guide_order();
+            if let Some(guide) = self.session.guide.as_ref() {
+                self.set_message(format!("Guide: {}", guide.title));
+            }
+        } else if changed > 0 {
             self.rebuild_annotations();
         }
         let after_count = Self::comment_count(&self.session);
@@ -511,6 +518,11 @@ impl App {
             && current.pr_description_reviewed != latest.pr_description_reviewed
         {
             current.pr_description_reviewed = latest.pr_description_reviewed;
+            changed += 1;
+        }
+
+        if current.guide == base.guide && current.guide != latest.guide {
+            current.guide = latest.guide.clone();
             changed += 1;
         }
 
@@ -956,6 +968,7 @@ impl App {
             files,
             review_comments,
             pr_description_reviewed: previous.pr_description_reviewed,
+            guide: previous.guide.clone(),
             ..next
         }
     }

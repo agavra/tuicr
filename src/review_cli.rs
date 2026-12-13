@@ -8,11 +8,13 @@ use std::time::Duration;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{LineSideArg, ReviewCommand};
+use crate::cli::{GuideCommand, LineSideArg, ReviewCommand};
 use crate::config;
 use crate::error::{Result, TuicrError};
 use crate::model::comment::{self, CommentLifecycleState};
-use crate::model::{ClearScope, Comment, CommentType, LineRange, LineSide, ReviewSession};
+use crate::model::{
+    ClearScope, Comment, CommentType, LineRange, LineSide, ReviewGuide, ReviewSession,
+};
 use crate::persistence::storage;
 use crate::review_store::{
     AddCommentRequest, CommentTarget, RemoveReviewOutcome, ReviewPruneCriterion, ReviewStore,
@@ -60,6 +62,7 @@ fn run_with_writer(command: ReviewCommand, out: &mut impl Write) -> Result<()> {
             comment_id,
             repo,
         } => delete_comment(&session, &repo, &comment_id, out),
+        ReviewCommand::Guide { command } => run_guide_command(command, out),
         ReviewCommand::Clearc { session, repo } => {
             clear_comments(&session, &repo, ClearScope::CommentsOnly, out)
         }
@@ -88,6 +91,69 @@ fn run_with_writer(command: ReviewCommand, out: &mut impl Write) -> Result<()> {
             out,
         ),
     }
+}
+
+fn run_guide_command(command: GuideCommand, out: &mut impl Write) -> Result<()> {
+    let store = ReviewStore::new();
+    match command {
+        GuideCommand::Set {
+            session,
+            repo,
+            input,
+        } => {
+            let text = if input == "-" {
+                let mut buf = String::new();
+                io::Read::read_to_string(&mut io::stdin(), &mut buf)?;
+                buf
+            } else {
+                std::fs::read_to_string(&input).map_err(|e| {
+                    TuicrError::InvalidInput(format!("cannot read guide {input}: {e}"))
+                })?
+            };
+            let guide =
+                ReviewGuide::parse(&text).map_err(|e| TuicrError::InvalidInput(e.to_string()))?;
+            let session_ref = resolve_session_ref(&store, &repo, &session)?;
+            let saved = store.set_guide(&session_ref, Some(guide.clone()))?;
+            let paths: Vec<&Path> = saved.files.keys().map(PathBuf::as_path).collect();
+            let missing = if paths.is_empty() {
+                Vec::new()
+            } else {
+                guide.missing_files(&paths)
+            };
+            serde_json::to_writer_pretty(
+                &mut *out,
+                &serde_json::json!({
+                    "title": guide.title,
+                    "sections": guide.sections.len(),
+                    "missingFiles": missing,
+                }),
+            )?;
+        }
+        GuideCommand::Show { session, repo } => {
+            let session_ref = resolve_session_ref(&store, &repo, &session)?;
+            let session = store.get_review(&session_ref)?;
+            serde_json::to_writer_pretty(&mut *out, &session.guide)?;
+        }
+        GuideCommand::Clear { session, repo } => {
+            let session_ref = resolve_session_ref(&store, &repo, &session)?;
+            store.set_guide(&session_ref, None)?;
+            storage::delete_session_if_empty_and_inactive(session_ref.path())?;
+            serde_json::to_writer_pretty(&mut *out, &serde_json::json!({ "cleared": true }))?;
+        }
+        GuideCommand::Prompt => {
+            let custom = config::load_config()
+                .ok()
+                .and_then(|outcome| outcome.config)
+                .and_then(|config| config.guide_prompt);
+            write!(
+                out,
+                "{}",
+                crate::app::guide::guide_prompt(custom.as_deref()).trim_end_matches('\n')
+            )?;
+        }
+    }
+    writeln!(out)?;
+    Ok(())
 }
 
 fn clear_comments(

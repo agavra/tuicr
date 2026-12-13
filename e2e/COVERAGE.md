@@ -15,6 +15,7 @@ Workflow areas (`e2e/scenarios/<area>/<behaviour>.py`; each file's header commen
 | `ui` | Chrome: header/chips, config layout, leader and quit keys, minimal UI, how frames reach the terminal, OSC 7577 resume reports |
 | `export` | Markdown export of local and remote threads |
 | `syntax` | Syntax colouring, user grammars |
+| `guide` | Guided review: `--guide`, section headings, Overview row and panel, file kind labels, `;G` guide request and `[guide] prompt`, section keys, `tuicr review guide set` into a running TUI |
 | `cli` | Non-interactive CLI: `review` subcommands, flag validation, update detection, install script |
 | `pr` | GitHub PR flows: open, reload, commit selector, threads, submit, `:ready`/`:draft`, editor snapshots, selector |
 | `gerrit` | Gerrit: URL, threads, root change, HTTPS trust (reads only) |

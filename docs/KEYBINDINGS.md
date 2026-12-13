@@ -21,6 +21,7 @@ Rebind any key under `[keys]` in the same file; see [Keys](CONFIG.md#keys).
 | `{N}{motion}` | Vim-style count prefix — repeats `j` / `k` / `h` / `l` / `{` / `}` / `[` / `]` `N` times |
 | `{` / `}` | Jump to previous / next file |
 | `<leader>p` | Open the file picker (see below) |
+| `<leader>[` / `<leader>]` | Jump to previous / next guide section (see [Guided review](#guided-review)) |
 | `[` / `]` | Jump to previous / next hunk |
 | `m` / `M` | Jump to next / previous comment |
 | `/` | Search within diff (case-insensitive regex); matches on diff content are highlighted and the status bar shows the `[current/total]` position (headers, comments, and PR info are searchable but not highlighted) |
@@ -41,6 +42,38 @@ whenever the terminal reports a resize.
 `Ctrl-c` also works in every mode: the first press shows "Press Ctrl+C again to
 exit" (and cancels a comment being typed), and a second press within 2 seconds
 quits at once, without the unsaved-changes warning `:q` gives.
+
+## Guided review
+
+A guide is a walkthrough of the diff: the files grouped into ordered sections,
+each with an overview, plus a one-line summary per file. Your agent attaches one
+with `tuicr review guide set`, and an open tuicr picks it up within a second;
+`tuicr --guide <file>` starts a review with one. tuicr never runs an agent
+itself: `<leader>G` copies a request you paste to your agent, with the review's
+files, the instructions (yours with `[guide] prompt`) and the command that
+attaches the guide.
+
+With a guide, the file list starts with an Overview row, then shows a numbered
+heading per section with its reviewed count, and its files follow in the guide's
+order. Within a section the code comes first, then docs under a `Docs` label,
+tests under `Tests` and generated files under `Generated`; docs and tests also
+carry a `[docs]` / `[test]` tag in the diff. Enter on a label jumps to its first
+file. With a Nerd Font, `nerd_font_icons = true` (or `:set nerdfont!`) shows
+icons instead: on the labels and beside the file name in the diff. Files the guide does not place come last under "Not in
+the guide". A panel above the diff shows the
+section under the cursor, its overview and the current file's summary; on the
+first line of the diff it shows the guide's intent and every section instead,
+and the Overview row is highlighted. The guide is saved with the review.
+
+| Key | Action |
+|-----|--------|
+| `<leader>]` / `<leader>[` | Jump to the first file of the next / previous section |
+| `<leader>r` | Mark every file of the section reviewed (and move to the next unfinished section), or unmark them when all are reviewed. `r` on a section heading in the file list does the same |
+| `<leader>g` | Switch the guide off (folder order, no panel) or back on (`:guide`) |
+| `<leader>G` | Copy a request for your agent to write a guide (`:guide-copy`) |
+| `Enter` on a section heading | Jump to the section's first file |
+| `Enter` on the Overview row | Show the guide's intent and every section |
+| `g` | Go to the overview (from the diff or the file list) |
 
 ## File picker
 
@@ -324,6 +357,9 @@ In command mode,
 | `:theme` | Open the runtime theme picker (live preview; `/` filters, `Enter` keeps it for the session, `Esc` reverts) |
 | `:theme <name>` | Apply `<name>` for this session directly, without opening the picker |
 | `:focus` (`:f`) | Toggle single-file view |
+| `:guide` | Switch the guide on or off |
+| `:guide-copy` | Copy a request for your agent to write a guide |
+| `:guide-clear` | Remove the guide from the review |
 | `:stage` | Stage reviewed files (unstaged diffs only) |
 | `:vim` (`:set vim!`) / `:novim` (`:set novim`) / `:set vim` | Toggle / disable / enable vim modal editing in the comment box (overrides `comment_vim`) |
 | `:commits` (`:targets`) | Select commits to review |

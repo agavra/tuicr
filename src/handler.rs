@@ -352,6 +352,12 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
         Action::Summary => app.enter_summary_mode(),
         Action::ThemePicker => app.enter_theme_picker_mode(),
         Action::FilePicker => app.enter_file_picker_mode(),
+        Action::NextSection => app.next_guide_section(),
+        Action::PrevSection => app.prev_guide_section(),
+        Action::ToggleSectionReviewed => app.toggle_section_reviewed(),
+        Action::ToggleGuide => app.toggle_guide_view(),
+        Action::ClearGuide => app.set_guide(None),
+        Action::CopyGuideRequest => handle_copy_guide_request(app),
         Action::Version => app.set_message(format!("tuicr v{}", env!("CARGO_PKG_VERSION"))),
         Action::CheckUpdate => check_for_updates(app),
         Action::Redraw => app.request_full_redraw(),
@@ -372,6 +378,7 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
         Action::SetRelativeNumber => app.relative_line_numbers = true,
         Action::SetNoRelativeNumber => app.relative_line_numbers = false,
         Action::ToggleRelativeNumber => app.relative_line_numbers = !app.relative_line_numbers,
+        Action::ToggleNerdFontIcons => app.nerd_font_icons = !app.nerd_font_icons,
         Action::SetVim => app.set_comment_vim(true),
         Action::SetNoVim => app.set_comment_vim(false),
         Action::ToggleVim => app.toggle_comment_vim(),
@@ -690,6 +697,18 @@ fn handle_left_click(app: &mut App, pos: Position) {
                     app.jump_to_file(file_idx);
                     app.focused_panel = FocusedPanel::Diff;
                 }
+                FileTreeItem::Section { group } => {
+                    app.jump_to_guide_group(group);
+                    app.focused_panel = FocusedPanel::Diff;
+                }
+                FileTreeItem::GuideOverview => {
+                    app.go_to_guide_overview();
+                    app.focused_panel = FocusedPanel::Diff;
+                }
+                FileTreeItem::KindHeading { group, kind } => {
+                    app.jump_to_guide_kind(group, kind);
+                    app.focused_panel = FocusedPanel::Diff;
+                }
             }
         }
         return;
@@ -722,6 +741,24 @@ fn handle_left_click(app: &mut App, pos: Position) {
         app.focused_panel = FocusedPanel::Diff;
         app.move_cursor_to_annotation(idx);
         handle_diff_action(app, Action::Select);
+    }
+}
+
+fn handle_copy_guide_request(app: &mut App) {
+    let text = app.guide_request_text();
+    match copy_text_to_clipboard_with(
+        &text,
+        app.clipboard_override.as_deref(),
+        app.clipboard_command.as_deref(),
+    ) {
+        Ok(copy) => app.set_copy_status(
+            &copy,
+            format!(
+                "{} \u{00b7} paste it to your agent",
+                copy.message("Guide request")
+            ),
+        ),
+        Err(e) => app.set_warning(format!("Failed to copy the guide request: {e}")),
     }
 }
 
@@ -2009,12 +2046,26 @@ pub fn handle_file_list_action(app: &mut App, action: Action) {
                         app.jump_to_file(file_idx);
                         app.focused_panel = FocusedPanel::Diff;
                     }
+                    FileTreeItem::Section { group } => {
+                        app.jump_to_guide_group(group);
+                        app.focused_panel = FocusedPanel::Diff;
+                    }
+                    FileTreeItem::GuideOverview => {
+                        app.go_to_guide_overview();
+                        app.focused_panel = FocusedPanel::Diff;
+                    }
+                    FileTreeItem::KindHeading { group, kind } => {
+                        app.jump_to_guide_kind(group, kind);
+                        app.focused_panel = FocusedPanel::Diff;
+                    }
                 }
             }
         }
         Action::ToggleReviewed => {
             if let Some(FileTreeItem::File { file_idx, .. }) = app.get_selected_tree_item() {
                 app.toggle_reviewed_for_file_idx(file_idx, false);
+            } else if let Some(FileTreeItem::Section { group }) = app.get_selected_tree_item() {
+                app.toggle_group_reviewed(group);
             } else {
                 app.set_warning("Select a file to toggle reviewed");
             }

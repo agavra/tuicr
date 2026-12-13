@@ -216,6 +216,9 @@ fn rendered_tree(app: &App) -> Vec<(String, usize)> {
                     .to_string(),
                 *depth,
             ),
+            FileTreeItem::Section { group } => (format!("# {}", app.guide_group_title(*group)), 0),
+            FileTreeItem::GuideOverview => ("# Overview".to_string(), 0),
+            FileTreeItem::KindHeading { kind, .. } => (format!("## {}", kind.label()), 1),
         })
         .collect()
 }

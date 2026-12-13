@@ -82,6 +82,15 @@ Local and PR session slug identity (`resolve_owner_repo`): `docs/FORGES.md` F12.
 - Switching local targets (`confirm_commit_selection`, `sessions_tab_select`) saves the outgoing session via `App::save_outgoing_session` in the loaders only, after the diff fetched (not on NoChanges/failed resumes), aborting on save failure; `sessions_tab_select` re-reads the selected JSON after the loader, since the row may be the open session.
 - `clear_commit_pane` and `install_review_commits` move focus off a hidden commit pane.
 
+## Guided review (`src/app/guide.rs`, `src/model/guide.rs`, `src/ui/guide_panel.rs`)
+
+- Guide order is applied inside `sort_files_by_directory`: with `App::active_guide()` the files are stably re-sorted by `(section + 1, position)`, commit messages first, unplaced files last in folder order. Every `file_idx` loop therefore follows guide order unchanged. `guide_placements` (path → section, position) is refreshed there, so any reload or session switch picks up the session's guide.
+- `App::apply_guide_order` is the one entry for a guide change or `:guide` toggle: it captures the current file by path first, path-sorts before switching the guide off (guide order shuffled files within folders), clears expanded gaps (keyed by `file_idx`), sorts, rebuilds, then jumps back to the file by path.
+- The panel is a separate area cut from the top of the content area in `render_content_view`, never rows in the diff stream, so annotation and row-height parity are untouched. `diff_area` is the rect below it.
+- Section progress uses `file_matches_patterns` (like the title fraction); tree rows and section jumps use `file_passes_filter`.
+- `ReviewSession::guide` merges three-way like `pr_description_reviewed` and counts as review state (`has_reviewed_state`), so a guide-only session is not deleted as empty. `reload_persisted_session` re-sorts when the merged guide differs.
+- tuicr never runs an agent for a guide. `<leader>G` copies `guide_request_text()` (session, scope, file list, `guide_prompt()` and the `review guide set` command); the agent's `set` reaches the TUI through the review watch. `ReviewGuide::parse` takes the outermost `{…}` of the text it gets.
+
 ## Clipboard and export (`src/output/markdown.rs`)
 
 - `copy_method_order`: config `clipboard = [...]` replaces the per-environment order, with OSC 52 appended when omitted. Per-environment defaults: CLI.md "Environment variables"; on non-macOS, SSH (`SSH_TTY` or `SSH_CONNECTION`) and Rex use only OSC 52 (macOS keeps `pbcopy` first), since local tools would copy on the remote host. A failing method, the relay included, falls through to the next one (`first_copy_success`). The OSC 52 escape goes to `/dev/tty`, never stdout, which under `--stdout` carries only the export.

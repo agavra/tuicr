@@ -45,10 +45,16 @@ pub(super) fn render_file_list(
     // But preserve the current offset to not interfere with manual scrolling
     if app.focused_panel == FocusedPanel::Diff {
         let current_file_idx = app.diff_state.current_file_idx;
+        let overview_shown = app.is_guide_overview_shown();
         for (tree_idx, item) in visible_items.iter().enumerate() {
-            if let FileTreeItem::File { file_idx, .. } = item
-                && *file_idx == current_file_idx
-            {
+            let is_current = match item {
+                FileTreeItem::GuideOverview => overview_shown,
+                FileTreeItem::File { file_idx, .. } => {
+                    !overview_shown && *file_idx == current_file_idx
+                }
+                _ => false,
+            };
+            if is_current {
                 if app.file_list_state.selected() != tree_idx {
                     // Save current offset before changing selection
                     let current_offset = app.file_list_state.list_state.offset();
@@ -123,6 +129,61 @@ pub(super) fn file_tree_lines(app: &App, visible_items: &[FileTreeItem]) -> Vec<
                         Span::raw(format!("{label}/")),
                     ])
                 }
+                FileTreeItem::GuideOverview => {
+                    let sections = app.guide_visible_groups().len();
+                    Line::from(vec![
+                        Span::styled("\u{25c6} ", styles::dir_icon_style(&app.theme)),
+                        Span::styled(
+                            "Overview",
+                            Style::default()
+                                .fg(app.theme.fg_primary)
+                                .add_modifier(ratatui::style::Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("  {sections} sections"),
+                            styles::dim_style(&app.theme),
+                        ),
+                    ])
+                }
+                FileTreeItem::KindHeading { group, kind } => {
+                    let count = app.guide_kind_files(*group, *kind).len();
+                    let icon = kind
+                        .mark(true)
+                        .filter(|_| app.nerd_font_icons)
+                        .map(|i| format!("{i} "))
+                        .unwrap_or_default();
+                    Line::from(vec![
+                        Span::raw("  "),
+                        Span::styled(
+                            format!("{icon}{}", kind.label()),
+                            styles::dim_style(&app.theme),
+                        ),
+                        Span::styled(format!(" {count}"), styles::dim_style(&app.theme)),
+                    ])
+                }
+                FileTreeItem::Section { group } => {
+                    let (reviewed, total) = app.guide_group_progress(*group);
+                    let number = app
+                        .guide_group_number(*group)
+                        .map(|n| format!("{n}. "))
+                        .unwrap_or_default();
+                    let done = total > 0 && reviewed == total;
+                    let progress_style = if done {
+                        styles::reviewed_style(&app.theme)
+                    } else {
+                        styles::dim_style(&app.theme)
+                    };
+                    Line::from(vec![
+                        Span::styled(number, styles::dir_icon_style(&app.theme)),
+                        Span::styled(
+                            app.guide_group_title(*group),
+                            Style::default()
+                                .fg(app.theme.fg_primary)
+                                .add_modifier(ratatui::style::Modifier::BOLD),
+                        ),
+                        Span::styled(format!("  {reviewed}/{total}"), progress_style),
+                    ])
+                }
                 FileTreeItem::File { file_idx, depth } => {
                     let file = &app.diff_files[*file_idx];
                     let path = file.display_path();
@@ -137,7 +198,32 @@ pub(super) fn file_tree_lines(app: &App, visible_items: &[FileTreeItem]) -> Vec<
                     } else {
                         styles::pending_style(&app.theme)
                     };
-                    if file.is_commit_message {
+                    if app.active_guide().is_some() && !file.is_commit_message {
+                        let mut spans = vec![
+                            Span::raw("  ".repeat(*depth)),
+                            Span::styled(format!("{checkbox} "), checkbox_style),
+                        ];
+                        if !app.is_pristine_mode {
+                            let status = file.status.as_char();
+                            spans.push(Span::styled(
+                                format!("{status} "),
+                                styles::file_status_style(&app.theme, status),
+                            ));
+                        }
+                        let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+                        let parent = path
+                            .parent()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .filter(|p| !p.is_empty());
+                        spans.push(Span::raw(filename.to_string()));
+                        if let Some(parent) = parent {
+                            spans.push(Span::styled(
+                                format!("  {parent}/"),
+                                styles::dim_style(&app.theme),
+                            ));
+                        }
+                        Line::from(spans)
+                    } else if file.is_commit_message {
                         Line::from(vec![
                             Span::styled(format!("{checkbox} "), checkbox_style),
                             Span::raw(format!("  {}", path.display())),

@@ -22,6 +22,7 @@ clipboard for your agent.
 - **Generated files collapse by default.** Press `Space` to expand them in the diff.
 - **PR-style comments.** Comment on a line, a range, a file or the whole review, and suggest code changes.
 - **Review tracking.** Mark files or hunks reviewed. The marks persist across sessions.
+- **Guided reviews.** A guide splits the diff into ordered sections with an overview each. Your agent writes one and attaches it with `tuicr review guide set`; `<leader>G` copies the request to paste to it. Have a Nerd Font? `nerd_font_icons = true` marks docs and tests with icons. See [Guided review](docs/KEYBINDINGS.md#guided-review).
 - **git, jj and Mercurial.** Uncommitted changes, commit ranges, or a forge PR/MR.
 - **Two ways out.** Copy numbered, agent-ready markdown, or push a real inline review to six forges.
 

@@ -646,7 +646,7 @@ fn review_scope_label(diff_source: &DiffSource) -> String {
 /// The "Reviewing …" banner for non-pull-request scopes. `None` for the
 /// working tree, which has never carried one, and for pull requests, whose
 /// banner is emitted alongside their metadata.
-fn scope_banner(diff_source: &DiffSource) -> Option<String> {
+pub(crate) fn scope_banner(diff_source: &DiffSource) -> Option<String> {
     fn short_ids(commits: &[String]) -> String {
         commits
             .iter()

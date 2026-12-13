@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::FileKind;
 
 impl App {
     pub fn set_compact_folders(&mut self, enabled: bool) {
@@ -183,6 +184,13 @@ impl App {
             self.diff_files.extend(files);
         }
 
+        self.refresh_guide_placements();
+        if self.active_guide().is_some() {
+            let mut files = std::mem::take(&mut self.diff_files);
+            files.sort_by_cached_key(|file| self.guide_sort_key(file));
+            self.diff_files = files;
+        }
+
         if let Some(path) = current_path
             && let Some(idx) = self
                 .diff_files
@@ -290,7 +298,10 @@ impl App {
                 .iter()
                 .position(|item| match item {
                     FileTreeItem::Directory { path, .. } => path == dir_path,
-                    FileTreeItem::File { .. } => false,
+                    FileTreeItem::File { .. }
+                    | FileTreeItem::Section { .. }
+                    | FileTreeItem::GuideOverview
+                    | FileTreeItem::KindHeading { .. } => false,
                 })
             {
                 self.file_list_state.select(tree_idx);
@@ -360,6 +371,9 @@ impl App {
         } else {
             HashMap::new()
         };
+        if self.active_guide().is_some() {
+            return self.build_guide_items();
+        }
         let mut items = Vec::new();
         let mut seen_dirs: HashSet<String> = HashSet::new();
 
@@ -425,6 +439,35 @@ impl App {
             }
         }
 
+        items
+    }
+
+    /// Guide view: a heading per section, then its files flat, in guide order.
+    fn build_guide_items(&self) -> Vec<FileTreeItem> {
+        let mut items = vec![FileTreeItem::GuideOverview];
+        let mut last_group = None;
+        let mut last_kind = FileKind::Code;
+        for (file_idx, file) in self.diff_files.iter().enumerate() {
+            if !self.file_passes_filter(file) {
+                continue;
+            }
+            let group = self.guide_group(file);
+            if group == super::guide::GuideGroup::Lead {
+                items.push(FileTreeItem::File { file_idx, depth: 0 });
+                continue;
+            }
+            let kind = self.file_kind(file);
+            if last_group != Some(group) {
+                items.push(FileTreeItem::Section { group });
+                last_group = Some(group);
+                last_kind = FileKind::Code;
+            }
+            if kind != last_kind {
+                items.push(FileTreeItem::KindHeading { group, kind });
+                last_kind = kind;
+            }
+            items.push(FileTreeItem::File { file_idx, depth: 1 });
+        }
         items
     }
 
