@@ -2034,6 +2034,36 @@ fn goto_line_skips_gap_in_collapsed_reviewed_file() {
     assert_eq!(expanded_len(&app, 1), 0);
 }
 
+fn expanded_halves(app: &App, hunk_idx: usize) -> (usize, usize) {
+    let gap = GapId {
+        file_idx: 0,
+        hunk_idx,
+    };
+    (
+        app.expanded_top.get(&gap).map_or(0, |v| v.len()),
+        app.expanded_bottom.get(&gap).map_or(0, |v| v.len()),
+    )
+}
+
+#[test]
+fn goto_line_expands_down_into_gap_above_a_reviewed_hunk() {
+    let mut app = collapsed_hunk_app(1);
+    mark_hunk_reviewed(&mut app, 1);
+    // gap 1 (lines 6..=49) sits above reviewed hunk 1: only its `↓` is shown.
+    app.diff_state.cursor_line = app.line_annotations.len() - 1;
+    app.go_to_source_line(20, LineSide::New);
+    assert_eq!(expanded_halves(&app, 1), (15, 0));
+}
+
+#[test]
+fn goto_line_expands_up_into_gap_below_a_reviewed_hunk() {
+    let mut app = collapsed_hunk_app(1);
+    mark_hunk_reviewed(&mut app, 1);
+    // gap 2 (lines 55..=89) sits below reviewed hunk 1: only its `↑` is shown.
+    app.go_to_source_line(70, LineSide::New);
+    assert_eq!(expanded_halves(&app, 2), (0, 20));
+}
+
 fn gap_annotations(app: &App, hunk_idx: usize) -> Vec<AnnotatedLine> {
     let gap_id = GapId {
         file_idx: 0,
