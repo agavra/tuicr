@@ -1182,6 +1182,14 @@ impl App {
             + self.review_comments_section_height()
     }
 
+    /// Rows a drawn gap of `gap` lines takes: its expanded lines plus the
+    /// `stubs` for the rest.
+    fn gap_render_height(&self, gap_id: &GapId, gap: usize, stubs: GapStubs) -> usize {
+        let expanded = self.expanded_top.get(gap_id).map_or(0, Vec::len)
+            + self.expanded_bottom.get(gap_id).map_or(0, Vec::len);
+        expanded + stubs.rows(gap.saturating_sub(expanded)).len()
+    }
+
     pub(in crate::app) fn file_render_height(&self, file_idx: usize, file: &DiffFile) -> usize {
         // Filtered out: renders nothing, so it must occupy no render lines or
         // every cumulative offset below it would drift.
@@ -1273,12 +1281,10 @@ impl App {
 
                 let gap_id = GapId { file_idx, hunk_idx };
 
-                if gap > 0 && self.should_render_gap_before_hunk(file_idx, hunk_idx) {
-                    let top_len = self.expanded_top.get(&gap_id).map_or(0, |v| v.len());
-                    let bot_len = self.expanded_bottom.get(&gap_id).map_or(0, |v| v.len());
-                    let remaining = (gap as usize).saturating_sub(top_len + bot_len);
-                    content_lines += top_len + bot_len;
-                    content_lines += gap_annotation_line_count(hunk_idx == 0, false, remaining);
+                if gap > 0
+                    && let Some(stubs) = self.gap_stubs(&gap_id)
+                {
+                    content_lines += self.gap_render_height(&gap_id, gap as usize, stubs);
                 }
 
                 // Hunk header + diff lines
@@ -1525,16 +1531,14 @@ impl App {
                 if let Some(&total) = self.file_line_count_cache.get(&file_idx)
                     && eof_start <= total
                 {
-                    let gap = (total - eof_start + 1) as usize;
                     let eof_gap_id = GapId {
                         file_idx,
                         hunk_idx: file.hunks.len(),
                     };
-                    let top_len = self.expanded_top.get(&eof_gap_id).map_or(0, |v| v.len());
-                    let bot_len = self.expanded_bottom.get(&eof_gap_id).map_or(0, |v| v.len());
-                    let remaining = gap.saturating_sub(top_len + bot_len);
-                    content_lines += top_len + bot_len;
-                    content_lines += gap_annotation_line_count(false, true, remaining);
+                    if let Some(stubs) = self.gap_stubs(&eof_gap_id) {
+                        let gap = (total - eof_start + 1) as usize;
+                        content_lines += self.gap_render_height(&eof_gap_id, gap, stubs);
+                    }
                 }
             }
         }

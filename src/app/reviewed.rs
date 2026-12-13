@@ -662,11 +662,26 @@ impl App {
         self.revealed_reviewed_hunk = self.hunk_review_target(file_idx, hunk_idx);
     }
 
-    pub fn should_render_gap_before_hunk(&self, file_idx: usize, hunk_idx: usize) -> bool {
-        // Reviewed hunks collapse as a complete review unit: their body and
-        // adjoining hidden-context controls disappear with the header.
-        !self.should_collapse_hunk(file_idx, hunk_idx)
-            && (hunk_idx == 0 || !self.should_collapse_hunk(file_idx, hunk_idx - 1))
+    /// Which stubs the gap shows, or `None` when it is not drawn.
+    ///
+    /// The gap sits between hunk `hunk_idx - 1` (above) and hunk `hunk_idx`
+    /// (below); the end-of-file gap has no hunk below, the top-of-file gap
+    /// none above. Reviewed hunks collapse as a complete review unit: their
+    /// body and the gaps on either side disappear with the header. The
+    /// end-of-file gap is always drawn.
+    ///
+    /// Does not check whether the file itself is collapsed.
+    pub(crate) fn gap_stubs(&self, &GapId { file_idx, hunk_idx }: &GapId) -> Option<GapStubs> {
+        let hunk_count = self.diff_files.get(file_idx)?.hunks.len();
+        let is_open = |idx: usize| !self.should_collapse_hunk(file_idx, idx);
+        let above_open = hunk_idx.checked_sub(1).map(is_open);
+        let below_open = (hunk_idx < hunk_count).then(|| is_open(hunk_idx));
+        match (above_open, below_open) {
+            (Some(true), Some(true)) => Some(GapStubs::Between),
+            (None, Some(true)) => Some(GapStubs::Up),
+            (Some(_), None) => Some(GapStubs::Down),
+            _ => None,
+        }
     }
 
     pub fn toggle_hunk_reviewed(&mut self) {

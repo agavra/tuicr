@@ -234,7 +234,7 @@ impl App {
             return gap_id.hunk_idx > 0
                 && self.should_collapse_hunk(gap_id.file_idx, gap_id.hunk_idx - 1);
         }
-        !self.should_render_gap_before_hunk(gap_id.file_idx, gap_id.hunk_idx)
+        self.gap_stubs(gap_id).is_none()
     }
 
     /// Expand a gap in the given direction.
