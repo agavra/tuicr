@@ -219,9 +219,9 @@ impl App {
         }
     }
 
-    /// True when the gap's controls are not on screen: its file is collapsed
-    /// as reviewed, or a reviewed hunk beside it is. Jumping must not reveal
-    /// context there.
+    /// True when the gap's controls are not on screen: its file is collapsed,
+    /// or no open hunk touches it (see [`Self::gap_stubs`]). Jumping must not
+    /// reveal context there.
     pub(in crate::app) fn gap_is_hidden(&self, gap_id: &GapId) -> bool {
         if self.should_collapse_file(gap_id.file_idx) {
             return true;

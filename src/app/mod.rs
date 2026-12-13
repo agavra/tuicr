@@ -199,16 +199,17 @@ pub enum ExpandDirection {
 ///
 /// A gap's `↓` expander belongs to the hunk above it, its `↑` expander to
 /// the hunk below it.
-/// See [`App::gap_stubs`].
+/// A collapsed (reviewed) hunk takes its expander with it, so the stubs
+/// depend on which neighbours are open. See [`App::gap_stubs`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GapStubs {
-    /// Only a hunk below: the top of the file. `N lines hidden` (when
-    /// large), then `↑`.
+    /// Only the hunk below is open: the top of the file, or a gap under a
+    /// collapsed hunk. `N lines hidden` (when large), then `↑`.
     Up,
-    /// Hunks on both sides. `↓`, `N lines hidden`, `↑` when large, else one `↕`.
+    /// Both hunks are open. `↓`, `N lines hidden`, `↑` when large, else one `↕`.
     Between,
-    /// Only a hunk above: the end of the file. `↓`, then `N lines hidden`
-    /// (when large).
+    /// Only the hunk above is open: the end of the file, or a gap over a
+    /// collapsed hunk. `↓`, then `N lines hidden` (when large).
     Down,
 }
 
@@ -345,6 +346,7 @@ pub enum GapCursorHit {
 
 /// Describes what a rendered line represents - built once and used for O(1) cursor queries
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub enum AnnotatedLine {
     /// A rendered line of [`App::pr_info`] content
     PrInfoLine { line_idx: usize },

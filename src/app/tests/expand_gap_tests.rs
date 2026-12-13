@@ -583,7 +583,9 @@ fn should_fold_reviewed_hunk_body() {
     app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
     app.toggle_hunk_reviewed();
 
-    assert_eq!(app.total_lines(), before - 4);
+    // The three body lines fold; the small gap keeps hunk 1's expander, now `↑`
+    // instead of `↕`, so the row count there does not change.
+    assert_eq!(app.total_lines(), before - 3);
     assert!(!app.line_annotations.iter().any(|line| {
         matches!(
             line,
@@ -594,24 +596,10 @@ fn should_fold_reviewed_hunk_body() {
             }
         )
     }));
-    assert!(!app.line_annotations.iter().any(|line| {
-        matches!(
-            line,
-            AnnotatedLine::Expander {
-                gap_id: GapId {
-                    file_idx: 0,
-                    hunk_idx: 1
-                },
-                ..
-            } | AnnotatedLine::HiddenLines {
-                gap_id: GapId {
-                    file_idx: 0,
-                    hunk_idx: 1
-                },
-                ..
-            }
-        )
-    }));
+    assert_eq!(
+        gap_annotations(&app, 1),
+        vec![expander_row(1, ExpandDirection::Up)]
+    );
     assert!(app.line_annotations.iter().any(|line| {
         matches!(
             line,
@@ -2046,20 +2034,116 @@ fn goto_line_skips_gap_in_collapsed_reviewed_file() {
     assert_eq!(expanded_len(&app, 1), 0);
 }
 
-#[test]
-fn goto_line_skips_gap_before_a_reviewed_hunk() {
-    let mut app = collapsed_hunk_app(1);
-    mark_hunk_reviewed(&mut app, 1);
-    app.go_to_source_line(20, LineSide::New); // gap 1: before reviewed hunk 1
-    assert_eq!(expanded_len(&app, 1), 0);
+fn gap_annotations(app: &App, hunk_idx: usize) -> Vec<AnnotatedLine> {
+    let gap_id = GapId {
+        file_idx: 0,
+        hunk_idx,
+    };
+    app.line_annotations
+        .iter()
+        .filter(|annotation| {
+            matches!(
+                annotation,
+                AnnotatedLine::Expander { gap_id: g, .. }
+                | AnnotatedLine::HiddenLines { gap_id: g, .. }
+                | AnnotatedLine::ExpandedContext { gap_id: g, .. } if *g == gap_id
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+fn expander_row(hunk_idx: usize, direction: ExpandDirection) -> AnnotatedLine {
+    AnnotatedLine::Expander {
+        gap_id: GapId {
+            file_idx: 0,
+            hunk_idx,
+        },
+        direction,
+    }
+}
+
+fn hidden_row(hunk_idx: usize, count: usize) -> AnnotatedLine {
+    AnnotatedLine::HiddenLines {
+        gap_id: GapId {
+            file_idx: 0,
+            hunk_idx,
+        },
+        count,
+    }
+}
+
+fn context_row(hunk_idx: usize, line_idx: usize) -> AnnotatedLine {
+    AnnotatedLine::ExpandedContext {
+        gap_id: GapId {
+            file_idx: 0,
+            hunk_idx,
+        },
+        line_idx,
+    }
 }
 
 #[test]
-fn goto_line_skips_gap_after_a_reviewed_hunk() {
+fn should_keep_up_expander_below_a_reviewed_hunk() {
+    // given - hunks at 1, 50 and 90 of a 200-line file
+    let mut app = collapsed_hunk_app(1);
+    // when
+    mark_hunk_reviewed(&mut app, 0);
+    // then - the gap keeps hunk 1's `↑`, drops reviewed hunk 0's `↓`
+    assert_eq!(
+        gap_annotations(&app, 1),
+        vec![hidden_row(1, 44), expander_row(1, ExpandDirection::Up)]
+    );
+    assert_eq!(app.total_lines(), app.line_annotations.len());
+}
+
+#[test]
+fn should_keep_down_expander_above_a_reviewed_hunk() {
     let mut app = collapsed_hunk_app(1);
     mark_hunk_reviewed(&mut app, 1);
-    app.go_to_source_line(70, LineSide::New); // gap 2: after reviewed hunk 1
-    assert_eq!(expanded_len(&app, 2), 0);
+    assert_eq!(
+        gap_annotations(&app, 1),
+        vec![expander_row(1, ExpandDirection::Down), hidden_row(1, 44)]
+    );
+    assert_eq!(
+        gap_annotations(&app, 2),
+        vec![hidden_row(2, 35), expander_row(2, ExpandDirection::Up)]
+    );
+    assert_eq!(app.total_lines(), app.line_annotations.len());
+}
+
+#[test]
+fn should_hide_gap_between_two_reviewed_hunks() {
+    let mut app = collapsed_hunk_app(1);
+    mark_hunk_reviewed(&mut app, 0);
+    mark_hunk_reviewed(&mut app, 1);
+    assert_eq!(gap_annotations(&app, 1), vec![]);
+    assert_eq!(
+        gap_annotations(&app, 2),
+        vec![hidden_row(2, 35), expander_row(2, ExpandDirection::Up)]
+    );
+    assert_eq!(app.total_lines(), app.line_annotations.len());
+}
+
+#[test]
+fn should_keep_expanded_context_beside_a_reviewed_hunk() {
+    // given - both halves of gap 1 partly expanded
+    let mut app = collapsed_hunk_app(1);
+    let gap = GapId {
+        file_idx: 0,
+        hunk_idx: 1,
+    };
+    app.expand_gap(gap.clone(), ExpandDirection::Down, Some(3))
+        .unwrap();
+    app.expand_gap(gap, ExpandDirection::Up, Some(4)).unwrap();
+    // when
+    mark_hunk_reviewed(&mut app, 0);
+    // then - loaded lines stay, so the hidden count still adds up
+    let mut expected: Vec<_> = (0..3).map(|idx| context_row(1, idx)).collect();
+    expected.extend([hidden_row(1, 37), expander_row(1, ExpandDirection::Up)]);
+    expected.extend((3..7).map(|idx| context_row(1, idx)));
+    assert_eq!(gap_annotations(&app, 1), expected);
+    assert_eq!(app.total_lines(), app.line_annotations.len());
 }
 
 #[test]

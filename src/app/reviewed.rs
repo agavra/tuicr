@@ -666,9 +666,10 @@ impl App {
     ///
     /// The gap sits between hunk `hunk_idx - 1` (above) and hunk `hunk_idx`
     /// (below); the end-of-file gap has no hunk below, the top-of-file gap
-    /// none above. Reviewed hunks collapse as a complete review unit: their
-    /// body and the gaps on either side disappear with the header. The
-    /// end-of-file gap is always drawn.
+    /// none above. A collapsed hunk hides only its own expander, so the open
+    /// neighbour keeps its way into the hidden lines. The gap disappears once
+    /// no open hunk touches it, except the end-of-file gap, which is always
+    /// drawn.
     ///
     /// Does not check whether the file itself is collapsed.
     pub(crate) fn gap_stubs(&self, &GapId { file_idx, hunk_idx }: &GapId) -> Option<GapStubs> {
@@ -678,8 +679,8 @@ impl App {
         let below_open = (hunk_idx < hunk_count).then(|| is_open(hunk_idx));
         match (above_open, below_open) {
             (Some(true), Some(true)) => Some(GapStubs::Between),
-            (None, Some(true)) => Some(GapStubs::Up),
-            (Some(_), None) => Some(GapStubs::Down),
+            (Some(true), _) | (Some(false), None) => Some(GapStubs::Down),
+            (_, Some(true)) => Some(GapStubs::Up),
             _ => None,
         }
     }
