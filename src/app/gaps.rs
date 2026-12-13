@@ -232,18 +232,7 @@ impl App {
     /// or no open hunk touches it (see [`Self::gap_stubs`]). Jumping must not
     /// reveal context there.
     pub(in crate::app) fn gap_is_hidden(&self, gap_id: &GapId) -> bool {
-        if self.should_collapse_file(gap_id.file_idx) {
-            return true;
-        }
-        let Some(file) = self.diff_files.get(gap_id.file_idx) else {
-            return true;
-        };
-        if gap_id.hunk_idx >= file.hunks.len() {
-            // EOF gap: hidden along with the last hunk.
-            return gap_id.hunk_idx > 0
-                && self.should_collapse_hunk(gap_id.file_idx, gap_id.hunk_idx - 1);
-        }
-        self.gap_stubs(gap_id).is_none()
+        self.should_collapse_file(gap_id.file_idx) || self.gap_stubs(gap_id).is_none()
     }
 
     /// Expand a gap in the given direction.

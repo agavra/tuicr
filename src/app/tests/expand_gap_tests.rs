@@ -2156,6 +2156,22 @@ fn should_hide_gap_between_two_reviewed_hunks() {
 }
 
 #[test]
+fn should_hide_eof_gap_below_a_reviewed_last_hunk() {
+    let mut app = collapsed_hunk_app(1);
+    assert_eq!(
+        gap_annotations(&app, 3),
+        vec![expander_row(3, ExpandDirection::Down), hidden_row(3, 106)]
+    );
+    mark_hunk_reviewed(&mut app, 2);
+    assert_eq!(gap_annotations(&app, 3), vec![]);
+    assert_eq!(
+        gap_annotations(&app, 2),
+        vec![expander_row(2, ExpandDirection::Down), hidden_row(2, 35)]
+    );
+    assert_eq!(app.total_lines(), app.line_annotations.len());
+}
+
+#[test]
 fn should_keep_expanded_context_beside_a_reviewed_hunk() {
     // given - both halves of gap 1 partly expanded
     let mut app = collapsed_hunk_app(1);

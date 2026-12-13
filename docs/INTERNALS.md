@@ -50,7 +50,7 @@ Subsystem invariants, loaded on demand from `AGENTS.md`. Cross-cutting rules and
 - Detection is memoized per attributes root (`generated_root`) and display path (`generated_probed`); changing roots, including to no matching checkout, clears both caches. Reload also clears them. `-attr` or `attr=false` on either attribute wins. Uses `Repository::open`, not `discover`, so an hg or non-colocated jj root never reads an enclosing repo's attributes. PR mode reads the local checkout's attributes, if any.
 
 **Context gaps** (`GapStubs`, `src/app/mod.rs`): a gap's `↓` expander belongs to the hunk above it and its `↑` expander to the hunk below it.
-- `App::gap_stubs` is the single predicate for which stubs (expander and hidden-lines rows) a gap shows (top-of-file, between hunks and end-of-file), used by annotations, both renderers, height math and `gap_is_hidden`. A collapsed (`R`) hunk drops only its own expander; a gap between hunks disappears once no open hunk touches it, while the end-of-file gap is always drawn. `GapStubs::rows` lists the rows, so every consumer draws the same shape.
+- `App::gap_stubs` is the single predicate for which stubs (expander and hidden-lines rows) a gap shows (top-of-file, between hunks and end-of-file), used by annotations, both renderers, height math and `gap_is_hidden`. A collapsed (`R`) hunk drops only its own expander; the gap disappears once no open hunk touches it. `GapStubs::rows` lists the rows, so every consumer draws the same shape.
 - Lines already expanded into a gap stay drawn beside a collapsed hunk, so the `N lines hidden` count still adds up. A `:N` jump into a gap beside a collapsed hunk expands from the open neighbour.
 
 - All files become one `Vec<Line>` sliced by `scroll_offset`.

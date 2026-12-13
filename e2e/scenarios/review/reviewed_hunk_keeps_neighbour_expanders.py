@@ -2,7 +2,7 @@
 # Marking a hunk reviewed (R) hides only the gap controls that belong to it. The hidden lines between it and an open
 # neighbour stay, along with the neighbour's expander: a reviewed upper hunk keeps "N lines hidden" and the lower hunk's
 # "↑ expand"; a reviewed lower hunk keeps the upper hunk's "↓ expand" and "N lines hidden". Only a gap between two
-# reviewed hunks disappears.
+# reviewed hunks (or after a reviewed last hunk) disappears.
 import re
 
 from e2e import Scenario, Tui, repos, scenario
@@ -46,6 +46,8 @@ def main(s: Scenario) -> None:
     tui.keys("R").wait_gone("row 60 CHANGED").wait_for(rf"✓ {SECOND}")
     rows = gap_rows(tui, FIRST, rf"✓ {SECOND}")[-2:]
     assert rows == both_open[:2], f"gap above a reviewed hunk: {rows}"
+    # The end-of-file gap belongs to the reviewed last hunk alone, so it goes with it.
+    tui.reject(r"37 lines hidden")
 
     # Both reviewed: the gap between them belongs to neither open hunk and disappears.
     tui.keys("g", "]").wait_for(rf"▶ +{FIRST}")

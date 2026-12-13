@@ -2397,4 +2397,40 @@ mod tests {
             assert_eq!(app.diff_row_to_annotation.len(), computed_rows, "{mode:?}");
         }
     }
+
+    #[test]
+    fn should_drop_eof_gap_below_a_reviewed_last_hunk() {
+        let mut app = section_app();
+        app.expanded_top.clear();
+        app.expanded_bottom.clear();
+        let idx = code_idx(&app);
+        let file = app.diff_files[idx].clone();
+        let last_idx = file.hunks.len() - 1;
+        let last = &file.hunks[last_idx];
+        app.file_line_count_cache
+            .insert(idx, last.new_start + last.new_count + 50);
+        let eof_rows = |app: &App| {
+            let mut lines = Vec::new();
+            let mut line_idx = 0;
+            crate::ui::diff_view::append_eof_gap(
+                app,
+                &mut lines,
+                &mut line_idx,
+                0,
+                (0, 1000),
+                &file,
+                idx,
+                |_, _, _| panic!("no expansions"),
+            );
+            line_idx
+        };
+        assert_eq!(eof_rows(&app), 2, "↓ and hidden lines");
+        let key = file.hunk_review_key(last_idx).unwrap();
+        app.session
+            .get_file_mut(file.display_path())
+            .unwrap()
+            .reviewed_hunks
+            .insert(key);
+        assert_eq!(eof_rows(&app), 0);
+    }
 }
