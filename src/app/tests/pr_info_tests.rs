@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::app::{App, DiffSource, InputMode, PullRequestDiffSource};
+use crate::app::{App, DiffSource, InputMode, PullRequestDiffSource, TargetTab};
 use crate::forge::remote_comments::{RemoteCommentSide, RemoteReviewComment, RemoteReviewThread};
 use crate::forge::traits::{
     ForgeRepository, PrSessionKey, PullRequestCheckStatus, PullRequestDetails, PullRequestInfo,
@@ -146,6 +146,22 @@ fn build_pr_app() -> App {
     app.pr_info = Some(sample_pr_info());
     app.rebuild_annotations();
     app
+}
+
+#[test]
+fn should_take_the_pr_url_from_the_open_pr() {
+    let mut app = build_pr_app();
+    assert_eq!(
+        app.pr_url_in_view(),
+        Some("https://github.com/owner/repo/pull/42")
+    );
+    // The selector's Local tab still means the open PR.
+    app.input_mode = InputMode::CommitSelect;
+    app.target_tab = TargetTab::Local;
+    assert_eq!(
+        app.pr_url_in_view(),
+        Some("https://github.com/owner/repo/pull/42")
+    );
 }
 
 #[test]
@@ -571,4 +587,156 @@ fn should_reuse_pr_info_rows_until_width_metadata_or_theme_changes() {
     assert_eq!(pr_info_display_lines(&app).len(), 1, "reviewed collapses");
     app.session.pr_description_reviewed = false;
     assert!(pr_info_display_lines(&app).len() > 1, "expands again");
+}
+
+/// Rows of the PR-info panel and the cursor moved to the first one showing `text`.
+fn cursor_to_pr_info_row(app: &mut App, text: &str) {
+    let rows = crate::ui::pr_info_panel::pr_info_display_lines(app);
+    let row = rows
+        .iter()
+        .position(|line| line.to_string().contains(text))
+        .unwrap_or_else(|| panic!("no PR-info row shows {text:?}"));
+    app.diff_state.cursor_line = row;
+}
+
+fn link_urls(app: &App) -> Vec<String> {
+    app.links_at_cursor().into_iter().map(|l| l.url).collect()
+}
+
+#[test]
+fn should_find_the_links_on_the_cursor_line_of_the_description() {
+    let mut info = sample_pr_info();
+    info.details.body =
+        "Intro\n\n![shot](https://x.test/shot.png)\n\n[a](https://x.test/a) and https://x.test/b"
+            .to_string();
+    let mut app = build_pr_app();
+    app.pr_info = Some(info);
+    app.diff_state.viewport_width = 80;
+    app.rebuild_annotations();
+
+    cursor_to_pr_info_row(&mut app, "\u{1f4f7} shot");
+    assert_eq!(link_urls(&app), ["https://x.test/shot.png"]);
+
+    cursor_to_pr_info_row(&mut app, "and https://x.test/b");
+    assert_eq!(link_urls(&app), ["https://x.test/a", "https://x.test/b"]);
+
+    cursor_to_pr_info_row(&mut app, "Intro");
+    assert!(link_urls(&app).is_empty());
+
+    // The title row offers every link of the description.
+    app.diff_state.cursor_line = 0;
+    assert_eq!(link_urls(&app).len(), 3);
+}
+
+#[test]
+fn should_find_the_links_on_the_cursor_row_of_a_comment_box() {
+    let mut info = sample_pr_info();
+    info.issue_comments[0].body = "see ![bug](https://x.test/bug.png)\nno link here".to_string();
+    let mut app = build_pr_app();
+    app.pr_info = Some(info);
+    app.diff_state.viewport_width = 80;
+    app.rebuild_annotations();
+    let top = app
+        .line_annotations
+        .iter()
+        .position(|line| matches!(line, crate::app::AnnotatedLine::IssueComment { .. }))
+        .expect("issue comment rows");
+
+    app.diff_state.cursor_line = top + 1;
+    assert_eq!(link_urls(&app), ["https://x.test/bug.png"]);
+    app.diff_state.cursor_line = top + 2;
+    assert!(link_urls(&app).is_empty());
+    // A border row offers every link of the comment.
+    app.diff_state.cursor_line = top;
+    assert_eq!(link_urls(&app), ["https://x.test/bug.png"]);
+}
+
+/// Remote boxes show one row per body line under a header row.
+#[test]
+fn should_find_the_links_on_the_cursor_row_of_a_remote_review_summary() {
+    use crate::forge::remote_comments::{RemoteReviewState, RemoteReviewSummary};
+
+    let mut app = build_pr_app();
+    app.forge_review_summaries.push(RemoteReviewSummary {
+        id: "review".into(),
+        author: Some("erin".into()),
+        body: "no link here\nsee ![bug](https://x.test/bug.png)".into(),
+        state: RemoteReviewState::Commented,
+        created_at: None,
+        url: String::new(),
+    });
+    app.rebuild_annotations();
+    let header = app
+        .line_annotations
+        .iter()
+        .position(|line| {
+            matches!(
+                line,
+                crate::app::AnnotatedLine::RemoteReviewSummaryLine { .. }
+            )
+        })
+        .expect("review summary rows");
+
+    app.diff_state.cursor_line = header + 1;
+    assert!(link_urls(&app).is_empty());
+    app.diff_state.cursor_line = header + 2;
+    assert_eq!(link_urls(&app), ["https://x.test/bug.png"]);
+    // The header and footer rows offer every link of the summary.
+    for row in [header, header + 3] {
+        app.diff_state.cursor_line = row;
+        assert_eq!(link_urls(&app), ["https://x.test/bug.png"], "row {row}");
+    }
+}
+
+#[test]
+fn should_choose_among_several_links_and_list_every_pr_link() {
+    let mut info = sample_pr_info();
+    info.details.body = "[a](https://x.test/a) and https://x.test/b".to_string();
+    info.issue_comments[0].body = "![bug](https://x.test/bug.png)".to_string();
+    let mut app = build_pr_app();
+    app.pr_info = Some(info);
+    app.diff_state.viewport_width = 80;
+    app.rebuild_annotations();
+    cursor_to_pr_info_row(&mut app, "and https://x.test/b");
+
+    app.open_link_at_cursor();
+    assert_eq!(app.input_mode, InputMode::LinkPicker);
+    assert_eq!(app.link_picker.links.len(), 2);
+    app.move_link_picker_selection(5);
+    assert_eq!(
+        app.link_picker.selected, 1,
+        "the selection stays on the list"
+    );
+    app.move_link_picker_selection(-5);
+    assert_eq!(app.link_picker.selected, 0);
+    app.close_link_picker();
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(app.link_picker.links.is_empty());
+
+    app.list_links();
+    let urls: Vec<&str> = app
+        .link_picker
+        .links
+        .iter()
+        .map(|l| l.url.as_str())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://x.test/a",
+            "https://x.test/b",
+            "https://x.test/bug.png"
+        ]
+    );
+}
+
+#[test]
+fn should_say_so_when_the_pr_has_no_links() {
+    let mut app = build_pr_app();
+    app.list_links();
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(
+        app.message.as_ref().map(|m| m.content.as_str()),
+        Some("No links in the PR description or comments")
+    );
 }

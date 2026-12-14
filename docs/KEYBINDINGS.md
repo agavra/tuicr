@@ -196,6 +196,9 @@ The title shows the selected comment's position and the total (`Comments · 17/3
 | `e` | Open focused file in `$EDITOR` |
 | `y` | Copy review to clipboard |
 | `Y` | Copy the comment at cursor to clipboard |
+| `<leader>y` | Copy the open PR URL to clipboard (PR mode, also `:copy-url`) |
+| `<leader>o` | Open the open PR in the default browser (PR mode, also `:open-url`) |
+| `<leader>x` | Open the link or image on the cursor's line of the PR description or a comment in the default browser |
 
 Pasting text (bracketed paste) outside a text input opens a comment the way
 `c` does and fills it with the pasted text, so voice-to-text tools that paste
@@ -212,6 +215,15 @@ In PR review, `r` with the cursor anywhere on the PR description marks the
 description reviewed and collapses it to its `═══ ✓ PR #N title` row; `r` on that
 row expands it again. The mark is saved with the session like a file's reviewed
 mark (`:w`), carries over when the PR gets new commits, and `:clear` resets it.
+
+Images in the PR description and in comments show as `📷 <alt text>` (their file
+name when they have no alt text): markdown `![alt](url)`, the `<img>` tags
+GitHub's uploader writes, and a `https://github.com/user-attachments/assets/…`
+link alone on its line. `<leader>x` (vim's `gx`, but `g` alone goes to the top)
+opens the image or link on the cursor's line in the default browser; with several
+on the line a chooser lists them (`j` / `k` select, `Enter` opens, `Esc` closes).
+On a comment's border, or the description's title and status rows, it offers
+every link of that text. `:links` offers every link of the PR at once.
 
 Files marked `linguist-generated` or `gitlab-generated` in `.gitattributes` start
 collapsed to their header, labelled `[generated]`. `Space` in the diff expands or
@@ -319,6 +331,8 @@ In command mode,
 | `:clipq` | Copy review to clipboard and quit without saving, like `:q!` (stays open when nothing was copied) |
 | `:file <path>` | Write the same review to `<path>`, replacing any file there (`~/` means home) |
 | `:copy-url` | Copy the open PR URL to clipboard (PR mode) |
+| `:open-url` | Open the open PR in the default browser (PR mode) |
+| `:links` | Choose a link or image of the PR description, its comments and the shown review threads to open in the default browser |
 | `:summary` | Show all pending local-draft comments; `j`/`k` select, `dd` deletes, and `Enter` jumps |
 | `:diff` | Toggle diff view (unified / side-by-side) |
 | `:theme` | Open the runtime theme picker (live preview; `/` filters, `Enter` keeps it for the session, `Esc` reverts) |
@@ -435,6 +449,7 @@ retry); GitHub rejects an empty request-changes review, so it needs a comment th
 | `r` | In Pull Requests tab, cycle all open PRs / PRs requesting your review (the `pr_search` query on GitHub when set) / (GitHub) PRs requesting you by name |
 | `a` | In Sessions tab, show or hide saved reviews holding no progress |
 | `dd` | In Sessions tab, delete the saved review under the cursor (asks to confirm) |
+| `Y` / `O` | In Pull Requests tab, copy / open the highlighted PR's URL (`:copy-url` / `:open-url` there do the same) |
 | `Esc` | Return to the diff |
 | `:q` | Quit |
 

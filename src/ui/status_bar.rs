@@ -363,6 +363,11 @@ pub(crate) fn key_hints(app: &App, context: KeyContext) -> String {
             (&[A::EnterSearchMode], "filter"),
             (&[A::ExitMode], "cancel"),
         ],
+        KeyContext::LinkPicker => &[
+            (&down_up, "move"),
+            (&[A::Select], "open"),
+            (&[A::ExitMode], "cancel"),
+        ],
         KeyContext::Global => &[],
     };
     hint_line(app, context, items)
@@ -483,6 +488,7 @@ pub fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
             InputMode::SubmitActionPicker => " SUBMIT ".to_string(),
             InputMode::ThemePicker => " THEME ".to_string(),
             InputMode::FilePicker => " FILES ".to_string(),
+            InputMode::LinkPicker => " LINKS ".to_string(),
         };
 
         let mode_span = Span::styled(mode_str, styles::mode_style(theme));

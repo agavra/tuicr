@@ -35,6 +35,7 @@ pub enum KeyContext {
     Targets,
     ThemePicker,
     FilePicker,
+    LinkPicker,
 }
 
 impl KeyContext {
@@ -56,6 +57,7 @@ impl KeyContext {
         KeyContext::Targets,
         KeyContext::ThemePicker,
         KeyContext::FilePicker,
+        KeyContext::LinkPicker,
     ];
 
     /// The name used in config tables (`[keys.file-tree]`).
@@ -78,6 +80,7 @@ impl KeyContext {
             KeyContext::Targets => "targets",
             KeyContext::ThemePicker => "theme-picker",
             KeyContext::FilePicker => "file-picker",
+            KeyContext::LinkPicker => "link-picker",
         }
     }
 
@@ -209,6 +212,10 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     B::new(K::Normal, "<leader><*-f>", A::ToggleSingleFileView),
     B::new(K::Normal, "<leader><*-n>", A::ToggleRelativeNumber),
     B::new(K::Normal, "<leader><*-p>", A::FilePicker),
+    B::new(K::Normal, "<leader><*-y>", A::CopyUrl),
+    B::new(K::Normal, "<leader><*-o>", A::OpenUrl),
+    // `gx` in vim, but `g` alone already goes to the top.
+    B::new(K::Normal, "<leader><*-x>", A::OpenLink),
     // The tree claims these; the diff keeps `i` = edit comment, `e` = edit file.
     B::new(K::FileTree, "i", A::FileTreeFilterInclude),
     B::new(K::FileTree, "e", A::FileTreeFilterExclude),
@@ -337,6 +344,9 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     B::new(K::Targets, "r", A::TogglePrReviewRequestedFilter),
     // Sessions-tab only; the other tabs ignore these in their dispatch.
     B::new(K::Targets, "a", A::SessionsTabToggleShowEmpty),
+    // The highlighted PR on the Pull Requests tab, like gh-dash.
+    B::new(K::Targets, "<*-Y>", A::CopyUrl),
+    B::new(K::Targets, "<*-O>", A::OpenUrl),
     // In the target selector `dd` deletes the saved review under the cursor,
     // not a comment.
     B::new(K::Targets, "dd", A::SessionsTabDelete),
@@ -359,6 +369,13 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     B::new(K::FilePicker, "<CR>", A::Select),
     B::new(K::FilePicker, "/", A::EnterSearchMode),
     B::new(K::FilePicker, "<Esc>", A::ExitMode),
+    B::new(K::LinkPicker, "j", A::CursorDown(1)),
+    B::new(K::LinkPicker, "<Down>", A::CursorDown(1)),
+    B::new(K::LinkPicker, "k", A::CursorUp(1)),
+    B::new(K::LinkPicker, "<Up>", A::CursorUp(1)),
+    B::new(K::LinkPicker, "<CR>", A::Select),
+    B::new(K::LinkPicker, "<Esc>", A::ExitMode),
+    B::new(K::LinkPicker, "q", A::ExitMode),
 ];
 
 /// Outcome of feeding one key into [`Keymap::resolve`].

@@ -1,4 +1,4 @@
-"""Shared flows: open a review, a fake clipboard, a minimal PATH."""
+"""Shared flows: open a review, a fake clipboard and URL opener, a minimal PATH."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from . import repos
 from .core import TIMEOUT
 from .tui import Tui
-from .waits import wait_file
+from .waits import wait_cmd, wait_file
 
 if TYPE_CHECKING:
     from .core import Scenario
@@ -58,6 +58,32 @@ class FakeClipboard:
     def text(self, timeout: float = TIMEOUT) -> str:
         """Wait for, then return, what the fake clipboard received."""
         return wait_file(self.path, timeout).read_text()
+
+
+class FakeOpener:
+    """`open` and `xdg-open` that record their arguments, first on the child's PATH, so opening a URL launches no
+    browser. Create it BEFORE starting tuicr; `urls(n)` waits until n URLs were opened and returns them all."""
+
+    def __init__(self, s: Scenario, name: str | None = None) -> None:
+        d = s.path_of(name or s.name)
+        self.path = d / "opened.txt"
+        bindir = d / "openbin"
+        bindir.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            self.path.unlink()
+        for b in ("open", "xdg-open"):
+            f = bindir / b
+            f.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{self.path}"\n')
+            f.chmod(f.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        s.pre_path.insert(0, str(bindir))
+
+    def urls(self, count: int = 1, timeout: float = TIMEOUT) -> list[str]:
+        """Wait until `count` URLs were opened, then return every URL opened so far."""
+        wait_cmd(timeout, lambda: len(self._lines()) >= count)
+        return self._lines()
+
+    def _lines(self) -> list[str]:
+        return self.path.read_text().splitlines() if self.path.exists() else []
 
 
 class GitCalls:

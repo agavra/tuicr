@@ -236,6 +236,7 @@ context. A config binding wins over a built-in binding in the same context.
 | `targets`         | `global` | The review target selector (commits, PRs, sessions) |
 | `theme-picker`    | `global` | The `:theme` picker                                 |
 | `file-picker`     | `global` | The `<leader>p` file picker                         |
+| `link-picker`     | `global` | The link chooser of `<leader>x` and `:links`        |
 | `submit-picker`   | `global` | The bare `:submit` action picker                    |
 | `submit-resolver` | `global` | The unmappable-comments step of `:submit`           |
 | `submit-confirm`  | `global` | The final `:submit` confirmation                    |
@@ -330,6 +331,9 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `export-force-quit`       | Copy the review to the clipboard and quit without saving           | `:clipq`                        |
 | `copy-comment`            | Copy the comment at cursor                                         |                                 |
 | `copy-url`                | Copy the pull request URL (PR mode)                                | `:copy-url`                     |
+| `open-url`                | Open the pull request in the browser (PR mode)                     | `:open-url`                     |
+| `open-link`               | Open the link or image on the cursor's line in the browser         |                                 |
+| `links`                   | Choose a link of the PR description or comments to open            | `:links`                        |
 | `clear`                   | Clear comments and reviewed marks                                  | `:clear`                        |
 | `clear-comments`          | Clear comments                                                     | `:clearc`                       |
 | `search`                  | Search (filter in lists)                                           |                                 |

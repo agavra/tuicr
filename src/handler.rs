@@ -306,6 +306,7 @@ fn dispatch_once(app: &mut App, invocation: Invocation) {
         InputMode::SubmitActionPicker => handle_submit_action_picker_action(app, action),
         InputMode::ThemePicker => handle_theme_picker_action(app, action),
         InputMode::FilePicker => handle_file_picker_action(app, action),
+        InputMode::LinkPicker => handle_link_picker_action(app, action),
         InputMode::Normal => handle_normal_action(app, action),
     }
 }
@@ -345,6 +346,9 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
             }
         }
         Action::CopyUrl => handle_copy_pr_url(app),
+        Action::OpenUrl => handle_open_pr_url(app),
+        Action::OpenLink => app.open_link_at_cursor(),
+        Action::ListLinks => app.list_links(),
         Action::ClearAll => app.clear_comments(ClearScope::CommentsAndReviewed),
         Action::ClearComments => app.clear_comments(ClearScope::CommentsOnly),
         Action::ToggleHelp => app.toggle_help(),
@@ -725,19 +729,37 @@ fn handle_left_click(app: &mut App, pos: Position) {
     }
 }
 
+/// The URL of the pull request in view, or `None` after warning that
+/// `:{command}` has none to act on.
+fn pr_url_or_warn(app: &mut App, command: &str) -> Option<String> {
+    if let Some(url) = app.pr_url_in_view() {
+        return Some(url.to_string());
+    }
+    if app.pr_tab_in_view() {
+        app.set_warning("No pull request under the cursor");
+    } else {
+        app.set_warning(format!(":{command} only applies in PR mode"));
+    }
+    None
+}
+
+fn handle_open_pr_url(app: &mut App) {
+    if let Some(url) = pr_url_or_warn(app, "open-url") {
+        app.open_url(&url);
+    }
+}
+
 fn handle_copy_pr_url(app: &mut App) {
-    let app::DiffSource::PullRequest(pr) = &app.diff_source else {
-        app.set_warning(":copy-url only applies in PR mode");
+    let Some(url) = pr_url_or_warn(app, "copy-url") else {
         return;
     };
-    let url = pr.url.clone();
 
     match copy_text_to_clipboard_with(
         &url,
         app.clipboard_override.as_deref(),
         app.clipboard_command.as_deref(),
     ) {
-        Ok(copy) => app.set_copy_status(&copy, copy.message("PR URL")),
+        Ok(copy) => app.set_copy_status(&copy, copy.message(&url)),
         Err(e) => app.set_warning(format!("Failed to copy PR URL: {e}")),
     }
 }
@@ -2426,6 +2448,17 @@ pub fn handle_submit_action_picker_action(app: &mut App, action: Action) {
     }
 }
 
+/// Handle actions in the link chooser (`InputMode::LinkPicker`).
+pub fn handle_link_picker_action(app: &mut App, action: Action) {
+    match action {
+        Action::CursorDown(n) => app.move_link_picker_selection(n as isize),
+        Action::CursorUp(n) => app.move_link_picker_selection(-(n as isize)),
+        Action::Select => app.confirm_link_picker(),
+        Action::ExitMode => app.close_link_picker(),
+        _ => {}
+    }
+}
+
 /// Handle actions in the final submit confirmation modal.
 pub fn handle_submit_confirm_action(app: &mut App, action: Action) {
     match action {
@@ -2526,8 +2559,9 @@ mod command_tests {
     }
 
     #[test]
-    fn parses_copy_url_command() {
+    fn parses_copy_and_open_url_commands() {
         assert_eq!(runs("copy-url"), Some(Action::CopyUrl.into()));
+        assert_eq!(runs("open-url"), Some(Action::OpenUrl.into()));
     }
 
     #[test]

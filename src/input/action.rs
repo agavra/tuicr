@@ -83,6 +83,13 @@ pub enum Action {
     ExportQuit,
     Reload,
     CopyUrl,
+    /// Open the pull request in the default browser (`:open-url`).
+    OpenUrl,
+    /// Open the link or image on the cursor's line of the PR description or
+    /// a comment (`<leader>x`).
+    OpenLink,
+    /// Choose among every link of the PR description and comments (`:links`).
+    ListLinks,
     /// Clear comments and reviewed marks.
     ClearAll,
     ClearComments,
@@ -414,6 +421,9 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::ExportForceQuit, "export-force-quit", Ignore, "Copy the review to the clipboard and quit without saving").cmd(&["clipq"]),
     spec(A::CopyCommentAtCursor, "copy-comment", Ignore, "Copy the comment at cursor"),
     spec(A::CopyUrl, "copy-url", Ignore, "Copy the pull request URL (PR mode)").cmd(&["copy-url"]),
+    spec(A::OpenUrl, "open-url", Ignore, "Open the pull request in the browser (PR mode)").cmd(&["open-url"]),
+    spec(A::OpenLink, "open-link", Ignore, "Open the link or image on the cursor's line in the browser"),
+    spec(A::ListLinks, "links", Ignore, "Choose a link of the PR description or comments to open").cmd(&["links"]),
     spec(A::ClearAll, "clear", Ignore, "Clear comments and reviewed marks").cmd(&["clear"]),
     spec(A::ClearComments, "clear-comments", Ignore, "Clear comments").cmd(&["clearc"]),
     // Search

@@ -259,9 +259,79 @@ fn wait_with_stdin(
     Ok(output)
 }
 
+/// Open `url` in the system's default browser and return without waiting.
+///
+/// Only `http://` and `https://` URLs are accepted, so a link can never name a
+/// local file or program. The URL reaches the opener as a single argument,
+/// never through a shell, and the opener gets no access to the terminal.
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    let argv = opener_argv(url)?;
+    let mut child = Command::new(argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Reap the opener when it exits so it does not linger as a zombie.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// The command `open_url` runs for `url`.
+fn opener_argv(url: &str) -> std::io::Result<Vec<&str>> {
+    let web = url.split_once("://").is_some_and(|(scheme, rest)| {
+        !rest.is_empty()
+            && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+    });
+    if !web {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not an http(s) URL",
+        ));
+    }
+    Ok(if cfg!(target_os = "macos") {
+        vec!["open", url]
+    } else if cfg!(windows) {
+        // `cmd /c start` would parse `&` in the URL as a command separator.
+        vec!["rundll32", "url.dll,FileProtocolHandler", url]
+    } else {
+        vec!["xdg-open", url]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opener_receives_the_url_as_one_argument() {
+        let url = "https://github.com/octo/demo/pull/1?a=1&b=$(id)";
+        let argv = opener_argv(url).unwrap();
+        assert_eq!(argv.last(), Some(&url));
+        assert_eq!(argv.iter().filter(|arg| arg.contains("octo")).count(), 1);
+    }
+
+    #[test]
+    fn opener_accepts_http_and_https_in_any_case() {
+        for url in ["http://example.com", "HTTPS://example.com/x"] {
+            assert!(opener_argv(url).is_ok(), "{url} was rejected");
+        }
+    }
+
+    #[test]
+    fn open_url_rejects_anything_but_a_web_url() {
+        for url in [
+            "file:///etc/passwd",
+            "/Applications/Calculator.app",
+            "javascript:alert(1)",
+            "-a Calculator",
+            "https://",
+            "",
+        ] {
+            let err = open_url(url).expect_err(url);
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{url}");
+        }
+    }
 
     #[cfg(unix)]
     #[test]
