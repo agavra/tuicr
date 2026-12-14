@@ -14,9 +14,10 @@ use crate::theme::Theme;
 use crate::ui::comment_panel;
 use crate::ui::diff_view::{
     FileBody, append_eof_gap, append_file_preamble, append_gap_and_hunk_header,
-    apply_horizontal_scroll, comment_box_row, comment_type_presentation, cursor_indicator,
-    diff_stat_title, line_number_cell, paint_cursor_line_highlight, paint_visual_selection_overlay,
-    populate_row_to_annotation, scroll_comment_input_into_view, skip_comment_box, stage_cell,
+    apply_horizontal_scroll, comment_box_row, comment_input_presentation, comment_presentation,
+    cursor_indicator, diff_stat_title, line_number_cell, paint_cursor_line_highlight,
+    paint_visual_selection_overlay, populate_row_to_annotation, scroll_comment_input_into_view,
+    skip_comment_box, stage_cell,
 };
 use crate::ui::styles;
 use crate::ui::text_utils::{
@@ -366,7 +367,6 @@ struct SideBySideContext<'a> {
     // Comment input state for inline editing
     comment_input_mode: bool,
     comment_line: Option<(u32, LineSide)>,
-    comment_type: crate::model::CommentType,
     comment_buffer: &'a str,
     comment_cursor: usize,
     comment_line_range: Option<LineRange>,
@@ -467,7 +467,6 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         lineno_width: lw,
         comment_input_mode,
         comment_line: app.comment_line,
-        comment_type: app.comment_type.clone(),
         comment_buffer: &app.comment_buffer,
         comment_cursor: app.comment_cursor,
         comment_line_range: app.comment_line_range.map(|(r, _)| r),
@@ -1082,15 +1081,12 @@ fn render_context_line_side_by_side(
     let mut cursor_info_out: Option<SideBySideCursorInfo> = None;
     // A context row exists on both sides, so comments anchored to either
     // line number render beneath it (Old first, matching unified mode).
+    // Remote threads come before local drafts, so a reply renders under them.
     for (line_no, side) in [
         (diff_line.old_lineno, LineSide::Old),
         (diff_line.new_lineno, LineSide::New),
     ] {
         let Some(line_no) = line_no else { continue };
-        let (next_idx, cursor_info) =
-            add_comments_to_line(line_no, line_comments, side, ctx, file_idx, line_idx, lines);
-        line_idx = next_idx;
-        cursor_info_out = cursor_info_out.or(cursor_info);
         if let Some(file) = ctx.app.diff_files.get(file_idx) {
             line_idx = add_remote_threads_to_line(
                 line_no,
@@ -1101,6 +1097,10 @@ fn render_context_line_side_by_side(
                 lines,
             );
         }
+        let (next_idx, cursor_info) =
+            add_comments_to_line(line_no, line_comments, side, ctx, file_idx, line_idx, lines);
+        line_idx = next_idx;
+        cursor_info_out = cursor_info_out.or(cursor_info);
     }
 
     (line_idx, cursor_info_out)
@@ -1272,6 +1272,16 @@ fn render_deletion_addition_pair_side_by_side(
         if let Some(del_line) = del_opt
             && let Some(old_ln) = del_line.old_lineno
         {
+            if let Some(file) = ctx.app.diff_files.get(file_idx) {
+                line_idx = add_remote_threads_to_line(
+                    old_ln,
+                    LineSide::Old,
+                    ctx,
+                    file.display_path(),
+                    line_idx,
+                    lines,
+                );
+            }
             let (new_line_idx, cursor_info) = add_comments_to_line(
                 old_ln,
                 line_comments,
@@ -1285,22 +1295,22 @@ fn render_deletion_addition_pair_side_by_side(
             if cursor_info.is_some() {
                 cursor_info_out = cursor_info;
             }
-            if let Some(file) = ctx.app.diff_files.get(file_idx) {
-                line_idx = add_remote_threads_to_line(
-                    old_ln,
-                    LineSide::Old,
-                    ctx,
-                    file.display_path(),
-                    line_idx,
-                    lines,
-                );
-            }
         }
 
         // Add comments for addition
         if let Some(add_line) = add_opt
             && let Some(new_ln) = add_line.new_lineno
         {
+            if let Some(file) = ctx.app.diff_files.get(file_idx) {
+                line_idx = add_remote_threads_to_line(
+                    new_ln,
+                    LineSide::New,
+                    ctx,
+                    file.display_path(),
+                    line_idx,
+                    lines,
+                );
+            }
             let (new_line_idx, cursor_info) = add_comments_to_line(
                 new_ln,
                 line_comments,
@@ -1313,16 +1323,6 @@ fn render_deletion_addition_pair_side_by_side(
             line_idx = new_line_idx;
             if cursor_info.is_some() {
                 cursor_info_out = cursor_info;
-            }
-            if let Some(file) = ctx.app.diff_files.get(file_idx) {
-                line_idx = add_remote_threads_to_line(
-                    new_ln,
-                    LineSide::New,
-                    ctx,
-                    file.display_path(),
-                    line_idx,
-                    lines,
-                );
             }
         }
     }
@@ -1411,6 +1411,16 @@ fn render_standalone_addition_side_by_side(
     // Add comments if any
     let mut cursor_info_out: Option<SideBySideCursorInfo> = None;
     if let Some(new_ln) = diff_line.new_lineno {
+        if let Some(file) = ctx.app.diff_files.get(file_idx) {
+            line_idx = add_remote_threads_to_line(
+                new_ln,
+                LineSide::New,
+                ctx,
+                file.display_path(),
+                line_idx,
+                lines,
+            );
+        }
         let (new_line_idx, cursor_info) = add_comments_to_line(
             new_ln,
             line_comments,
@@ -1422,16 +1432,6 @@ fn render_standalone_addition_side_by_side(
         );
         line_idx = new_line_idx;
         cursor_info_out = cursor_info;
-        if let Some(file) = ctx.app.diff_files.get(file_idx) {
-            line_idx = add_remote_threads_to_line(
-                new_ln,
-                LineSide::New,
-                ctx,
-                file.display_path(),
-                line_idx,
-                lines,
-            );
-        }
     }
 
     (line_idx, cursor_info_out)
@@ -1471,6 +1471,16 @@ fn render_commit_message_line_side_by_side(
 
     let mut cursor_info_out: Option<SideBySideCursorInfo> = None;
     if let Some(new_ln) = diff_line.new_lineno {
+        if let Some(file) = ctx.app.diff_files.get(file_idx) {
+            line_idx = add_remote_threads_to_line(
+                new_ln,
+                LineSide::New,
+                ctx,
+                file.display_path(),
+                line_idx,
+                lines,
+            );
+        }
         let (new_line_idx, cursor_info) = add_comments_to_line(
             new_ln,
             line_comments,
@@ -1482,16 +1492,6 @@ fn render_commit_message_line_side_by_side(
         );
         line_idx = new_line_idx;
         cursor_info_out = cursor_info;
-        if let Some(file) = ctx.app.diff_files.get(file_idx) {
-            line_idx = add_remote_threads_to_line(
-                new_ln,
-                LineSide::New,
-                ctx,
-                file.display_path(),
-                line_idx,
-                lines,
-            );
-        }
     }
 
     (line_idx, cursor_info_out)
@@ -1710,10 +1710,11 @@ fn add_comments_to_line(
                     // Render inline input instead
                     let line_range = ctx
                         .comment_line_range
-                        .or_else(|| Some(LineRange::single(line_num)));
+                        .or_else(|| Some(LineRange::single(line_num)))
+                        .filter(|_| ctx.app.comment_reply_to.is_none());
                     let (input_lines, cursor_info) = comment_panel::format_comment_input_lines(
                         ctx.theme,
-                        comment_type_presentation(ctx.app, &ctx.comment_type),
+                        comment_input_presentation(ctx.app),
                         ctx.comment_buffer,
                         ctx.comment_cursor,
                         line_range,
@@ -1756,7 +1757,8 @@ fn add_comments_to_line(
                 } else {
                     let line_range = comment
                         .line_range
-                        .or_else(|| Some(LineRange::single(line_num)));
+                        .or_else(|| Some(LineRange::single(line_num)))
+                        .filter(|_| comment.reply_to.is_none());
                     let box_top_row = line_idx;
                     let rows = App::comment_display_lines(comment, ctx.panel_width);
                     // The bar is recorded either way: it is painted above the
@@ -1766,7 +1768,7 @@ fn add_comments_to_line(
                     } else {
                         let comment_lines = comment_panel::format_comment_lines(
                             ctx.theme,
-                            comment_type_presentation(ctx.app, &comment.comment_type),
+                            comment_presentation(ctx.app, comment),
                             &comment.content,
                             line_range,
                             ctx.panel_width.saturating_sub(1),
@@ -1799,10 +1801,11 @@ fn add_comments_to_line(
     if is_line_comment_mode && ctx.editing_comment_id.is_none() {
         let line_range = ctx
             .comment_line_range
-            .or_else(|| Some(LineRange::single(line_num)));
+            .or_else(|| Some(LineRange::single(line_num)))
+            .filter(|_| ctx.app.comment_reply_to.is_none());
         let (input_lines, cursor_info) = comment_panel::format_comment_input_lines(
             ctx.theme,
-            comment_type_presentation(ctx.app, &ctx.comment_type),
+            comment_input_presentation(ctx.app),
             ctx.comment_buffer,
             ctx.comment_cursor,
             line_range,

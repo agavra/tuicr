@@ -223,6 +223,8 @@ pub enum Action {
     MarkPrReady,
     /// Convert the open PR back to draft (`:draft`), after a confirm.
     MarkPrDraft,
+    /// Reply to the remote review thread at the cursor (`:reply`).
+    ReplyToThread,
     CommentsUnresolved,
     CommentsAll,
     CommentsHide,
@@ -473,6 +475,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::SubmitDraft, "submit-draft", Ignore, "Push a pending (draft) review").cmd(&["submit draft"]),
     spec(A::MarkPrReady, "mark-ready", Ignore, "Mark the pull request ready for review (PR mode)").cmd(&["ready"]),
     spec(A::MarkPrDraft, "mark-draft", Ignore, "Convert the pull request back to draft (PR mode)").cmd(&["draft"]),
+    spec(A::ReplyToThread, "reply", Ignore, "Reply to the review thread at cursor (GitHub PR mode)").cmd(&["reply"]),
     spec(A::Summary, "summary", Ignore, "List pending comments").cmd(&["summary"]),
     spec(A::ThemePicker, "theme-picker", Ignore, "Pick a theme").cmd(&["theme"]),
     spec(A::CommentsUnresolved, "comments-unresolved", Ignore, "Show unresolved remote comments (PR mode)").cmd(&["comments unresolved"]),

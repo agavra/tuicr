@@ -944,6 +944,7 @@ fn make_in_flight(
     SubmitInFlightState {
         event,
         mappable,
+        replies: Vec::new(),
         summary_comment_ids: Vec::new(),
         review_comment_ids: Vec::new(),
         moved_to_summary_count,
@@ -2295,6 +2296,7 @@ fn should_let_request_changes_retry_bare_on_bitbucket_and_azure() {
 struct CapabilityBackend {
     can_delete: bool,
     can_set_draft: bool,
+    replies: bool,
 }
 
 impl crate::forge::traits::ForgeBackend for CapabilityBackend {
@@ -2348,6 +2350,9 @@ impl crate::forge::traits::ForgeBackend for CapabilityBackend {
     }
     fn can_set_draft_state(&self) -> bool {
         self.can_set_draft
+    }
+    fn supports_thread_replies(&self) -> bool {
+        self.replies
     }
 }
 
@@ -2803,4 +2808,102 @@ fn should_drop_a_draft_state_failure_for_a_pr_that_is_no_longer_open() {
     app.poll_pr_draft_state_events();
     assert!(app.pr_draft_state_rx.is_none());
     assert!(app.message.is_none());
+}
+
+/// Press a single plain key through the key handler.
+fn press(app: &mut App, c: char) {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    crate::handler::handle_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+}
+
+/// `app_with_remote_draft` on a forge that can (or cannot) reply to threads.
+fn app_with_remote_thread(replies: bool) -> App {
+    let mut app = app_with_remote_draft(false, 0);
+    app.forge_backend = Some(Box::new(CapabilityBackend {
+        replies,
+        ..Default::default()
+    }));
+    app
+}
+
+#[test]
+fn should_draft_a_reply_under_the_thread_and_submit_it_into_that_thread() {
+    // given the cursor on a remote thread of a forge that can reply
+    let mut app = app_with_remote_thread(true);
+    // when `c` is pressed and the reply saved
+    press(&mut app, 'c');
+    assert_eq!(app.input_mode, InputMode::Comment);
+    assert_eq!(
+        app.comment_reply_to,
+        Some(crate::model::ThreadReplyTarget {
+            thread_id: "thread-1".to_string(),
+            author: Some("alice".to_string()),
+        })
+    );
+    app.comment_buffer = "thanks".to_string();
+    app.save_comment();
+
+    // then it is a draft at the thread's anchor, naming the thread
+    let stored = &app.session.files[&PathBuf::from("src/lib.rs")].line_comments[&10];
+    assert_eq!(stored.len(), 1);
+    let reply = stored[0].clone();
+    assert_eq!(reply.content, "thanks");
+    assert_eq!(reply.side, Some(LineSide::New));
+    assert_eq!(reply.commit_id, None);
+    assert_eq!(
+        reply.reply_to.as_ref().map(|t| t.thread_id.as_str()),
+        Some("thread-1")
+    );
+    // rendered under the thread
+    let last_thread_row = app
+        .line_annotations
+        .iter()
+        .rposition(|a| matches!(a, AnnotatedLine::RemoteThreadLine { .. }))
+        .unwrap();
+    let reply_row = app
+        .line_annotations
+        .iter()
+        .position(|a| matches!(a, AnnotatedLine::LineComment { .. }))
+        .unwrap();
+    assert!(last_thread_row < reply_row);
+
+    // and :submit sends it as a reply, not as a new inline comment
+    app.start_submit(SubmitEvent::Comment);
+    let state = app.submit_state.as_ref().expect("submit state");
+    assert!(state.mappable.is_empty());
+    assert_eq!(
+        state.replies,
+        vec![crate::forge::submit::ThreadReply {
+            thread_id: "thread-1".to_string(),
+            body: "thanks".to_string(),
+            comment_id: reply.id.clone(),
+        }]
+    );
+
+    // and a successful submit locks it like any posted draft
+    let mut in_flight = make_in_flight(SubmitEvent::Comment, &[], "abcdef0123", 0);
+    in_flight.replies = state.replies.clone();
+    app.apply_submit_success(&in_flight, &make_response(9, "", "COMMENTED"));
+    assert!(app.session.files[&PathBuf::from("src/lib.rs")].line_comments[&10][0].is_locked());
+}
+
+#[test]
+fn should_say_replies_are_unsupported_on_a_forge_that_cannot_reply() {
+    let mut app = app_with_remote_thread(false);
+    press(&mut app, 'c');
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(message(&app), "Replies are not supported for GitHub");
+}
+
+#[test]
+fn should_ask_for_a_thread_when_reply_runs_off_one() {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    app.enter_command_mode();
+    app.command_buffer.push_str("reply");
+    crate::handler::handle_command_action(&mut app, crate::input::Action::SubmitInput);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(
+        message(&app),
+        "Move cursor to a review thread to reply to it"
+    );
 }

@@ -185,7 +185,7 @@ The title shows the selected comment's position and the total (`Comments · 17/3
 | `r` | Toggle file reviewed (on the PR description: mark it reviewed and collapse it to one row) |
 | `R` | Toggle hunk reviewed |
 | `Space` | Expand / collapse the file under the cursor, independent of reviewed/generated status (diff panel; no effect in single-file view) |
-| `c` | Add line comment (on a file or hunk header it asks you to move to a diff line; use `C` for a file comment) |
+| `c` | Add line comment (on a file or hunk header it asks you to move to a diff line; use `C` for a file comment); on a GitHub review thread, reply to it |
 | `C` | Add file comment |
 | `<leader>c` | Add review comment |
 | `v` / `V` | Enter visual mode for range comments |
@@ -207,6 +207,14 @@ or a prompt (`:`, `/`, the file-tree, theme-picker and file-picker filters) is
 open, the text goes there.
 A paste also cancels a half-typed key sequence (`z`, `Z`, `d`, the leader, a
 count, or a first `Ctrl+C`), so the key after it can't finish one.
+
+In GitHub PR review, `c` (or `:reply`) on any row of a review thread drafts a reply to that
+thread; the editor title names the thread's author (`Add [reply to @alice]`). The draft is saved
+with the session like any comment and shows under the thread as `[pending reply to @alice]`, where
+`i` edits and `dd` deletes it. `:submit` posts it as a reply in that thread, inside the submitted
+review (`:submit draft` leaves it in the pending review). The export marks it with
+`(reply to @alice)` after its location. Other forges answer `c` on a thread with
+"Replies are not supported for <forge>".
 
 In PR review, `r` with the cursor anywhere on the PR description marks the
 description reviewed and collapses it to its `═══ ✓ PR #N title` row; `r` on that
@@ -336,6 +344,7 @@ In command mode,
 | `:submit draft` | Submit a Draft (pending) review |
 | `:ready` | Mark the open draft PR ready for review, after a confirmation (Gerrit: clear work in progress) |
 | `:draft` | Convert the open PR back to a draft, after a confirmation (Gerrit: mark work in progress) |
+| `:reply` | Reply to the GitHub review thread at the cursor (same as `c` on it) |
 | `:comments unresolved` | Show unresolved remote comments (PR mode, default) |
 | `:comments all` | Show all remote comments including resolved and outdated |
 | `:comments hide` | Hide remote comments in PR mode |

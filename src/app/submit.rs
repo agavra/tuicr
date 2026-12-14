@@ -25,7 +25,7 @@ impl App {
     ) {
         use crate::forge::submit::{
             CommentAnchor, InlineComment, ResolverAction, SubmitContext, UnmappableItem,
-            UnmappableReason, map_comment,
+            UnmappableReason, map_comment, map_reply,
         };
 
         let DiffSource::PullRequest(pr) = &self.diff_source else {
@@ -74,7 +74,34 @@ impl App {
 
         let mut mappable: Vec<InlineComment> = Vec::new();
         let mut unmappable: Vec<UnmappableItem> = Vec::new();
-        let mut total_local_drafts = 0_usize;
+
+        // Replies go into their threads, wherever those are displayed; they
+        // stay local drafts on a forge that cannot post them.
+        let mut reply_drafts: Vec<&Comment> = if self
+            .forge_backend
+            .as_deref()
+            .is_some_and(|backend| backend.supports_thread_replies())
+        {
+            self.session
+                .review_comments
+                .iter()
+                .chain(
+                    self.session
+                        .files
+                        .values()
+                        .flat_map(|review| review.line_comments.values().flatten()),
+                )
+                .filter(|comment| comment.reply_to.is_some() && !comment.is_locked())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        reply_drafts.sort_by_key(|comment| comment.created_at);
+        let replies: Vec<_> = reply_drafts
+            .into_iter()
+            .filter_map(|comment| map_reply(comment, submit_ctx))
+            .collect();
+        let mut total_local_drafts = replies.len();
 
         // Walk file-level and line comments in display order. Review-level
         // comments (session.review_comments) are NOT inline-mapped; they
@@ -101,7 +128,10 @@ impl App {
             keys.sort();
             for key in keys {
                 for comment in &review.line_comments[key] {
-                    if comment.is_locked() || !self.comment_visible(comment) {
+                    if comment.is_locked()
+                        || comment.reply_to.is_some()
+                        || !self.comment_visible(comment)
+                    {
                         continue;
                     }
                     total_local_drafts += 1;
@@ -172,7 +202,11 @@ impl App {
         };
         if !bare_allowed
             && total_local_drafts == 0
-            && !self.session.review_comments.iter().any(|c| !c.is_locked())
+            && !self
+                .session
+                .review_comments
+                .iter()
+                .any(|c| !c.is_locked() && c.reply_to.is_none())
         {
             self.set_warning("Nothing to submit — no local-draft comments");
             return;
@@ -184,6 +218,7 @@ impl App {
             event,
             mappable,
             unmappable,
+            replies,
             resolver_choices,
             resolver_cursor: 0,
             commit_id,
@@ -375,6 +410,7 @@ impl App {
         let in_flight = SubmitInFlightState {
             event: state.event,
             mappable: state.mappable.clone(),
+            replies: state.replies.clone(),
             summary_comment_ids,
             review_comment_ids,
             moved_to_summary_count: summary_items.len(),
@@ -400,6 +436,7 @@ impl App {
         let head_sha = in_flight.head_sha_snapshot.clone();
         let event = in_flight.event;
         let mappable = in_flight.mappable.clone();
+        let replies = in_flight.replies.clone();
         let commit_id = state.commit_id.clone();
         let base_commit_id = state.base_commit_id.clone();
         let forge_options = self.forge_backend_options;
@@ -414,7 +451,7 @@ impl App {
                 pr_number.to_string(),
             );
             let (result, partial) = match backend.get_pull_request(target) {
-                Ok(details) => match backend.create_review(
+                Ok(details) => match backend.create_review_with_replies(
                     &details,
                     CreateReviewRequest {
                         event,
@@ -423,6 +460,7 @@ impl App {
                         body: &body,
                         comments: &mappable,
                     },
+                    &replies,
                 ) {
                     Ok(response) => (Ok(response), SubmitReceipts::default()),
                     Err(e) => {
@@ -454,7 +492,7 @@ impl App {
             .session
             .review_comments
             .iter()
-            .filter(|c| !c.is_locked())
+            .filter(|c| !c.is_locked() && c.reply_to.is_none())
             .cloned()
             .collect();
         let ids = unlocked.iter().map(|c| c.id.clone()).collect();
@@ -540,6 +578,7 @@ impl App {
                 .filter(|c| partial.comment_ids.contains(&c.comment_id))
                 .cloned()
                 .collect(),
+            replies: Vec::new(),
             summary_comment_ids: Vec::new(),
             review_comment_ids: Vec::new(),
             ..in_flight.clone()
@@ -698,6 +737,7 @@ impl App {
             .mappable
             .iter()
             .map(|c| c.comment_id.as_str())
+            .chain(in_flight.replies.iter().map(|r| r.comment_id.as_str()))
             .chain(in_flight.summary_comment_ids.iter().map(String::as_str))
             .chain(in_flight.review_comment_ids.iter().map(String::as_str))
             .collect();

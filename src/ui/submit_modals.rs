@@ -194,6 +194,9 @@ pub fn render_submit_confirm(frame: &mut Frame, app: &App) {
         )));
     }
     lines.push(Line::from(format!("Inline: {n}", n = state.mappable.len())));
+    if !state.replies.is_empty() {
+        lines.push(Line::from(format!("Replies: {n}", n = state.replies.len())));
+    }
     lines.push(Line::from(format!("Moved to summary: {moved_count}")));
     lines.push(Line::from(format!("Omitted: {omit_count}")));
     lines.push(Line::from(format!("Body: {body_summary}")));
@@ -271,7 +274,7 @@ fn body_summary_label(app: &App, moved_count: usize) -> String {
         .session
         .review_comments
         .iter()
-        .filter(|c| !c.is_locked())
+        .filter(|c| !c.is_locked() && c.reply_to.is_none())
         .count();
     match (review_level, moved_count) {
         (0, 0) => "empty".to_string(),
@@ -543,6 +546,7 @@ mod tests {
                     )
                 })
                 .collect(),
+            replies: Vec::new(),
             resolver_choices: vec![ResolverAction::MoveToSummary; n],
             resolver_cursor: n - 1,
             commit_id: "abcdef0123".to_string(),
@@ -576,6 +580,7 @@ mod tests {
                     UnmappableReason::BinaryFile,
                 ),
             ],
+            replies: Vec::new(),
             resolver_choices: vec![ResolverAction::MoveToSummary, ResolverAction::MoveToSummary],
             resolver_cursor: 0,
             commit_id: "abcdef0123".to_string(),
@@ -623,6 +628,7 @@ mod tests {
                     UnmappableReason::FileLevelNoAnchor,
                 ),
             ],
+            replies: Vec::new(),
             resolver_choices: vec![ResolverAction::MoveToSummary, ResolverAction::MoveToSummary],
             resolver_cursor: 0,
             commit_id: "abcdef0123".to_string(),
@@ -651,6 +657,7 @@ mod tests {
                 "n",
                 UnmappableReason::FileLevelNoAnchor,
             )],
+            replies: Vec::new(),
             resolver_choices: vec![ResolverAction::Omit],
             resolver_cursor: 0,
             commit_id: "abcdef0123".to_string(),
@@ -669,6 +676,7 @@ mod tests {
             event: SubmitEvent::Comment,
             mappable: vec![inline(11), inline(12)],
             unmappable: Vec::new(),
+            replies: Vec::new(),
             resolver_choices: Vec::new(),
             resolver_cursor: 0,
             commit_id: "abcdef0123".to_string(),
@@ -710,6 +718,7 @@ mod tests {
             event: SubmitEvent::Comment,
             mappable: vec![inline(11)],
             unmappable: Vec::new(),
+            replies: Vec::new(),
             resolver_choices: Vec::new(),
             resolver_cursor: 0,
             commit_id: "abcdef0123".to_string(),
@@ -757,6 +766,7 @@ mod tests {
             event: SubmitEvent::RequestChanges,
             mappable: vec![inline(11)],
             unmappable: Vec::new(),
+            replies: Vec::new(),
             resolver_choices: Vec::new(),
             resolver_cursor: 0,
             commit_id: "abcdef0123".to_string(),
@@ -778,6 +788,7 @@ mod tests {
             event: SubmitEvent::Draft,
             mappable: vec![inline(11)],
             unmappable: Vec::new(),
+            replies: Vec::new(),
             resolver_choices: Vec::new(),
             resolver_cursor: 0,
             commit_id: "abcdef0123".to_string(),
@@ -800,6 +811,7 @@ mod tests {
             event: SubmitEvent::Draft,
             mappable: vec![inline(11)],
             unmappable: Vec::new(),
+            replies: Vec::new(),
             resolver_choices: Vec::new(),
             resolver_cursor: 0,
             commit_id: "abcdef0123".to_string(),
@@ -837,6 +849,7 @@ mod tests {
                     UnmappableReason::FileLevelNoAnchor,
                 ),
             ],
+            replies: Vec::new(),
             resolver_choices: vec![ResolverAction::MoveToSummary, ResolverAction::Omit],
             resolver_cursor: 0,
             commit_id: "abcdef0123".to_string(),
@@ -861,6 +874,7 @@ mod tests {
                 body,
                 UnmappableReason::FileLevelNoAnchor,
             )],
+            replies: Vec::new(),
             resolver_choices: vec![ResolverAction::Omit],
             resolver_cursor: 0,
             commit_id: "abcdef0123".to_string(),

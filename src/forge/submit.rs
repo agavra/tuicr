@@ -178,6 +178,28 @@ pub struct InlineComment {
     pub comment_id: String,
 }
 
+/// A local draft reply ready to be posted into an existing forge review
+/// thread (`Comment::reply_to`). It needs no diff anchor: the thread has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadReply {
+    /// `RemoteReviewThread::id` of the thread the reply goes into.
+    pub thread_id: String,
+    pub body: String,
+    /// Source `Comment.id`, for the lifecycle writes after a successful submit.
+    pub comment_id: String,
+}
+
+/// The reply `comment` posts, with the same `[TYPE]` prefix an inline comment
+/// gets; `None` when it is not a reply.
+pub fn map_reply(comment: &Comment, ctx: SubmitContext<'_>) -> Option<ThreadReply> {
+    let target = comment.reply_to.as_ref()?;
+    Some(ThreadReply {
+        thread_id: target.thread_id.clone(),
+        body: build_inline_body(comment, false, ctx),
+        comment_id: comment.id.clone(),
+    })
+}
+
 /// Why the mapper could not produce an inline comment for a given local
 /// `Comment`. Used by the resolver UI to explain the choice to the user and
 /// to seed the "Unplaced comments" summary section.
@@ -1243,6 +1265,28 @@ mod tests {
             }
             other => panic!("expected Inline, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn should_map_a_reply_to_its_thread_with_the_type_prefix() {
+        let mut comment = note("done");
+        assert_eq!(
+            map_reply(&comment, ctx_of(&default_config(), &test_comment_types())),
+            None
+        );
+        comment.reply_to = Some(crate::model::ThreadReplyTarget {
+            thread_id: "PRRT_1".to_string(),
+            author: None,
+        });
+        let reply = map_reply(&comment, ctx_of(&default_config(), &test_comment_types()));
+        assert_eq!(
+            reply,
+            Some(ThreadReply {
+                thread_id: "PRRT_1".to_string(),
+                body: "[NOTE] done".to_string(),
+                comment_id: comment.id.clone(),
+            })
+        );
     }
 
     // build_review_body

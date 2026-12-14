@@ -16,8 +16,8 @@ use crate::theme::Theme;
 use crate::ui::comment_panel;
 use crate::ui::diff_view::{
     FileBody, append_eof_gap, append_file_preamble, append_gap_and_hunk_header,
-    apply_horizontal_scroll, comment_box_visible, comment_type_presentation, cursor_indicator,
-    diff_stat_title, paint_cursor_line_highlight, paint_unified_diff_rows_with,
+    apply_horizontal_scroll, comment_box_visible, comment_input_presentation, comment_presentation,
+    cursor_indicator, diff_stat_title, paint_cursor_line_highlight, paint_unified_diff_rows_with,
     paint_visual_selection_overlay, populate_row_to_annotation, push_comment_bar,
     scroll_comment_input_into_view, skip_comment_box, unified_line_bg_style,
 };
@@ -349,6 +349,19 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             && file_idx == app.diff_state.current_file_idx
                             && app.comment_line == Some((old_ln, LineSide::Old));
 
+                        // Remote review threads anchored at this old-side line come
+                        // first, so a local draft (a reply included) renders under them.
+                        render_remote_threads_for_anchor(
+                            &mut lines,
+                            &mut line_idx,
+                            current_line_idx,
+                            app,
+                            path,
+                            old_ln,
+                            LineSide::Old,
+                            &mut comment_bars,
+                        );
+
                         if let Some(comments) = line_comments.get(&old_ln) {
                             for comment in comments {
                                 if comment.side == Some(LineSide::Old)
@@ -362,11 +375,12 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         let line_range = app
                                             .comment_line_range
                                             .map(|(r, _)| r)
-                                            .or_else(|| Some(LineRange::single(old_ln)));
+                                            .or_else(|| Some(LineRange::single(old_ln)))
+                                            .filter(|_| app.comment_reply_to.is_none());
                                         let (input_lines, cursor_info) =
                                             comment_panel::format_comment_input_lines(
                                                 &app.theme,
-                                                comment_type_presentation(app, &app.comment_type),
+                                                comment_input_presentation(app),
                                                 &app.comment_buffer,
                                                 app.comment_cursor,
                                                 line_range,
@@ -418,7 +432,8 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                     } else {
                                         let line_range = comment
                                             .line_range
-                                            .or_else(|| Some(LineRange::single(old_ln)));
+                                            .or_else(|| Some(LineRange::single(old_ln)))
+                                            .filter(|_| comment.reply_to.is_none());
                                         let box_top_row = line_idx;
                                         let rows = App::comment_display_lines(
                                             comment,
@@ -436,10 +451,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         } else {
                                             let comment_lines = comment_panel::format_comment_lines(
                                                 &app.theme,
-                                                comment_type_presentation(
-                                                    app,
-                                                    &comment.comment_type,
-                                                ),
+                                                comment_presentation(app, comment),
                                                 &comment.content,
                                                 line_range,
                                                 comment_width,
@@ -473,28 +485,17 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             }
                         }
 
-                        // Render remote review threads anchored at this old-side line.
-                        render_remote_threads_for_anchor(
-                            &mut lines,
-                            &mut line_idx,
-                            current_line_idx,
-                            app,
-                            path,
-                            old_ln,
-                            LineSide::Old,
-                            &mut comment_bars,
-                        );
-
                         // Render inline input for new line comment (old side)
                         if is_line_comment_mode && app.editing_comment_id.is_none() {
                             let line_range = app
                                 .comment_line_range
                                 .map(|(r, _)| r)
-                                .or_else(|| Some(LineRange::single(old_ln)));
+                                .or_else(|| Some(LineRange::single(old_ln)))
+                                .filter(|_| app.comment_reply_to.is_none());
                             let (input_lines, cursor_info) =
                                 comment_panel::format_comment_input_lines(
                                     &app.theme,
-                                    comment_type_presentation(app, &app.comment_type),
+                                    comment_input_presentation(app),
                                     &app.comment_buffer,
                                     app.comment_cursor,
                                     line_range,
@@ -536,6 +537,19 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             && file_idx == app.diff_state.current_file_idx
                             && app.comment_line == Some((new_ln, LineSide::New));
 
+                        // Remote review threads anchored at this new-side line come
+                        // first, so a local draft (a reply included) renders under them.
+                        render_remote_threads_for_anchor(
+                            &mut lines,
+                            &mut line_idx,
+                            current_line_idx,
+                            app,
+                            path,
+                            new_ln,
+                            LineSide::New,
+                            &mut comment_bars,
+                        );
+
                         if let Some(comments) = line_comments.get(&new_ln) {
                             for comment in comments {
                                 if comment.side != Some(LineSide::Old)
@@ -549,11 +563,12 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         let line_range = app
                                             .comment_line_range
                                             .map(|(r, _)| r)
-                                            .or_else(|| Some(LineRange::single(new_ln)));
+                                            .or_else(|| Some(LineRange::single(new_ln)))
+                                            .filter(|_| app.comment_reply_to.is_none());
                                         let (input_lines, cursor_info) =
                                             comment_panel::format_comment_input_lines(
                                                 &app.theme,
-                                                comment_type_presentation(app, &app.comment_type),
+                                                comment_input_presentation(app),
                                                 &app.comment_buffer,
                                                 app.comment_cursor,
                                                 line_range,
@@ -605,7 +620,8 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                     } else {
                                         let line_range = comment
                                             .line_range
-                                            .or_else(|| Some(LineRange::single(new_ln)));
+                                            .or_else(|| Some(LineRange::single(new_ln)))
+                                            .filter(|_| comment.reply_to.is_none());
                                         let box_top_row = line_idx;
                                         let rows = App::comment_display_lines(
                                             comment,
@@ -623,10 +639,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         } else {
                                             let comment_lines = comment_panel::format_comment_lines(
                                                 &app.theme,
-                                                comment_type_presentation(
-                                                    app,
-                                                    &comment.comment_type,
-                                                ),
+                                                comment_presentation(app, comment),
                                                 &comment.content,
                                                 line_range,
                                                 comment_width,
@@ -659,28 +672,17 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             }
                         }
 
-                        // Render remote review threads anchored at this new-side line.
-                        render_remote_threads_for_anchor(
-                            &mut lines,
-                            &mut line_idx,
-                            current_line_idx,
-                            app,
-                            path,
-                            new_ln,
-                            LineSide::New,
-                            &mut comment_bars,
-                        );
-
                         // Render inline input for new line comment (new side)
                         if is_line_comment_mode && app.editing_comment_id.is_none() {
                             let line_range = app
                                 .comment_line_range
                                 .map(|(r, _)| r)
-                                .or_else(|| Some(LineRange::single(new_ln)));
+                                .or_else(|| Some(LineRange::single(new_ln)))
+                                .filter(|_| app.comment_reply_to.is_none());
                             let (input_lines, cursor_info) =
                                 comment_panel::format_comment_input_lines(
                                     &app.theme,
-                                    comment_type_presentation(app, &app.comment_type),
+                                    comment_input_presentation(app),
                                     &app.comment_buffer,
                                     app.comment_cursor,
                                     line_range,

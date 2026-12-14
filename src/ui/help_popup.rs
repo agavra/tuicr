@@ -696,7 +696,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 keys(K::Diff, &[A::AddLineComment]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
-            Span::raw("Add line comment"),
+            Span::raw("Add line comment (on a GitHub review thread: reply to it)"),
         ]),
         Line::from(vec![
             Span::styled(
@@ -1100,6 +1100,10 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         Line::from(vec![
             Span::styled("  :draft", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw("  Convert the PR back to a draft"),
+        ]),
+        Line::from(vec![
+            Span::styled("  :reply", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw("  Reply to the GitHub review thread at the cursor"),
         ]),
         Line::from(vec![
             Span::styled(

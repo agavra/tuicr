@@ -563,7 +563,7 @@ impl App {
 
     /// Find the comment at the current cursor position
     /// True when the cursor is on a row that belongs to a fetched-from-GitHub
-    /// review thread. Remote threads are read-only in v1; surfaced as a
+    /// review thread. Remote comments are read-only; surfaced as a
     /// distinct condition so the handler can produce a clearer message than
     /// the generic "no comment at cursor".
     pub fn cursor_on_remote_thread(&self) -> bool {
@@ -940,6 +940,7 @@ impl App {
                     self.comment_is_file_level = false;
                     self.comment_line = None;
                     self.editing_comment_id = Some(comment.id.clone());
+                    self.comment_reply_to = comment.reply_to.clone();
                     return true;
                 }
             }
@@ -957,6 +958,7 @@ impl App {
                     self.comment_is_file_level = true;
                     self.comment_line = None;
                     self.editing_comment_id = Some(comment.id.clone());
+                    self.comment_reply_to = comment.reply_to.clone();
                     return true;
                 }
             }
@@ -985,6 +987,7 @@ impl App {
                         self.comment_is_file_level = false;
                         self.comment_line = Some((line, side));
                         self.editing_comment_id = Some(comment.id.clone());
+                        self.comment_reply_to = comment.reply_to.clone();
                         return true;
                     }
                 }
@@ -1016,6 +1019,88 @@ impl App {
         self.comment_is_review_level = false;
         self.comment_is_file_level = file_level;
         self.comment_line = line;
+        self.comment_reply_to = None;
+    }
+
+    /// `c`/`:reply` on a remote review thread: open the editor for a reply to
+    /// it, at the thread's anchor. Returns false when the cursor is not on a
+    /// thread; on a forge that cannot reply it only says so.
+    pub fn enter_reply_mode(&mut self) -> bool {
+        use crate::forge::remote_comments::RemoteCommentSide;
+
+        let Some(AnnotatedLine::RemoteThreadLine { thread_idx, .. }) =
+            self.line_annotations.get(self.diff_state.cursor_line)
+        else {
+            return false;
+        };
+        let Some(thread) = self.forge_review_threads.get(*thread_idx) else {
+            return false;
+        };
+        if !self
+            .forge_backend
+            .as_deref()
+            .is_some_and(|backend| backend.supports_thread_replies())
+        {
+            let forge = self.forge_display_name();
+            self.set_message(format!("Replies are not supported for {forge}"));
+            return true;
+        }
+        let target = crate::model::ThreadReplyTarget {
+            thread_id: thread.id.clone(),
+            author: thread.root().and_then(|comment| comment.author.clone()),
+        };
+        let side = match thread.side {
+            RemoteCommentSide::Right => LineSide::New,
+            RemoteCommentSide::Left => LineSide::Old,
+        };
+        match thread.line {
+            Some(line) => self.enter_comment_mode(false, Some((line, side))),
+            None => self.enter_review_comment_mode(),
+        }
+        self.comment_reply_to = Some(target);
+        true
+    }
+
+    /// Store a reply to the thread `target` names at that thread's anchor, so
+    /// it renders under the thread. Never commit-scoped: the thread is not.
+    fn save_thread_reply(
+        &mut self,
+        content: String,
+        target: crate::model::ThreadReplyTarget,
+    ) -> Result<String> {
+        use crate::forge::remote_comments::RemoteCommentSide;
+
+        let thread = self
+            .forge_review_threads
+            .iter()
+            .find(|thread| thread.id == target.thread_id)
+            .ok_or_else(|| {
+                TuicrError::InvalidInput("the thread is no longer loaded".to_string())
+            })?;
+        let target_location = match thread.line {
+            Some(line) => CommentTarget::Line {
+                path: PathBuf::from(&thread.path),
+                line,
+                side: match thread.side {
+                    RemoteCommentSide::Right => LineSide::New,
+                    RemoteCommentSide::Left => LineSide::Old,
+                },
+            },
+            None => CommentTarget::Review,
+        };
+        let request = AddCommentRequest {
+            target: target_location,
+            content,
+            comment_type: self.comment_type.clone(),
+            author: self.username.clone(),
+            commit_id: None,
+        };
+        let id = add_comment_to_session(&mut self.session, request)?.id;
+        let message = format!("Added {}", target.label());
+        if let Some(comment) = self.session.comment_mut(&id) {
+            comment.reply_to = Some(target);
+        }
+        Ok(message)
     }
 
     pub fn enter_review_comment_mode(&mut self) {
@@ -1029,6 +1114,7 @@ impl App {
         self.comment_line = None;
         self.comment_line_range = None;
         self.editing_comment_id = None;
+        self.comment_reply_to = None;
     }
 
     pub fn exit_comment_mode(&mut self) {
@@ -1042,6 +1128,7 @@ impl App {
         self.comment_is_review_level = false;
         self.editing_comment_id = None;
         self.comment_line_range = None;
+        self.comment_reply_to = None;
     }
 
     /// True when the comment with this id has already been written to the forge.
@@ -1112,6 +1199,11 @@ impl App {
             } else {
                 message = "Error: Comment to edit not found".to_string();
             }
+        } else if let Some(target) = self.comment_reply_to.clone() {
+            message = match self.save_thread_reply(content, target) {
+                Ok(message) => message,
+                Err(e) => format!("Error: Could not save reply: {e}"),
+            };
         } else if self.comment_is_review_level {
             let request = AddCommentRequest {
                 target: CommentTarget::Review,

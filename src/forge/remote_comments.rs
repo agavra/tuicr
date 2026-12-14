@@ -2,8 +2,9 @@
 //!
 //! These types carry existing GitHub review discussions into the App for
 //! read-only display, filtering, and export. They are deliberately
-//! source-of-truth-on-remote: we never mutate, reply to, or persist them
-//! locally past the in-memory cache.
+//! source-of-truth-on-remote: we never mutate or persist them locally past
+//! the in-memory cache. A reply is a local draft (`Comment::reply_to`) until
+//! `:submit` posts it.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

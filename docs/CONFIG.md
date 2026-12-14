@@ -384,6 +384,7 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `submit-draft`            | Push a pending (draft) review                                      | `:submit draft`                 |
 | `mark-ready`              | Mark the pull request ready for review (PR mode)                   | `:ready`                        |
 | `mark-draft`              | Convert the pull request back to draft (PR mode)                   | `:draft`                        |
+| `reply`                   | Reply to the review thread at cursor (GitHub PR mode)              | `:reply`                        |
 | `summary`                 | List pending comments                                              | `:summary`                      |
 | `theme-picker`            | Pick a theme                                                       | `:theme`                        |
 | `comments-unresolved`     | Show unresolved remote comments (PR mode)                          | `:comments unresolved`          |
