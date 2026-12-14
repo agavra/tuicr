@@ -330,6 +330,7 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `export-force-quit`       | Copy the review to the clipboard and quit without saving           | `:clipq`                        |
 | `copy-comment`            | Copy the comment at cursor                                         |                                 |
 | `copy-url`                | Copy the pull request URL (PR mode)                                | `:copy-url`                     |
+| `open-url`                | Open the pull request in the browser (PR mode)                     | `:open-url`                     |
 | `clear`                   | Clear comments and reviewed marks                                  | `:clear`                        |
 | `clear-comments`          | Clear comments                                                     | `:clearc`                       |
 | `search`                  | Search (filter in lists)                                           |                                 |

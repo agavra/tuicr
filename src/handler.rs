@@ -345,6 +345,7 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
             }
         }
         Action::CopyUrl => handle_copy_pr_url(app),
+        Action::OpenUrl => handle_open_pr_url(app),
         Action::ClearAll => app.clear_comments(ClearScope::CommentsAndReviewed),
         Action::ClearComments => app.clear_comments(ClearScope::CommentsOnly),
         Action::ToggleHelp => app.toggle_help(),
@@ -725,12 +726,34 @@ fn handle_left_click(app: &mut App, pos: Position) {
     }
 }
 
-fn handle_copy_pr_url(app: &mut App) {
-    let app::DiffSource::PullRequest(pr) = &app.diff_source else {
-        app.set_warning(":copy-url only applies in PR mode");
+/// The URL of the pull request in view, or `None` after warning that
+/// `:{command}` has none to act on.
+fn pr_url_or_warn(app: &mut App, command: &str) -> Option<String> {
+    if let Some(url) = app.pr_url_in_view() {
+        return Some(url.to_string());
+    }
+    if app.input_mode == InputMode::CommitSelect && app.target_tab == TargetTab::PullRequests {
+        app.set_warning("No pull request under the cursor");
+    } else {
+        app.set_warning(format!(":{command} only applies in PR mode"));
+    }
+    None
+}
+
+fn handle_open_pr_url(app: &mut App) {
+    let Some(url) = pr_url_or_warn(app, "open-url") else {
         return;
     };
-    let url = pr.url.clone();
+    match crate::process::open_url(&url) {
+        Ok(()) => app.set_message(format!("Opened {url}")),
+        Err(e) => app.set_warning(format!("Failed to open {url}: {e}")),
+    }
+}
+
+fn handle_copy_pr_url(app: &mut App) {
+    let Some(url) = pr_url_or_warn(app, "copy-url") else {
+        return;
+    };
 
     match copy_text_to_clipboard_with(
         &url,
@@ -2526,8 +2549,9 @@ mod command_tests {
     }
 
     #[test]
-    fn parses_copy_url_command() {
+    fn parses_copy_and_open_url_commands() {
         assert_eq!(runs("copy-url"), Some(Action::CopyUrl.into()));
+        assert_eq!(runs("open-url"), Some(Action::OpenUrl.into()));
     }
 
     #[test]

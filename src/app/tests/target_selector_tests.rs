@@ -473,6 +473,39 @@ fn sample_pr(number: u64, title: &str) -> PullRequestSummary {
 }
 
 #[test]
+fn should_take_the_pr_url_from_the_highlighted_row_on_the_pr_tab() {
+    // given
+    let mut app = build_app();
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
+    app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
+    app.pr_tab.start_initial_load();
+    app.pr_tab.apply_initial_load(Ok((
+        vec![sample_pr(125, "Forge"), sample_pr(148, "Review")],
+        false,
+    )));
+    app.input_mode = InputMode::CommitSelect;
+    app.target_tab = TargetTab::PullRequests;
+    // when
+    app.pr_tab_cursor_down();
+    // then
+    assert_eq!(
+        app.pr_url_in_view(),
+        Some("https://github.com/agavra/tuicr/pull/148")
+    );
+    // and the Local tab has no PR in view outside PR mode
+    app.target_tab = TargetTab::Local;
+    assert_eq!(app.pr_url_in_view(), None);
+}
+
+#[test]
+fn should_have_no_pr_url_on_an_empty_pr_tab() {
+    let mut app = build_app();
+    app.input_mode = InputMode::CommitSelect;
+    app.target_tab = TargetTab::PullRequests;
+    assert_eq!(app.pr_url_in_view(), None);
+}
+
+#[test]
 fn should_default_to_local_tab_after_build() {
     // given / when
     let app = build_app();

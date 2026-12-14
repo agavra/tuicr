@@ -196,6 +196,8 @@ The title shows the selected comment's position and the total (`Comments · 17/3
 | `e` | Open focused file in `$EDITOR` |
 | `y` | Copy review to clipboard |
 | `Y` | Copy the comment at cursor to clipboard |
+| `<leader>y` | Copy the open PR URL to clipboard (PR mode, also `:copy-url`) |
+| `<leader>o` | Open the open PR in the default browser (PR mode, also `:open-url`) |
 
 Pasting text (bracketed paste) outside a text input opens a comment the way
 `c` does and fills it with the pasted text, so voice-to-text tools that paste
@@ -319,6 +321,7 @@ In command mode,
 | `:clipq` | Copy review to clipboard and quit without saving, like `:q!` (stays open when nothing was copied) |
 | `:file <path>` | Write the same review to `<path>`, replacing any file there (`~/` means home) |
 | `:copy-url` | Copy the open PR URL to clipboard (PR mode) |
+| `:open-url` | Open the open PR in the default browser (PR mode) |
 | `:summary` | Show all pending local-draft comments; `j`/`k` select, `dd` deletes, and `Enter` jumps |
 | `:diff` | Toggle diff view (unified / side-by-side) |
 | `:theme` | Open the runtime theme picker (live preview; `/` filters, `Enter` keeps it for the session, `Esc` reverts) |
@@ -435,6 +438,7 @@ retry); GitHub rejects an empty request-changes review, so it needs a comment th
 | `r` | In Pull Requests tab, cycle all open PRs / PRs requesting your review (the `pr_search` query on GitHub when set) / (GitHub) PRs requesting you by name |
 | `a` | In Sessions tab, show or hide saved reviews holding no progress |
 | `dd` | In Sessions tab, delete the saved review under the cursor (asks to confirm) |
+| `Y` / `O` | In Pull Requests tab, copy / open the highlighted PR's URL |
 | `Esc` | Return to the diff |
 | `:q` | Quit |
 

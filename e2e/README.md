@@ -61,7 +61,8 @@ e2e/
                         cursor_on, comment/cmd/save/quit, fake-forge call log readers
     waits.py            wait_file, wait_grep, wait_cmd (state outside the screen)
     repos.py            fixture repositories (git_repo, git_merge_base, pr_repo, wide_repo, long_file_repo, hg_repo, jj_repo, use_hg/use_jj)
-    flows.py            open_review/diff, FakeClipboard (recording pbcopy/xclip/wl-copy), minimal_path
+    flows.py            open_review/diff, FakeClipboard (recording pbcopy/xclip/wl-copy), FakeOpener (recording
+                        open/xdg-open), minimal_path
     forge.py            pr_open/forge_open, pr_comment, gerrit_open (REST server), pr_editor_snapshot
     ttyrelay.py         a pty between the pane and tuicr that logs how each synchronized frame arrives (argv, frames)
   fakeforge/          ONE fake-forge core (core.py) + thin adapters gh.py glab.py tea.py bkt.py, gerrit.py (REST server);
@@ -123,6 +124,7 @@ Fixtures: `s.diff()` / `s.open(*args)` (git fixture, tuicr started), `s.pr_open(
 (PR #1 through the fake `gh`/`glab`/`tea`/`bkt`, picked by the origin URL; `env=` for the fake), `e2e.pr_comment(tui, text)`,
 `s.gerrit_open("root"|"threads", host=, project=, target=)` / `s.gerrit_stop()`, `e2e.forge.pr_editor_snapshot(s)`,
 `s.fake_clipboard()` (create it before starting; `.text()` waits for what was copied, `.copied` says whether anything was),
+`s.fake_opener()` (a recording `open`/`xdg-open`; create it before starting; `.urls(n)` waits for n opened URLs),
 `e2e.flows.GitCalls(s)` (a recording `git` first on the child's PATH; `.calls(name)`, `.cli_backend(name)` proves `backend = "cli"` took effect; create it before starting),
 `s.minimal_path(dir, "git")` (a PATH holding only those tools; pass as `path=` to `s.cli`), `s.use_hg()` / `s.use_jj()`
 (SKIP without the real tool, FAIL with `E2E_REQUIRE_HG=1`/`E2E_REQUIRE_JJ=1`), and in `e2e.repos`: `git_repo`,

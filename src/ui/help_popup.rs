@@ -486,6 +486,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                keys(K::Targets, &[A::CopyUrl, A::OpenUrl]),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Copy / open the highlighted PR's URL (Pull Requests tab)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 keys(K::Targets, &[A::ExitMode]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
@@ -749,6 +756,20 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                keys(K::Diff, &[A::CopyUrl]),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Copy the open PR URL to clipboard (PR mode)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                keys(K::Diff, &[A::OpenUrl]),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Open the open PR in the default browser (PR mode)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 keys(K::Diff, &[A::EditFile]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
@@ -936,6 +957,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Copy the open PR URL to clipboard (PR mode)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :open-url ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Open the open PR in the default browser (PR mode)"),
         ]),
         Line::from(vec![
             Span::styled(

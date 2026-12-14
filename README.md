@@ -109,6 +109,7 @@ comments, and `comment_types` adds `**[ISSUE]**`-style tags ([docs/CONFIG.md](do
 `tuicr pr` reviews the PR for the current branch, and `tuicr pr <number|owner/repo#N|URL>` any
 other one (`tuicr mr` is an alias). `:submit` opens a picker with Comment, Approve, Request changes
 and Draft. Inline comments land on their lines; review-level comments become the review summary.
+`<leader>o` opens the PR in your browser and `<leader>y` copies its URL.
 
 | Forge | Tool / auth | Submit notes | Guide |
 |---|---|---|---|
