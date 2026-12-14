@@ -1,5 +1,7 @@
 mod cmark;
 
+pub(crate) use cmark::{BodyLink, body_links, display_body};
+
 use ratatui::style::{Color, Modifier, Style};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -281,6 +283,12 @@ impl SyntaxHighlighter {
     /// syntect for their contents.
     pub(crate) fn highlight_markdown_body(&self, content: &str) -> HighlightedLines {
         cmark::highlight(self, content)
+    }
+
+    /// Like [`Self::highlight_markdown_body`], but the runs spell
+    /// [`display_body`]: images become link-styled `📷 <alt>` placeholders.
+    pub(crate) fn highlight_markdown_display(&self, content: &str) -> HighlightedLines {
+        cmark::highlight_display(self, content)
     }
 
     /// Run syntect line-by-line against a resolved syntax, converting to

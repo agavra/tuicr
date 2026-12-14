@@ -819,9 +819,27 @@ impl App {
     /// True if two annotation rows belong to the same rendered comment.
     /// `AnnotatedLine` is not `Eq`, so compare the identifying fields.
     fn same_comment(a: &AnnotatedLine, b: &AnnotatedLine) -> bool {
-        use AnnotatedLine::{FileComment, LineComment, ReviewComment};
+        use AnnotatedLine::{
+            FileComment, IssueComment, LineComment, RemoteReviewSummaryLine, RemoteThreadLine,
+            ReviewComment,
+        };
         match (a, b) {
-            (ReviewComment { comment_idx: x }, ReviewComment { comment_idx: y }) => x == y,
+            (ReviewComment { comment_idx: x }, ReviewComment { comment_idx: y })
+            | (IssueComment { comment_idx: x }, IssueComment { comment_idx: y })
+            | (
+                RemoteReviewSummaryLine { summary_idx: x },
+                RemoteReviewSummaryLine { summary_idx: y },
+            ) => x == y,
+            (
+                RemoteThreadLine {
+                    thread_idx: t1,
+                    comment_idx: c1,
+                },
+                RemoteThreadLine {
+                    thread_idx: t2,
+                    comment_idx: c2,
+                },
+            ) => t1 == t2 && c1 == c2,
             (
                 FileComment {
                     file_idx: f1,
@@ -878,37 +896,17 @@ impl App {
         cursor_at_end: bool,
     ) -> usize {
         let content = &self.comment_buffer;
-        let content_area = self.diff_state.viewport_width.saturating_sub(10);
-        // Visual content row under the cursor (skip the top border at row 0).
-        let visual_target = self
-            .diff_state
-            .cursor_line
-            .saturating_sub(block_start)
-            .saturating_sub(1);
-
-        let mut visual = 0usize;
-        let mut byte = 0usize;
-        let mut line_start = 0usize;
-        let mut line_len = 0usize;
-        for line in content.split('\n') {
-            line_start = byte;
-            line_len = line.len();
-            let segs = crate::ui::comment_panel::wrap_segments(line, content_area)
-                .len()
-                .max(1);
-            if visual_target < visual + segs {
-                return if cursor_at_end {
-                    line_start + line_len
-                } else {
-                    line_start
-                };
-            }
-            visual += segs;
-            byte += line.len() + 1;
-        }
+        let row = self.diff_state.cursor_line.saturating_sub(block_start);
         // Cursor on the bottom border or past the content: use the last line.
+        let line = crate::ui::comment_panel::comment_box_line_at(
+            content,
+            self.diff_state.viewport_width,
+            row.max(1),
+        )
+        .unwrap_or_else(|| content.split('\n').count() - 1);
+        let line_start: usize = content.split('\n').take(line).map(|l| l.len() + 1).sum();
         if cursor_at_end {
-            line_start + line_len
+            line_start + content.split('\n').nth(line).map_or(0, str::len)
         } else {
             line_start
         }

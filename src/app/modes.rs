@@ -195,6 +195,7 @@ impl App {
             InputMode::CommitSelect => KeyContext::Targets,
             InputMode::ThemePicker => KeyContext::ThemePicker,
             InputMode::FilePicker => KeyContext::FilePicker,
+            InputMode::LinkPicker => KeyContext::LinkPicker,
         })
     }
 

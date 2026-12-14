@@ -306,6 +306,7 @@ fn dispatch_once(app: &mut App, invocation: Invocation) {
         InputMode::SubmitActionPicker => handle_submit_action_picker_action(app, action),
         InputMode::ThemePicker => handle_theme_picker_action(app, action),
         InputMode::FilePicker => handle_file_picker_action(app, action),
+        InputMode::LinkPicker => handle_link_picker_action(app, action),
         InputMode::Normal => handle_normal_action(app, action),
     }
 }
@@ -346,6 +347,8 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
         }
         Action::CopyUrl => handle_copy_pr_url(app),
         Action::OpenUrl => handle_open_pr_url(app),
+        Action::OpenLink => app.open_link_at_cursor(),
+        Action::ListLinks => app.list_links(),
         Action::ClearAll => app.clear_comments(ClearScope::CommentsAndReviewed),
         Action::ClearComments => app.clear_comments(ClearScope::CommentsOnly),
         Action::ToggleHelp => app.toggle_help(),
@@ -741,12 +744,8 @@ fn pr_url_or_warn(app: &mut App, command: &str) -> Option<String> {
 }
 
 fn handle_open_pr_url(app: &mut App) {
-    let Some(url) = pr_url_or_warn(app, "open-url") else {
-        return;
-    };
-    match crate::process::open_url(&url) {
-        Ok(()) => app.set_message(format!("Opened {url}")),
-        Err(e) => app.set_warning(format!("Failed to open {url}: {e}")),
+    if let Some(url) = pr_url_or_warn(app, "open-url") {
+        app.open_url(&url);
     }
 }
 
@@ -2445,6 +2444,17 @@ pub fn handle_submit_action_picker_action(app: &mut App, action: Action) {
         Action::ExitMode => app.cancel_submit_action_picker(),
         Action::Quit => app.should_quit = true,
         Action::QuitHint => app.set_message(QUIT_HINT_MESSAGE),
+        _ => {}
+    }
+}
+
+/// Handle actions in the link chooser (`InputMode::LinkPicker`).
+pub fn handle_link_picker_action(app: &mut App, action: Action) {
+    match action {
+        Action::CursorDown(n) => app.move_link_picker_selection(n as isize),
+        Action::CursorUp(n) => app.move_link_picker_selection(-(n as isize)),
+        Action::Select => app.confirm_link_picker(),
+        Action::ExitMode => app.close_link_picker(),
         _ => {}
     }
 }

@@ -770,6 +770,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                keys(K::Diff, &[A::OpenLink]),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Open the link or image on this line of the PR description or a comment"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 keys(K::Diff, &[A::EditFile]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
@@ -964,6 +971,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Open the open PR in the default browser (PR mode)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :links    ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Choose a link of the PR description or comments to open"),
         ]),
         Line::from(vec![
             Span::styled(

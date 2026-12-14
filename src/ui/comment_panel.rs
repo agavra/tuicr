@@ -73,13 +73,39 @@ pub(crate) fn wrap_segments(text: &str, content_area: usize) -> Vec<&str> {
 /// bottom border) at `viewport_width`. Shared by local and PR issue comments
 /// so the annotation counters match `format_comment_lines`.
 pub(crate) fn comment_box_rows(body: &str, viewport_width: usize) -> usize {
+    2 + body_line_rows(body, box_content_area(viewport_width))
+        .iter()
+        .sum::<usize>()
+}
+
+fn box_content_area(viewport_width: usize) -> usize {
     // indicator(1) + border_prefix(7) + safety_margin(2) = 10
-    let content_area = viewport_width.saturating_sub(10);
-    let visual_lines: usize = body
+    viewport_width.saturating_sub(10)
+}
+
+/// Rows each line of `body` wraps to in [`markdown_body_lines`].
+fn body_line_rows(body: &str, content_area: usize) -> Vec<usize> {
+    crate::syntax::display_body(body)
         .split('\n')
         .map(|line| wrap_segments(line, content_area).len())
-        .sum();
-    2 + visual_lines
+        .collect()
+}
+
+/// The line of `body` shown on wrapped row `row` of [`markdown_body_lines`].
+pub(crate) fn body_line_at_row(body: &str, content_area: usize, row: usize) -> Option<usize> {
+    let mut end = 0;
+    body_line_rows(body, content_area)
+        .into_iter()
+        .position(|rows| {
+            end += rows;
+            row < end
+        })
+}
+
+/// The line of `body` on row `row` of its comment box (row 0 is the top
+/// border); `None` on a border row.
+pub(crate) fn comment_box_line_at(body: &str, viewport_width: usize, row: usize) -> Option<usize> {
+    body_line_at_row(body, box_content_area(viewport_width), row.checked_sub(1)?)
 }
 
 fn comment_content_width(width: usize) -> usize {
@@ -447,7 +473,7 @@ pub fn format_remote_thread_lines(
             ]));
         }
 
-        for line in comment.body.split('\n') {
+        for line in crate::syntax::display_body(&comment.body).split('\n') {
             result.push(Line::from(vec![
                 Span::styled("    │  ".to_string(), border_style),
                 Span::styled(tabify(line), body_style),
@@ -501,7 +527,7 @@ pub fn format_remote_review_summary_lines(
         Span::styled("─".repeat(28), border_style),
     ]));
 
-    for line in summary.body.split('\n') {
+    for line in crate::syntax::display_body(&summary.body).split('\n') {
         result.push(Line::from(vec![
             Span::styled("    │  ".to_string(), border_style),
             Span::styled(tabify(line), body_style),
@@ -535,13 +561,15 @@ pub(crate) fn markdown_body_lines(
     content: &str,
     content_area: usize,
 ) -> Vec<Line<'static>> {
-    let lines: Vec<&str> = content.split('\n').collect();
     // Highlight the body as a whole so multi-line constructs (e.g. fenced code)
-    // carry state across lines.
-    let highlighted = theme.syntax_highlighter().highlight_markdown_body(content);
+    // carry state across lines. Images come back as their placeholders.
+    let highlighted = theme
+        .syntax_highlighter()
+        .highlight_markdown_display(content);
+    let display = crate::syntax::display_body(content);
 
     let mut out = Vec::new();
-    for (idx, text) in lines.iter().enumerate() {
+    for (idx, text) in display.split('\n').enumerate() {
         let runs = highlighted.get(idx).and_then(|o| o.as_deref());
         let mut seg_start = 0usize;
         for seg in wrap_segments(text, content_area) {
@@ -693,6 +721,9 @@ mod tests {
             &"x".repeat(300),
             &"日本語のテキストです ".repeat(20),
             "`code` **bold** and a very long tail that will need to wrap at least once or twice",
+            // Placeholders replace images, so rows follow the displayed text.
+            "<img alt=\"x\" src=\"https://github.com/user-attachments/assets/1\">\n\n\
+             ![a wide alt text](https://example.com/a/very/long/path/that/wraps/when/narrow.png)",
         ];
         // Viewport widths, including degenerate ones narrower than the box chrome.
         for viewport_width in [9usize, 12, 40, 80, 120] {

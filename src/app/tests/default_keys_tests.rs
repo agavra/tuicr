@@ -259,6 +259,7 @@ fn contexts() -> Vec<Context> {
         ),
         Context::new("theme picker", in_mode(InputMode::ThemePicker), picker()),
         Context::new("file picker", in_mode(InputMode::FilePicker), picker()),
+        Context::new("link picker", in_mode(InputMode::LinkPicker), link_picker()),
         // Text inputs. An open prompt owns the keys, whichever pane has focus.
         Context::new("command line", in_mode(InputMode::Command), command_line()).rest(typed),
         Context::new("search", in_mode(InputMode::Search), prompt()).rest(typed),
@@ -451,6 +452,15 @@ fn submit_resolver() -> Vec<Row> {
         bind([ch(' ')], A::ToggleSelect),
         bind([ch('s')], A::SubmitResolverAdvance),
         bind([code(Esc)], A::ExitMode),
+    ]
+}
+
+fn link_picker() -> Vec<Row> {
+    vec![
+        bind([ch('j'), code(Down)], A::CursorDown(1)),
+        bind([ch('k'), code(Up)], A::CursorUp(1)),
+        bind([code(Enter)], A::Select),
+        bind([code(Esc), ch('q')], A::ExitMode),
     ]
 }
 
@@ -777,6 +787,17 @@ fn should_warn_on_the_pr_url_leader_bindings_outside_pr_mode() {
             ";{key}"
         );
     }
+}
+
+/// `;x` opens the link on the cursor's line; a diff line has none.
+#[test]
+fn should_report_no_link_for_the_open_link_leader_binding_off_a_comment() {
+    let mut app = review();
+
+    press(&mut app, ";x");
+
+    let message = app.message.as_ref().map(|m| m.content.as_str());
+    assert_eq!(message, Some("No link on this line"));
 }
 
 /// `;e` hides the file list.
