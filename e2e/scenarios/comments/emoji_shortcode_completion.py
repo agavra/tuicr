@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Covers #1072: Emoji shortcode completion: `:` plus two shortcode characters in the comment box opens a popup of GitHub emoji
+# Covers #1072.
+# Emoji shortcode completion: `:` plus two shortcode characters in the comment box opens a popup of GitHub emoji
 # with their glyphs; Down moves, Tab accepts `:shortcode:`, Esc closes only the popup. The session keeps the
 # shortcodes and the saved comment shows the emoji, except inside inline code.
 from e2e import Scenario, repos, scenario

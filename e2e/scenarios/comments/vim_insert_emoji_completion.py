@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Covers #1072: Emoji shortcode completion in the vim comment editor's Insert mode: Esc closes the popup and stays in Insert,
+# Covers #1072.
+# Emoji shortcode completion in the vim comment editor's Insert mode: Esc closes the popup and stays in Insert,
 # Enter accepts the selected shortcode instead of inserting a newline.
 from e2e import Scenario, repos, scenario
 

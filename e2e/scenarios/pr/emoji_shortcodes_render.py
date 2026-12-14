@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Covers #1072: GitHub emoji shortcodes render as emoji in the PR description, PR comments and remote review threads; inline code
+# Covers #1072.
+# GitHub emoji shortcodes render as emoji in the PR description, PR comments and remote review threads; inline code
 # and GitHub-only custom emoji (`:octocat:`) stay as text.
 from e2e import Scenario, scenario
 
