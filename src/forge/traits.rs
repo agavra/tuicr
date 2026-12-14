@@ -641,6 +641,9 @@ pub struct PullRequestInfo {
     pub mergeable: Option<String>,
     pub merge_state: Option<String>,
     pub requested_reviewers: Vec<String>,
+    /// The entries of `requested_reviewers` that are teams, not users, so
+    /// `@` completion never offers them as a login.
+    pub requested_teams: Vec<String>,
     pub latest_reviews: Vec<PullRequestReviewStatus>,
     pub checks: Vec<PullRequestCheckStatus>,
     pub issue_comments: Vec<PullRequestIssueComment>,
@@ -655,6 +658,7 @@ impl PullRequestInfo {
             mergeable: None,
             merge_state: None,
             requested_reviewers: Vec::new(),
+            requested_teams: Vec::new(),
             latest_reviews: Vec::new(),
             checks: Vec::new(),
             issue_comments: Vec::new(),

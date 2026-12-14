@@ -171,8 +171,8 @@ fn repo() -> ForgeRepository {
     ForgeRepository::github("github.com", "octo", "demo")
 }
 
-/// A comment box in a GitHub PR by `alice`, with `bob` and the
-/// `Platform Team` requested, `carol`'s review, `dave`'s PR comment and
+/// A comment box in a GitHub PR by `alice`, with `bob` and the `security`
+/// team requested, `carol`'s review, `dave`'s PR comment and
 /// `erin`'s review thread. Background fetches are parked for the guard's life.
 fn pr_comment(vim: bool) -> (App, super::super::pr::SuppressPrBackgroundSpawns) {
     let guard = super::super::pr::SuppressPrBackgroundSpawns::new();
@@ -198,7 +198,8 @@ fn pr_comment(vim: bool) -> (App, super::super::pr::SuppressPrBackgroundSpawns) 
     app.diff_source =
         DiffSource::PullRequest(Box::new(PullRequestDiffSource::from_details(&details)));
     let mut info = PullRequestInfo::from_details(details);
-    info.requested_reviewers = vec!["bob".into(), "Platform Team".into()];
+    info.requested_reviewers = vec!["bob".into(), "security".into()];
+    info.requested_teams = vec!["security".into()];
     info.latest_reviews = vec![PullRequestReviewStatus {
         author: Some("carol".into()),
         state: "APPROVED".into(),

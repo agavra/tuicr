@@ -933,6 +933,7 @@ where
             mergeable,
             merge_state: None,
             requested_reviewers,
+            requested_teams: Vec::new(),
             latest_reviews,
             checks,
             issue_comments,

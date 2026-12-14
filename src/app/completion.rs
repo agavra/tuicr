@@ -92,7 +92,8 @@ impl App {
     }
 
     /// The fragment before the cursor (sigil offset) and its candidates, or
-    /// `None` outside a fragment.
+    /// `None` outside a fragment. The first `@` in PR mode also starts the
+    /// repository users fetch.
     fn comment_completion_candidates(&mut self) -> Option<(usize, Vec<CompletionItem>)> {
         if self.input_mode != InputMode::Comment || self.comment_vim_in_normal_mode() {
             return None;
@@ -170,8 +171,8 @@ impl App {
     }
 
     /// Logins of the open PR's participants already loaded: author,
-    /// requested reviewers, reviewers, commenters and thread authors. A name
-    /// that is not a login (a team with spaces, a bot) is left out.
+    /// requested reviewers, reviewers, commenters and thread authors. Teams
+    /// and names that are not logins (a bot) are left out.
     fn mention_participants(&self) -> Vec<&str> {
         let info = self.pr_info.as_ref();
         info.and_then(|info| info.details.author.as_deref())
@@ -179,6 +180,7 @@ impl App {
             .chain(info.into_iter().flat_map(|info| {
                 info.requested_reviewers
                     .iter()
+                    .filter(|reviewer| !info.requested_teams.contains(reviewer))
                     .map(String::as_str)
                     .chain(
                         info.latest_reviews
