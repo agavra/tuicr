@@ -167,6 +167,11 @@ pub fn body_links(content: &str) -> Vec<BodyLink> {
                 }
                 taken.push(range);
             }
+            Event::SoftBreak | Event::HardBreak => {
+                for &idx in &open {
+                    links[idx].label.push(' ');
+                }
+            }
             Event::Start(Tag::CodeBlock(_)) => taken.push(range),
             Event::Html(_) | Event::InlineHtml(_) => {
                 for (tag, url, alt) in html_images(&content[range.clone()]) {
@@ -769,7 +774,11 @@ mod tests {
     fn should_leave_an_image_spanning_lines_as_written() {
         let body = "![two\nlines](https://x.test/a.png)";
         assert_eq!(display_body(body), body);
-        assert_eq!(body_links(body).len(), 1);
+        // The label reads as the alt text does on GitHub: the break is a space.
+        assert_eq!(
+            summary(&body_links(body)),
+            [(0, "https://x.test/a.png", "two lines", true)]
+        );
     }
 
     /// The displayed runs must spell `display_body` line for line: the

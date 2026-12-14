@@ -651,6 +651,43 @@ fn should_find_the_links_on_the_cursor_row_of_a_comment_box() {
     assert_eq!(link_urls(&app), ["https://x.test/bug.png"]);
 }
 
+/// Remote boxes show one row per body line under a header row.
+#[test]
+fn should_find_the_links_on_the_cursor_row_of_a_remote_review_summary() {
+    use crate::forge::remote_comments::{RemoteReviewState, RemoteReviewSummary};
+
+    let mut app = build_pr_app();
+    app.forge_review_summaries.push(RemoteReviewSummary {
+        id: "review".into(),
+        author: Some("erin".into()),
+        body: "no link here\nsee ![bug](https://x.test/bug.png)".into(),
+        state: RemoteReviewState::Commented,
+        created_at: None,
+        url: String::new(),
+    });
+    app.rebuild_annotations();
+    let header = app
+        .line_annotations
+        .iter()
+        .position(|line| {
+            matches!(
+                line,
+                crate::app::AnnotatedLine::RemoteReviewSummaryLine { .. }
+            )
+        })
+        .expect("review summary rows");
+
+    app.diff_state.cursor_line = header + 1;
+    assert!(link_urls(&app).is_empty());
+    app.diff_state.cursor_line = header + 2;
+    assert_eq!(link_urls(&app), ["https://x.test/bug.png"]);
+    // The header and footer rows offer every link of the summary.
+    for row in [header, header + 3] {
+        app.diff_state.cursor_line = row;
+        assert_eq!(link_urls(&app), ["https://x.test/bug.png"], "row {row}");
+    }
+}
+
 #[test]
 fn should_choose_among_several_links_and_list_every_pr_link() {
     let mut info = sample_pr_info();
