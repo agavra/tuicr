@@ -1,4 +1,4 @@
-"""Fake `gh`: PR open/list/ready, REST (files, commits, compare, contents, reviews), GraphQL.
+"""Fake `gh`: PR open/list/ready, REST (files, commits, compare, contents, reviews), GraphQL (incl. mentionable users).
 
 Fixtures: data/github/. Knobs (env): E2E_VARIANT / E2E_VARIANT_FILE (overlay dir),
 E2E_LIST_ROWS / E2E_LIST_FAIL_ABOVE (PR list size, failing load-more),
@@ -35,6 +35,9 @@ EMPTY_METADATA = {
             "pullRequest": {"reviews": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}
         },
     }
+}
+EMPTY_USERS = {
+    "data": {"repository": {"mentionableUsers": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}
 }
 REVIEW_CREATED = (
     '{"id": 1001, "html_url": "https://github.com/octo/demo/pull/1#pullrequestreview-1001", "state": "COMMENTED"}'
@@ -161,6 +164,8 @@ def graphql(f: Fake, fields: dict[str, str]) -> None:
         f.serve("review_metadata.json", json.dumps(EMPTY_METADATA))
     if "reviews(first" in q:
         f.serve("review_summaries.json", json.dumps(EMPTY_REVIEWS))
+    if "mentionableUsers" in q:  # `@` completion's repository users
+        f.serve("mentionable_users.json", json.dumps(EMPTY_USERS))
     f.unexpected("unrecognised graphql query")
 
 

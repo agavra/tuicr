@@ -67,6 +67,12 @@ fetching PR conversation comments, and `show_pr_checks = true` to show CI check 
 ([CONFIG.md](CONFIG.md#options)). A copied review (`y`) lists unresolved threads under
 `## Existing GitHub Comments`.
 
+## Mentions
+
+Typing `@` in a comment lists the PR's author, reviewers and commenters, then the users GitHub
+lets you mention in the repository (GraphQL `mentionableUsers`, the first 1,000), loaded once in
+the background on the first `@`. Teams are not offered.
+
 ## Troubleshooting
 
 - **`GitHub integration requires gh`**: install the GitHub CLI and run `gh auth login`.

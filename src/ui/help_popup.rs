@@ -855,6 +855,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
             ":xx",
             "Emoji completion: Up/Down, Ctrl-P/N pick; Tab/Enter accept; Esc closes",
         ),
+        comment_mode_row("@xx", "Mention completion (PR mode), same keys"),
         comment_mode_row(
             "comment_vim",
             if app.comment_vim_enabled {

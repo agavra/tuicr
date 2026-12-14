@@ -1420,11 +1420,20 @@ pub struct App {
     /// Active vim overlay (only while in comment mode with vim on); synced into
     /// `comment_buffer`/`comment_cursor`, which stay canonical for rendering.
     pub comment_vim_editor: Option<CommentVimEditor>,
-    /// Open completion popup in the comment box (`:` emoji shortcodes).
+    /// Open completion popup in the comment box (`:` emoji shortcodes, `@`
+    /// mentions in PR mode).
     pub comment_completion: Option<CommentCompletion>,
     /// Sigil offset of the fragment whose popup `Esc` closed; it stays closed
     /// until the cursor leaves that fragment.
     pub(crate) comment_completion_dismissed: Option<usize>,
+    /// Users the open PR's repository lets the viewer `@`-mention, fetched
+    /// once per session on the first `@` (see `fetch_mention_users_once`).
+    pub mention_users: Vec<crate::forge::traits::MentionUser>,
+    /// Repository `mention_users` was fetched (or is being fetched) for.
+    pub mention_users_repository: Option<ForgeRepository>,
+    /// Background-thread channel that delivers the users fetch result.
+    /// `Receiver` is only present while the fetch is in flight.
+    pub mention_users_rx: Option<std::sync::mpsc::Receiver<MentionUsersEvent>>,
     /// In-progress `:` command-line in vim Normal mode (without the leading
     /// `:`); `Some("")` right after `:` is pressed. `:w` saves, `:q` cancels.
     pub comment_vim_command: Option<String>,
@@ -2359,7 +2368,7 @@ mod comment_vim;
 mod comments;
 mod commits;
 mod completion;
-pub use completion::{CommentCompletion, CompletionItem};
+pub use completion::{CommentCompletion, CompletionItem, MentionUsersEvent};
 mod diff_load;
 mod editor_target;
 mod file_filter;

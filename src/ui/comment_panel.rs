@@ -663,6 +663,7 @@ pub fn render_comment_completion_popup(frame: &mut Frame, app: &App) {
         completion.items.len(),
         visible_rows,
     );
+    let glyph_column = completion.items.iter().any(|item| item.glyph.is_some());
     let rows: Vec<Line<'_>> = completion.items[start..start + visible_rows]
         .iter()
         .enumerate()
@@ -673,11 +674,22 @@ pub fn render_comment_completion_popup(frame: &mut Frame, app: &App) {
             } else {
                 Style::default().fg(app.theme.fg_secondary)
             };
-            // Pad the glyph column to two cells; image-only emoji have none.
-            let glyph = item.glyph.unwrap_or("");
-            let pad = " ".repeat(2usize.saturating_sub(glyph.width()));
+            // Pad the glyph column to two cells; image-only emoji have none,
+            // and a list without glyphs (`@` mentions) has no column.
+            let glyph = match item.glyph {
+                Some(glyph) => format!(
+                    "{glyph}{} ",
+                    " ".repeat(2usize.saturating_sub(glyph.width()))
+                ),
+                None if glyph_column => "   ".to_string(),
+                None => String::new(),
+            };
+            let detail = item
+                .detail
+                .as_ref()
+                .map_or(String::new(), |detail| format!("  {detail}"));
             Line::from(Span::styled(
-                format!(" {glyph}{pad} {} ", item.insert),
+                format!(" {glyph}{}{detail} ", item.insert.trim_end()),
                 style,
             ))
         })

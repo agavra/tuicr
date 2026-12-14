@@ -625,6 +625,14 @@ pub struct PullRequestIssueComment {
     pub created_at: Option<DateTime<Utc>>,
 }
 
+/// A user `@` completion can suggest in a PR comment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionUser {
+    pub login: String,
+    /// Display name, when the forge reports one.
+    pub name: Option<String>,
+}
+
 /// Extended PR metadata rendered at the top of the diff view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestInfo {
@@ -858,6 +866,13 @@ pub trait ForgeBackend {
         Err(TuicrError::UnsupportedOperation(
             "this forge cannot delete draft comments".to_string(),
         ))
+    }
+
+    /// Users the viewer can `@`-mention in `repository`, for comment
+    /// completion. The App fetches them once per session in the background.
+    /// The default has none, so completion offers only the PR's participants.
+    fn list_mentionable_users(&self, _repository: &ForgeRepository) -> Result<Vec<MentionUser>> {
+        Ok(Vec::new())
     }
 
     /// Whether `set_draft_state` works on this forge.
