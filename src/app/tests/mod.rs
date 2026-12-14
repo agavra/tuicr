@@ -1,4 +1,5 @@
 mod change_status_tests;
+mod comment_completion_tests;
 mod comment_navigation_tests;
 mod comment_readline_tests;
 mod commit_scoped_comment_tests;

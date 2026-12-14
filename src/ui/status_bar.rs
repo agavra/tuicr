@@ -687,7 +687,11 @@ pub fn render_command_completion_popup(frame: &mut Frame, app: &App, status_area
     );
 }
 
-fn completion_window_start(selected: usize, match_count: usize, visible_rows: usize) -> usize {
+pub(crate) fn completion_window_start(
+    selected: usize,
+    match_count: usize,
+    visible_rows: usize,
+) -> usize {
     if visible_rows >= match_count {
         return 0;
     }

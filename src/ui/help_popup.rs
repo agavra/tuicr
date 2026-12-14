@@ -852,6 +852,10 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ),
         comment_mode_row("Esc/Ctrl-C", "Cancel"),
         comment_mode_row(
+            ":xx",
+            "Emoji completion: Up/Down, Ctrl-P/N pick; Tab/Enter accept; Esc closes",
+        ),
+        comment_mode_row(
             "comment_vim",
             if app.comment_vim_enabled {
                 "Vim ON (i/a:insert Esc:normal hjkl dd/ciw/x u; A-Enter:save A-Esc:discard :w/:q)"

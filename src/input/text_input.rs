@@ -67,6 +67,25 @@ pub fn map_command_key(key: KeyEvent) -> Action {
     }
 }
 
+/// Keys of the comment box's completion popup while it is open; `None` falls
+/// through to the editor.
+pub fn map_completion_key(key: KeyEvent) -> Action {
+    match (key.code, key.modifiers) {
+        (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
+            Action::CursorDown(1)
+        }
+        (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
+            Action::CursorUp(1)
+        }
+        // Raw 0x09 arrives as `Char('\t')` under tmux without extended-keys.
+        (KeyCode::Tab | KeyCode::Char('\t'), _) | (KeyCode::Enter, KeyModifiers::NONE) => {
+            Action::SubmitInput
+        }
+        (KeyCode::Esc, KeyModifiers::NONE) => Action::ExitMode,
+        _ => Action::None,
+    }
+}
+
 pub fn map_comment_key(key: KeyEvent) -> Action {
     match (key.code, key.modifiers) {
         // Cancel: Esc, Ctrl+C

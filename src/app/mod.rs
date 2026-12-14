@@ -1420,6 +1420,11 @@ pub struct App {
     /// Active vim overlay (only while in comment mode with vim on); synced into
     /// `comment_buffer`/`comment_cursor`, which stay canonical for rendering.
     pub comment_vim_editor: Option<CommentVimEditor>,
+    /// Open completion popup in the comment box (`:` emoji shortcodes).
+    pub comment_completion: Option<CommentCompletion>,
+    /// Sigil offset of the fragment whose popup `Esc` closed; it stays closed
+    /// until the cursor leaves that fragment.
+    pub(crate) comment_completion_dismissed: Option<usize>,
     /// In-progress `:` command-line in vim Normal mode (without the leading
     /// `:`); `Some("")` right after `:` is pressed. `:w` saves, `:q` cancels.
     pub comment_vim_command: Option<String>,
@@ -2352,6 +2357,8 @@ mod annotations;
 mod coloring;
 mod comment_vim;
 mod comments;
+mod completion;
+pub use completion::{CommentCompletion, CompletionItem};
 mod commits;
 mod diff_load;
 mod editor_target;

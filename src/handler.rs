@@ -12,7 +12,8 @@ use crate::forge::remote_comments::PrCommentsVisibility;
 use crate::forge::submit::SubmitEvent;
 use crate::input::{
     ACTIONS, Action, ActionSpec, Invocation, KeyChord, KeyContext, Resolution, map_command_key,
-    map_comment_key, map_file_picker_filter_key, map_picker_filter_key, map_prompt_key,
+    map_comment_key, map_completion_key, map_file_picker_filter_key, map_picker_filter_key,
+    map_prompt_key,
 };
 use crate::model::{ClearScope, LineSide};
 use crate::output::{
@@ -109,6 +110,21 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
     // so they never reach a text buffer.
     if handle_global_key(app, key) {
         return false;
+    }
+
+    // An open completion popup takes its keys before either editor.
+    if app.input_mode == InputMode::Comment && app.comment_completion.is_some() {
+        let action = map_completion_key(key);
+        match action {
+            Action::CursorDown(_) => app.move_comment_completion(1),
+            Action::CursorUp(_) => app.move_comment_completion(-1),
+            Action::SubmitInput => app.accept_comment_completion(),
+            Action::ExitMode => app.dismiss_comment_completion(),
+            _ => {}
+        }
+        if action != Action::None {
+            return false;
+        }
     }
 
     // Vim modal editing: route comment-box keys to the edtui
@@ -1694,6 +1710,7 @@ pub fn handle_comment_action(app: &mut App, action: Action) {
         Action::Quit => app.should_quit = true,
         _ => {}
     }
+    app.refresh_comment_completion();
 }
 
 /// Handle actions in Confirm mode (Y/N prompts)
