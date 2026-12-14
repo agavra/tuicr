@@ -363,7 +363,8 @@ fn read_path_from_index(repo: &Repository, index: &git2::Index, path: &Path) -> 
 }
 
 /// What a side of a diff holds: nothing if absent, its blob id, or for a
-/// working-tree file libgit2 left unhashed (untracked, too large) the file itself.
+/// working-tree file libgit2 left unhashed (untracked, too large) the file itself
+/// (a symlink's text, not its target).
 fn side_identity(repo: &Repository, file: &git2::DiffFile<'_>, is_too_large: bool) -> Vec<u8> {
     if !file.exists() {
         return Vec::new();
@@ -378,6 +379,12 @@ fn side_identity(repo: &Repository, file: &git2::DiffFile<'_>, is_too_large: boo
     else {
         return Vec::new();
     };
+    // Never follow the link: its target may be a FIFO or device that never ends.
+    if file.mode() == git2::FileMode::Link {
+        return std::fs::read_link(&path)
+            .map(|target| target.to_string_lossy().into_owned().into_bytes())
+            .unwrap_or_default();
+    }
     if is_too_large {
         return std::fs::metadata(&path)
             .map(|metadata| crate::vcs::large_file_identity(&metadata))
@@ -1556,6 +1563,67 @@ mod tests {
                 "{label}: the deletion hash follows the working-tree file"
             );
         }
+    }
+
+    /// A symlink side is its link text, as Git stores it, not its target.
+    #[cfg(unix)]
+    #[test]
+    fn should_hash_the_link_text_of_an_unhashed_symlink_side() {
+        let dir = tempfile::tempdir().unwrap();
+        git_init_commit(dir.path(), &[("keep.txt", b"keep\n")]);
+        for target in ["a.txt", "b.txt"] {
+            fs::write(dir.path().join(target), "same\n").unwrap();
+        }
+        let identities: Vec<_> = ["a.txt", "b.txt"]
+            .into_iter()
+            .map(|target| untracked_symlink_identity(dir.path(), target))
+            .collect();
+        assert_ne!(
+            identities[0], identities[1],
+            "symlinks to the same content share an identity"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_not_open_the_target_of_an_unhashed_symlink_side() {
+        let dir = tempfile::tempdir().unwrap();
+        git_init_commit(dir.path(), &[("keep.txt", b"keep\n")]);
+        let status = std::process::Command::new("mkfifo")
+            .arg(dir.path().join("fifo"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let root = dir.path().to_path_buf();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(untracked_symlink_identity(&root, "fifo"));
+        });
+        let identity = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("hashing a symlink to a FIFO blocked on the FIFO");
+        assert_eq!(identity, b"fifo");
+    }
+
+    /// `side_identity` of an untracked `link` to `target`, before any patch
+    /// loads it and fills in its blob id.
+    #[cfg(unix)]
+    fn untracked_symlink_identity(root: &Path, target: &str) -> Vec<u8> {
+        let link = root.join("link");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let repo = Repository::open(root).unwrap();
+        let mut opts = DiffOptions::new();
+        opts.include_untracked(true);
+        let diff = repo.diff_index_to_workdir(None, Some(&mut opts)).unwrap();
+        let delta = diff
+            .deltas()
+            .find(|delta| delta.new_file().path() == Some(Path::new("link")))
+            .expect("link not listed");
+        let file = delta.new_file();
+        assert_eq!(file.mode(), git2::FileMode::Link);
+        assert!(file.id().is_zero(), "libgit2 already hashed the link");
+        side_identity(&repo, &file, false)
     }
 
     fn git_init_commit(dir: &Path, files: &[(&str, &[u8])]) {
