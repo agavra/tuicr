@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Covers #1075.
 # Images in the PR description and comments show as `📷 <alt>` placeholders (markdown, GitHub's <img> uploader tag and
 # a bare user-attachments URL); `;x` opens the link or image on the cursor's line, a chooser picks among several, and
 # `:links` lists every link of the PR.
