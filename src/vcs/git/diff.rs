@@ -362,9 +362,12 @@ fn read_path_from_index(repo: &Repository, index: &git2::Index, path: &Path) -> 
     Some(String::from_utf8_lossy(blob.content()).into_owned())
 }
 
-/// What a side of a diff holds: its blob id, or for a working-tree file libgit2
-/// left unhashed (untracked, too large) the file itself.
+/// What a side of a diff holds: nothing if absent, its blob id, or for a
+/// working-tree file libgit2 left unhashed (untracked, too large) the file itself.
 fn side_identity(repo: &Repository, file: &git2::DiffFile<'_>, is_too_large: bool) -> Vec<u8> {
+    if !file.exists() {
+        return Vec::new();
+    }
     if !file.id().is_zero() {
         return file.id().as_bytes().to_vec();
     }
@@ -1524,6 +1527,35 @@ mod tests {
                 (label, files)
             })
             .collect()
+    }
+
+    /// After `git rm --cached`, libgit2 still names the deleted side's path,
+    /// but the working-tree file there is not part of the deletion.
+    #[test]
+    fn should_not_hash_the_working_tree_file_for_the_absent_side_of_a_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        git_init_commit(dir.path(), &[("img.bin", b"\0one")]);
+        run_git(dir.path(), &["rm", "-q", "--cached", "img.bin"]);
+        for (label, backend) in mixed_backends(dir.path(), auto_mode()) {
+            let deletion_hashes: Vec<_> = [b"\0two", b"\0six"]
+                .iter()
+                .map(|content| {
+                    fs::write(dir.path().join("img.bin"), content).unwrap();
+                    let files = backend
+                        .get_staged_diff(&SyntaxHighlighter::default())
+                        .unwrap_or_else(|e| panic!("{label}: diff failed: {e}"));
+                    let file = files
+                        .iter()
+                        .find(|file| file.status == FileStatus::Deleted)
+                        .unwrap_or_else(|| panic!("{label}: img.bin deletion not listed"));
+                    file.content_hash
+                })
+                .collect();
+            assert_eq!(
+                deletion_hashes[0], deletion_hashes[1],
+                "{label}: the deletion hash follows the working-tree file"
+            );
+        }
     }
 
     fn git_init_commit(dir: &Path, files: &[(&str, &[u8])]) {
