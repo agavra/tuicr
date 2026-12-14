@@ -450,17 +450,23 @@ fn parse_diff(
                 .unwrap_or_default()
         };
         let mode_bytes = |file: git2::DiffFile| u32::from(file.mode()).to_be_bytes();
-        let content_hash = DiffFile::compute_identity_hash(
-            &hunks,
-            &[
-                &side_identity(repo, &delta.old_file(), is_too_large),
-                &side_identity(repo, &delta.new_file(), is_too_large),
-                &mode_bytes(delta.old_file()),
-                &mode_bytes(delta.new_file()),
-                &path_bytes(&old_path),
-                &path_bytes(&new_path),
-            ],
-        );
+        // Hunks already tell text changes apart, and the identity may read
+        // working-tree files: build it only for a diff without hunks.
+        let content_hash = if hunks.is_empty() {
+            DiffFile::compute_identity_hash(
+                &hunks,
+                &[
+                    &side_identity(repo, &delta.old_file(), is_too_large),
+                    &side_identity(repo, &delta.new_file(), is_too_large),
+                    &mode_bytes(delta.old_file()),
+                    &mode_bytes(delta.new_file()),
+                    &path_bytes(&old_path),
+                    &path_bytes(&new_path),
+                ],
+            )
+        } else {
+            DiffFile::compute_content_hash(&hunks)
+        };
         files.push(DiffFile {
             old_path,
             new_path,
