@@ -1061,15 +1061,14 @@ impl App {
         true
     }
 
-    /// Store a reply to the thread `target` names at that thread's anchor, so
-    /// it renders under the thread. Never commit-scoped: the thread is not.
+    /// Store a reply to the thread `target` names at the anchor
+    /// `enter_reply_mode` took from it, so it renders under the thread. Never
+    /// commit-scoped: the thread is not.
     fn save_thread_reply(
         &mut self,
         content: String,
         target: crate::model::ThreadReplyTarget,
     ) -> Result<String> {
-        use crate::forge::remote_comments::RemoteCommentSide;
-
         let thread = self
             .forge_review_threads
             .iter()
@@ -1077,14 +1076,11 @@ impl App {
             .ok_or_else(|| {
                 TuicrError::InvalidInput("the thread is no longer loaded".to_string())
             })?;
-        let target_location = match thread.line {
-            Some(line) => CommentTarget::Line {
+        let target_location = match self.comment_line {
+            Some((line, side)) => CommentTarget::Line {
                 path: PathBuf::from(&thread.path),
                 line,
-                side: match thread.side {
-                    RemoteCommentSide::Right => LineSide::New,
-                    RemoteCommentSide::Left => LineSide::Old,
-                },
+                side,
             },
             None => CommentTarget::Review,
         };
