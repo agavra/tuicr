@@ -175,9 +175,8 @@ impl FileBackend {
         // The file may have grown or shrunk since discovery (`:e` reuses this
         // backend), so the ceiling applies to the size now; the cached one is
         // only a fallback when the stat fails.
-        let file_size = std::fs::metadata(abs_path)
-            .map(|m| m.len())
-            .unwrap_or(discovered_size);
+        let metadata = std::fs::metadata(abs_path).ok();
+        let file_size = metadata.as_ref().map_or(discovered_size, |m| m.len());
 
         // Binary check first so a too-large binary is skipped (not surfaced
         // as a misleading is_too_large text placeholder), and so single-file
@@ -194,7 +193,11 @@ impl FileBackend {
 
         if file_size > MAX_FILE_BYTES {
             let hunks: Vec<DiffHunk> = Vec::new();
-            let content_hash = DiffFile::compute_content_hash(&hunks);
+            let identity = metadata
+                .as_ref()
+                .map(crate::vcs::large_file_identity)
+                .unwrap_or_default();
+            let content_hash = DiffFile::compute_identity_hash(&hunks, &[&identity]);
             return Some(DiffFile {
                 old_path: None,
                 new_path: Some(rel_path),
@@ -456,6 +459,25 @@ mod tests {
         let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
 
         assert!(diffs[0].is_too_large);
+    }
+
+    #[test]
+    fn two_versions_of_a_too_large_file_hash_differently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.log");
+        fs::write(&path, "x".repeat(MAX_FILE_BYTES as usize + 1)).unwrap();
+        let backend = FileBackend::new(path.to_str().unwrap()).unwrap();
+        let hashes: Vec<_> = [1, 2]
+            .into_iter()
+            .map(|extra| {
+                fs::write(&path, "x".repeat(MAX_FILE_BYTES as usize + extra)).unwrap();
+                let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
+                assert!(diffs[0].is_too_large);
+                diffs[0].content_hash
+            })
+            .collect();
+
+        assert_ne!(hashes[0], hashes[1], "too-large versions share a hash");
     }
 
     #[test]
