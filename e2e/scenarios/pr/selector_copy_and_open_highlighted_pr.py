@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Covers #1074.
 # Covers #546 follow-up: on the selector's Pull Requests tab `Y` copies and `O` opens the highlighted PR's URL (not
 # the first row's), like gh-dash; the opener is a recording fake `open`/`xdg-open`.
 from e2e import Scenario, repos, scenario

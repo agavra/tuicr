@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Covers #1074.
 # Covers #546 follow-up: in PR mode `;y` copies the open PR's URL, and `;o` and `:open-url` hand it to the system
 # opener (a recording fake `open`/`xdg-open`) as a single argument, saying so on the status line.
 from e2e import Scenario, scenario
