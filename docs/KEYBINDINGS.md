@@ -438,7 +438,7 @@ retry); GitHub rejects an empty request-changes review, so it needs a comment th
 | `r` | In Pull Requests tab, cycle all open PRs / PRs requesting your review (the `pr_search` query on GitHub when set) / (GitHub) PRs requesting you by name |
 | `a` | In Sessions tab, show or hide saved reviews holding no progress |
 | `dd` | In Sessions tab, delete the saved review under the cursor (asks to confirm) |
-| `Y` / `O` | In Pull Requests tab, copy / open the highlighted PR's URL |
+| `Y` / `O` | In Pull Requests tab, copy / open the highlighted PR's URL (`:copy-url` / `:open-url` there do the same) |
 | `Esc` | Return to the diff |
 | `:q` | Quit |
 
