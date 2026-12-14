@@ -128,16 +128,8 @@ impl App {
                     .push(AnnotatedLine::RemoteReviewSummaryLine { summary_idx });
             }
         }
-        for (comment_idx, comment) in self.session.review_comments.iter().enumerate() {
-            let comment_lines =
-                Self::comment_display_lines(comment, self.diff_state.viewport_width);
-            for _ in 0..comment_lines {
-                self.line_annotations
-                    .push(AnnotatedLine::ReviewComment { comment_idx });
-            }
-        }
-
-        // Emit annotation entries for remote review-level threads (line: None).
+        // Emit annotation entries for remote review-level threads (line: None),
+        // above the local drafts so a reply renders under its thread.
         {
             use crate::forge::remote_comments::PrCommentsVisibility;
             let visibility = self.session.remote_comments_visibility;
@@ -155,6 +147,15 @@ impl App {
                         thread,
                     );
                 }
+            }
+        }
+
+        for (comment_idx, comment) in self.session.review_comments.iter().enumerate() {
+            let comment_lines =
+                Self::comment_display_lines(comment, self.diff_state.viewport_width);
+            for _ in 0..comment_lines {
+                self.line_annotations
+                    .push(AnnotatedLine::ReviewComment { comment_idx });
             }
         }
 

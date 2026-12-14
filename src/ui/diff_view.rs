@@ -1517,6 +1517,27 @@ pub(super) fn append_review_comments_section<'a>(
         )
     };
 
+    // General MR notes (line: None); inline threads are rendered in-diff.
+    // Above the local drafts, so a reply renders under its thread.
+    let visibility = app.session.remote_comments_visibility;
+    if !matches!(visibility, PrCommentsVisibility::Hide) {
+        for thread in &app.forge_review_threads {
+            if thread.line.is_some() {
+                continue;
+            }
+            let Some(muted) = visibility.render_decision(thread) else {
+                continue;
+            };
+            let rows = comment_panel::format_remote_thread_lines(
+                &app.theme,
+                thread,
+                muted,
+                app.forge_kind(),
+            );
+            push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
+        }
+    }
+
     for comment in &app.session.review_comments {
         let is_being_edited =
             app.editing_comment_id.as_ref() == Some(&comment.id) && is_review_comment_mode;
@@ -1541,26 +1562,6 @@ pub(super) fn append_review_comments_section<'a>(
                 None,
                 comment_width,
                 (comment.author != app.username).then_some(comment.author.as_str()),
-            );
-            push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
-        }
-    }
-
-    // General MR notes (line: None); inline threads are rendered in-diff.
-    let visibility = app.session.remote_comments_visibility;
-    if !matches!(visibility, PrCommentsVisibility::Hide) {
-        for thread in &app.forge_review_threads {
-            if thread.line.is_some() {
-                continue;
-            }
-            let Some(muted) = visibility.render_decision(thread) else {
-                continue;
-            };
-            let rows = comment_panel::format_remote_thread_lines(
-                &app.theme,
-                thread,
-                muted,
-                app.forge_kind(),
             );
             push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
         }

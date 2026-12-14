@@ -2213,6 +2213,50 @@ mod remote_comments_snapshot_tests {
     }
 
     #[test]
+    fn should_render_a_reply_to_a_review_level_thread_under_it() {
+        // given — a line-less thread and a draft reply to it, which is stored
+        // with the review comments
+        let mut app = make_pr_app();
+        app.forge_review_threads = vec![RemoteReviewThread {
+            id: "rv1".to_string(),
+            path: String::new(),
+            line: None,
+            side: RemoteCommentSide::Right,
+            is_resolved: false,
+            is_outdated: false,
+            comments: vec![RemoteReviewComment {
+                id: "rv1-root".to_string(),
+                author: Some("carol".to_string()),
+                body: "overall this looks fine".to_string(),
+                ..Default::default()
+            }],
+        }];
+        let mut reply =
+            crate::model::Comment::new("thanks".to_string(), crate::model::CommentType::None, None);
+        reply.reply_to = Some(crate::model::ThreadReplyTarget {
+            thread_id: "rv1".to_string(),
+            author: Some("carol".to_string()),
+        });
+        app.session.review_comments.push(reply);
+        app.rebuild_annotations();
+
+        // then — the thread renders first, and the annotations agree
+        let body = body_text(&draw(&mut app));
+        let thread_row = body.find("overall this looks fine").expect(&body);
+        let reply_row = body.find("pending reply to @carol").expect(&body);
+        assert!(thread_row < reply_row, "reply above its thread:\n{body}");
+        let thread_ann = app
+            .line_annotations
+            .iter()
+            .position(|a| matches!(a, AnnotatedLine::RemoteThreadLine { .. }));
+        let reply_ann = app
+            .line_annotations
+            .iter()
+            .position(|a| matches!(a, AnnotatedLine::ReviewComment { .. }));
+        assert!(thread_ann < reply_ann, "{:?}", app.line_annotations);
+    }
+
+    #[test]
     fn should_not_render_review_level_thread_when_comments_hidden() {
         let mut app = make_pr_app();
         app.forge_review_threads = vec![RemoteReviewThread {
