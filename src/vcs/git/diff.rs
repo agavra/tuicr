@@ -386,7 +386,7 @@ fn side_identity(repo: &Repository, file: &git2::DiffFile<'_>, is_too_large: boo
             .unwrap_or_default();
     }
     if is_too_large {
-        return std::fs::metadata(&path)
+        return std::fs::symlink_metadata(&path)
             .map(|metadata| crate::vcs::large_file_identity(&metadata))
             .unwrap_or_default();
     }
