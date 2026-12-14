@@ -1055,12 +1055,16 @@ impl App {
         self.pr_tab.clamp_cursor();
     }
 
+    /// Whether the target selector is open on its Pull Requests tab.
+    pub(crate) fn pr_tab_in_view(&self) -> bool {
+        self.input_mode == InputMode::CommitSelect && self.target_tab == TargetTab::PullRequests
+    }
+
     /// The URL of the pull request in view: the highlighted row on the
     /// selector's Pull Requests tab, otherwise the open PR. `None` outside PR
     /// mode, and on that tab when no PR is under the cursor.
     pub(crate) fn pr_url_in_view(&self) -> Option<&str> {
-        if self.input_mode == InputMode::CommitSelect && self.target_tab == TargetTab::PullRequests
-        {
+        if self.pr_tab_in_view() {
             return self.pr_tab.cursor_pr().map(|pr| pr.url.as_str());
         }
         match &self.diff_source {

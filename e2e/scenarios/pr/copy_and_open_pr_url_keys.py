@@ -12,7 +12,7 @@ def main(s: Scenario) -> None:
     opener = s.fake_opener()
     tui = s.pr_open()
 
-    tui.keys(";y").wait_for("PR URL copied to clipboard")
+    tui.keys(";y").wait_for(f"{URL} copied to clipboard")
     assert clipboard.text() == URL, f";y copied {clipboard.text()!r}, not the PR URL"
 
     tui.keys(";o").wait_for(f"Opened {URL}")

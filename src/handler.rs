@@ -732,7 +732,7 @@ fn pr_url_or_warn(app: &mut App, command: &str) -> Option<String> {
     if let Some(url) = app.pr_url_in_view() {
         return Some(url.to_string());
     }
-    if app.input_mode == InputMode::CommitSelect && app.target_tab == TargetTab::PullRequests {
+    if app.pr_tab_in_view() {
         app.set_warning("No pull request under the cursor");
     } else {
         app.set_warning(format!(":{command} only applies in PR mode"));
@@ -760,7 +760,7 @@ fn handle_copy_pr_url(app: &mut App) {
         app.clipboard_override.as_deref(),
         app.clipboard_command.as_deref(),
     ) {
-        Ok(copy) => app.set_copy_status(&copy, copy.message("PR URL")),
+        Ok(copy) => app.set_copy_status(&copy, copy.message(&url)),
         Err(e) => app.set_warning(format!("Failed to copy PR URL: {e}")),
     }
 }

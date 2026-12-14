@@ -14,7 +14,7 @@ def main(s: Scenario) -> None:
     tui = s.start(cwd=repo, env={"E2E_VARIANT": "second_pr"})
     tui.wait_for("Pull Requests").settle().keys("Tab").wait_for("#2 ").keys("j").settle()
 
-    tui.keys("Y").wait_for("PR URL copied to clipboard")
+    tui.keys("Y").wait_for(f"{URL} copied to clipboard")
     assert clipboard.text() == URL, f"Y copied {clipboard.text()!r}, not the highlighted PR's URL"
 
     tui.keys("O").wait_for(f"Opened {URL}")
