@@ -73,6 +73,10 @@ pub(crate) const TAB_WIDTH: usize = 4;
 
 /// Expand tabs to spaces in diff line content so highlighted spans line up
 /// with the displayed text in side-by-side and unified rendering.
+pub(crate) fn tabify(s: &str) -> String {
+    s.replace('\t', &" ".repeat(TAB_WIDTH))
+}
+
 /// Identity of a file too large to hash on every reload: its size and mtime.
 pub(crate) fn large_file_identity(metadata: &std::fs::Metadata) -> Vec<u8> {
     let modified = metadata
@@ -85,10 +89,6 @@ pub(crate) fn large_file_identity(metadata: &std::fs::Metadata) -> Vec<u8> {
         &modified.to_be_bytes(),
     ]
     .concat()
-}
-
-pub(crate) fn tabify(s: &str) -> String {
-    s.replace('\t', &" ".repeat(TAB_WIDTH))
 }
 
 /// Split a raw commit message into its subject (the first line, `""` if there
