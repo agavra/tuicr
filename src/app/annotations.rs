@@ -266,69 +266,17 @@ impl App {
 
                     let gap_id = GapId { file_idx, hunk_idx };
 
-                    if gap > 0 && self.should_render_gap_before_hunk(file_idx, hunk_idx) {
-                        let top_len = self.expanded_top.get(&gap_id).map_or(0, |v| v.len());
-                        let bot_len = self.expanded_bottom.get(&gap_id).map_or(0, |v| v.len());
-                        let remaining = (gap as usize).saturating_sub(top_len + bot_len);
-                        let is_top_of_file = hunk_idx == 0;
-
-                        // Sequential line_idx counter across top + bottom
-                        let mut ctx_idx = 0;
-
-                        // --- Top expanded lines (↓ direction) ---
-                        for _ in 0..top_len {
-                            self.line_annotations.push(AnnotatedLine::ExpandedContext {
-                                gap_id: gap_id.clone(),
-                                line_idx: ctx_idx,
-                            });
-                            ctx_idx += 1;
-                        }
-
-                        // --- Expanders / hidden lines ---
-                        if remaining > 0 {
-                            if is_top_of_file {
-                                // Top-of-file: HiddenLines (if > batch) + ↑
-                                if remaining > GAP_EXPAND_BATCH {
-                                    self.line_annotations.push(AnnotatedLine::HiddenLines {
-                                        gap_id: gap_id.clone(),
-                                        count: remaining,
-                                    });
-                                }
-                                self.line_annotations.push(AnnotatedLine::Expander {
-                                    gap_id: gap_id.clone(),
-                                    direction: ExpandDirection::Up,
-                                });
-                            } else if remaining >= GAP_EXPAND_BATCH {
-                                // Between-hunk, large: ↓ + HiddenLines + ↑
-                                self.line_annotations.push(AnnotatedLine::Expander {
-                                    gap_id: gap_id.clone(),
-                                    direction: ExpandDirection::Down,
-                                });
-                                self.line_annotations.push(AnnotatedLine::HiddenLines {
-                                    gap_id: gap_id.clone(),
-                                    count: remaining,
-                                });
-                                self.line_annotations.push(AnnotatedLine::Expander {
-                                    gap_id: gap_id.clone(),
-                                    direction: ExpandDirection::Up,
-                                });
-                            } else {
-                                // Between-hunk, small: merged ↕
-                                self.line_annotations.push(AnnotatedLine::Expander {
-                                    gap_id: gap_id.clone(),
-                                    direction: ExpandDirection::Both,
-                                });
-                            }
-                        }
-
-                        // --- Bottom expanded lines (↑ direction) ---
-                        for _ in 0..bot_len {
-                            self.line_annotations.push(AnnotatedLine::ExpandedContext {
-                                gap_id: gap_id.clone(),
-                                line_idx: ctx_idx,
-                            });
-                            ctx_idx += 1;
-                        }
+                    if gap > 0
+                        && let Some(stubs) = self.gap_stubs(&gap_id)
+                    {
+                        Self::push_gap_annotations(
+                            &mut self.line_annotations,
+                            &self.expanded_top,
+                            &self.expanded_bottom,
+                            gap_id,
+                            gap as usize,
+                            stubs,
+                        );
                     }
 
                     // Hunk header
@@ -379,48 +327,19 @@ impl App {
                     if let Some(&total) = self.file_line_count_cache.get(&file_idx)
                         && eof_start <= total
                     {
-                        let gap = (total - eof_start + 1) as usize;
                         let eof_gap_id = GapId {
                             file_idx,
                             hunk_idx: file.hunks.len(),
                         };
-
-                        let top_len = self.expanded_top.get(&eof_gap_id).map_or(0, |v| v.len());
-                        let bot_len = self.expanded_bottom.get(&eof_gap_id).map_or(0, |v| v.len());
-                        let remaining = gap.saturating_sub(top_len + bot_len);
-
-                        let mut ctx_idx = 0;
-
-                        // Top expanded lines (↓ direction)
-                        for _ in 0..top_len {
-                            self.line_annotations.push(AnnotatedLine::ExpandedContext {
-                                gap_id: eof_gap_id.clone(),
-                                line_idx: ctx_idx,
-                            });
-                            ctx_idx += 1;
-                        }
-
-                        // Expanders / hidden lines
-                        if remaining > 0 {
-                            self.line_annotations.push(AnnotatedLine::Expander {
-                                gap_id: eof_gap_id.clone(),
-                                direction: ExpandDirection::Down,
-                            });
-                            if remaining > GAP_EXPAND_BATCH {
-                                self.line_annotations.push(AnnotatedLine::HiddenLines {
-                                    gap_id: eof_gap_id.clone(),
-                                    count: remaining,
-                                });
-                            }
-                        }
-
-                        // Bottom expanded lines (↑ direction)
-                        for _ in 0..bot_len {
-                            self.line_annotations.push(AnnotatedLine::ExpandedContext {
-                                gap_id: eof_gap_id.clone(),
-                                line_idx: ctx_idx,
-                            });
-                            ctx_idx += 1;
+                        if let Some(stubs) = self.gap_stubs(&eof_gap_id) {
+                            Self::push_gap_annotations(
+                                &mut self.line_annotations,
+                                &self.expanded_top,
+                                &self.expanded_bottom,
+                                eof_gap_id,
+                                (total - eof_start + 1) as usize,
+                                stubs,
+                            );
                         }
                     }
                 }
@@ -431,6 +350,39 @@ impl App {
         }
 
         self.refresh_search_matches();
+    }
+
+    /// Push a gap's rows: lines expanded down from its top, the `stubs` for
+    /// what is still hidden, then lines expanded up from its bottom.
+    /// `ExpandedContext::line_idx` counts across both runs.
+    fn push_gap_annotations(
+        annotations: &mut Vec<AnnotatedLine>,
+        expanded_top: &HashMap<GapId, Vec<DiffLine>>,
+        expanded_bottom: &HashMap<GapId, Vec<DiffLine>>,
+        gap_id: GapId,
+        gap: usize,
+        stubs: GapStubs,
+    ) {
+        let top_len = expanded_top.get(&gap_id).map_or(0, Vec::len);
+        let bot_len = expanded_bottom.get(&gap_id).map_or(0, Vec::len);
+        let remaining = gap.saturating_sub(top_len + bot_len);
+
+        let context = |line_idx| AnnotatedLine::ExpandedContext {
+            gap_id: gap_id.clone(),
+            line_idx,
+        };
+        annotations.extend((0..top_len).map(context));
+        annotations.extend(stubs.rows(remaining).iter().map(|stub| match *stub {
+            GapStub::Expander(direction) => AnnotatedLine::Expander {
+                gap_id: gap_id.clone(),
+                direction,
+            },
+            GapStub::HiddenLines => AnnotatedLine::HiddenLines {
+                gap_id: gap_id.clone(),
+                count: remaining,
+            },
+        }));
+        annotations.extend((top_len..top_len + bot_len).map(context));
     }
 
     fn push_comments(

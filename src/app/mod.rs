@@ -140,25 +140,6 @@ fn char_slice(s: &str, lo_char: usize, hi_char: Option<usize>) -> &str {
     &s[lo_byte..hi_byte]
 }
 
-fn gap_annotation_line_count(
-    is_top_of_file: bool,
-    is_end_of_file: bool,
-    remaining: usize,
-) -> usize {
-    if remaining == 0 {
-        0
-    } else if is_top_of_file {
-        // ↑ expander, plus a HiddenLines line when remaining > batch
-        if remaining > GAP_EXPAND_BATCH { 2 } else { 1 }
-    } else if is_end_of_file {
-        // ↓ expander, plus a HiddenLines line when remaining > batch
-        if remaining > GAP_EXPAND_BATCH { 2 } else { 1 }
-    } else {
-        // Between hunks: ↓ + HiddenLines + ↑ when >= batch, else single ↕
-        if remaining >= GAP_EXPAND_BATCH { 3 } else { 1 }
-    }
-}
-
 fn profile_diff_result(result: &Result<Vec<DiffFile>>) -> String {
     match result {
         Ok(files) => format!("files={}", files.len()),
@@ -211,6 +192,53 @@ pub enum ExpandDirection {
     Up,
     /// ↕ Expand all remaining lines in both directions (merged expander)
     Both,
+}
+
+/// Which stubs (expander and hidden-lines rows) a gap shows while some of
+/// its lines are still hidden.
+///
+/// A gap's `↓` expander belongs to the hunk above it, its `↑` expander to
+/// the hunk below it.
+/// A collapsed (reviewed) hunk takes its expander with it, so the stubs
+/// depend on which neighbours are open. See [`App::gap_stubs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GapStubs {
+    /// Only the hunk below is open: the top of the file, or a gap under a
+    /// collapsed hunk. `N lines hidden` (when large), then `↑`.
+    Up,
+    /// Both hunks are open. `↓`, `N lines hidden`, `↑` when large, else one `↕`.
+    Between,
+    /// Only the hunk above is open: the end of the file, or a gap over a
+    /// collapsed hunk. `↓`, then `N lines hidden` (when large).
+    Down,
+}
+
+/// One stub of a gap: an expander or the hidden-lines row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GapStub {
+    Expander(ExpandDirection),
+    HiddenLines,
+}
+
+impl GapStubs {
+    /// The stubs, top to bottom, for a gap with `remaining` lines hidden. The
+    /// annotation builder, the height math and both renderers all draw from
+    /// this list, so they always agree.
+    pub(crate) fn rows(self, remaining: usize) -> &'static [GapStub] {
+        const UP: GapStub = GapStub::Expander(ExpandDirection::Up);
+        const DOWN: GapStub = GapStub::Expander(ExpandDirection::Down);
+        const BOTH: GapStub = GapStub::Expander(ExpandDirection::Both);
+        const HIDDEN: GapStub = GapStub::HiddenLines;
+        match self {
+            _ if remaining == 0 => &[],
+            Self::Up if remaining > GAP_EXPAND_BATCH => &[HIDDEN, UP],
+            Self::Up => &[UP],
+            Self::Between if remaining >= GAP_EXPAND_BATCH => &[DOWN, HIDDEN, UP],
+            Self::Between => &[BOTH],
+            Self::Down if remaining > GAP_EXPAND_BATCH => &[DOWN, HIDDEN],
+            Self::Down => &[DOWN],
+        }
+    }
 }
 
 /// Minimum line-number column width (covers files up to 9 999 lines).
@@ -318,6 +346,7 @@ pub enum GapCursorHit {
 
 /// Describes what a rendered line represents - built once and used for O(1) cursor queries
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub enum AnnotatedLine {
     /// A rendered line of [`App::pr_info`] content
     PrInfoLine { line_idx: usize },

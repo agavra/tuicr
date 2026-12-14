@@ -6,7 +6,8 @@ use ratatui::{
 };
 
 use crate::app::{
-    AnnotatedLine, App, DiffViewMode, ExpandDirection, GAP_EXPAND_BATCH, GapId, VisualSelection,
+    AnnotatedLine, App, DiffViewMode, ExpandDirection, GAP_EXPAND_BATCH, GapId, GapStub, GapStubs,
+    VisualSelection,
 };
 use crate::model::{
     Comment, DiffFile, DiffHunk, DiffLine, FileStatus, LineOrigin, LineSide, StageState,
@@ -1704,31 +1705,18 @@ fn append_gap_runs<'a>(
         render_culled_run(lines, line_idx, top, visible, &mut *render);
     }
 
-    if remaining > 0 {
-        let expander = |lines: &mut Vec<Line<'a>>, line_idx: &mut usize, dir| {
-            render_expander_line(lines, line_idx, current_line_idx, dir, remaining, theme);
-        };
-        match stubs {
-            GapStubs::TopOfFile => {
-                if remaining > GAP_EXPAND_BATCH {
-                    render_hidden_lines(lines, line_idx, current_line_idx, remaining, theme);
-                }
-                expander(lines, line_idx, ExpandDirection::Up);
-            }
-            GapStubs::Between => {
-                if remaining >= GAP_EXPAND_BATCH {
-                    expander(lines, line_idx, ExpandDirection::Down);
-                    render_hidden_lines(lines, line_idx, current_line_idx, remaining, theme);
-                    expander(lines, line_idx, ExpandDirection::Up);
-                } else {
-                    expander(lines, line_idx, ExpandDirection::Both);
-                }
-            }
-            GapStubs::EndOfFile => {
-                expander(lines, line_idx, ExpandDirection::Down);
-                if remaining > GAP_EXPAND_BATCH {
-                    render_hidden_lines(lines, line_idx, current_line_idx, remaining, theme);
-                }
+    for stub in stubs.rows(remaining) {
+        match *stub {
+            GapStub::Expander(direction) => render_expander_line(
+                lines,
+                line_idx,
+                current_line_idx,
+                direction,
+                remaining,
+                theme,
+            ),
+            GapStub::HiddenLines => {
+                render_hidden_lines(lines, line_idx, current_line_idx, remaining, theme)
             }
         }
     }
@@ -1736,13 +1724,6 @@ fn append_gap_runs<'a>(
     if let Some(bot) = bot_lines {
         render_culled_run(lines, line_idx, bot, visible, &mut *render);
     }
-}
-
-#[derive(Clone, Copy)]
-enum GapStubs {
-    TopOfFile,
-    Between,
-    EndOfFile,
 }
 
 /// Build the gap before `hunk` (if any is shown) and the hunk header row,
@@ -1767,19 +1748,17 @@ pub(super) fn append_gap_and_hunk_header<'a>(
         hunk.new_start,
     );
 
-    if gap > 0 && app.should_render_gap_before_hunk(file_idx, hunk_idx) {
-        let stubs = if hunk_idx == 0 {
-            GapStubs::TopOfFile
-        } else {
-            GapStubs::Between
-        };
+    let gap_id = GapId { file_idx, hunk_idx };
+    if gap > 0
+        && let Some(stubs) = app.gap_stubs(&gap_id)
+    {
         append_gap_runs(
             app,
             lines,
             line_idx,
             current_line_idx,
             visible,
-            GapId { file_idx, hunk_idx },
+            gap_id,
             gap as usize,
             stubs,
             &mut render,
@@ -1818,8 +1797,13 @@ pub(super) fn append_eof_gap<'a>(
         return;
     };
     let eof_start = last_hunk.new_start + last_hunk.new_count;
+    let gap_id = GapId {
+        file_idx,
+        hunk_idx: file.hunks.len(),
+    };
     if let Some(&total) = app.file_line_count_cache.get(&file_idx)
         && eof_start <= total
+        && let Some(stubs) = app.gap_stubs(&gap_id)
     {
         append_gap_runs(
             app,
@@ -1827,12 +1811,9 @@ pub(super) fn append_eof_gap<'a>(
             line_idx,
             current_line_idx,
             visible,
-            GapId {
-                file_idx,
-                hunk_idx: file.hunks.len(),
-            },
+            gap_id,
             (total - eof_start + 1) as usize,
-            GapStubs::EndOfFile,
+            stubs,
             &mut render,
         );
     }

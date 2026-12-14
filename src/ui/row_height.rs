@@ -2322,24 +2322,115 @@ mod tests {
     }
 
     #[test]
-    fn should_collapse_reviewed_hunk_and_drop_gap_next_to_it() {
+    fn should_collapse_reviewed_hunk_and_keep_next_hunks_expander() {
         let mut app = section_app();
         app.expanded_top.clear();
         app.expanded_bottom.clear();
         let idx = code_idx(&app);
-        let file = app.diff_files[idx].clone();
+        let mut file = app.diff_files[idx].clone();
+        file.hunks[1].new_start = file.hunks[0].new_start
+            + file.hunks[0].new_count
+            + 2 * crate::app::GAP_EXPAND_BATCH as u32;
+        app.diff_files[idx] = file.clone();
         let path = file.display_path().clone();
-        // not reviewed: gap + header, body kept
-        let (rows, collapsed) = gap_rows(&app, &file, idx, 1);
-        assert!(rows > 1 && !collapsed);
-        // review hunk 0: hunk 1's gap is dropped, header only, hunk 0 collapsed
+        // not reviewed: ↓, hidden lines, ↑, header; body kept
+        assert_eq!(gap_rows(&app, &file, idx, 1), (4, false));
+        // review hunk 0: hunk 0 collapses, its ↓ goes; hunk 1 keeps hidden
+        // lines and its ↑
         let key = file.hunk_review_key(0).unwrap();
         app.session
             .get_file_mut(&path)
             .unwrap()
             .reviewed_hunks
             .insert(key);
-        assert_eq!(gap_rows(&app, &file, idx, 1), (1, false));
         assert!(gap_rows(&app, &file, idx, 0).1, "reviewed hunk collapses");
+        assert_eq!(gap_rows(&app, &file, idx, 1), (3, false));
+        // review hunk 1 too: no open hunk touches the gap, header only
+        let key = file.hunk_review_key(1).unwrap();
+        app.session
+            .get_file_mut(&path)
+            .unwrap()
+            .reviewed_hunks
+            .insert(key);
+        assert_eq!(gap_rows(&app, &file, idx, 1), (1, true));
+    }
+
+    #[test]
+    fn should_keep_renderer_annotation_parity_beside_reviewed_hunks() {
+        for (mode, width) in [
+            (DiffViewMode::Unified, 120),
+            (DiffViewMode::SideBySide, 160),
+        ] {
+            let mut app = make_app();
+            // Review every other hunk so each gap shape shows up: ↑ only,
+            // ↓ only, and none, plus an end-of-file gap.
+            for file_idx in 0..app.diff_files.len() {
+                let file = app.diff_files[file_idx].clone();
+                if file.is_binary || file.hunks.is_empty() {
+                    continue;
+                }
+                let last = file.hunks.last().unwrap();
+                app.file_line_count_cache
+                    .insert(file_idx, last.new_start + last.new_count + 50);
+                for hunk_idx in (0..file.hunks.len()).step_by(2) {
+                    let key = file.hunk_review_key(hunk_idx).unwrap();
+                    app.session
+                        .get_file_mut(file.display_path())
+                        .unwrap()
+                        .reviewed_hunks
+                        .insert(key);
+                }
+            }
+            app.diff_state.scroll_offset = 0;
+            render_diff(&mut app, mode, width, 400);
+            assert!(
+                app.line_annotations
+                    .iter()
+                    .any(|a| matches!(a, AnnotatedLine::Expander { .. })),
+                "fixture lacks a gap beside a reviewed hunk in {mode:?}"
+            );
+            assert_eq!(app.total_lines(), app.line_annotations.len(), "{mode:?}");
+            assert_parity(&app);
+            let computed_rows: usize = (0..app.line_annotations.len())
+                .map(|idx| annotation_row_height(&app, idx))
+                .sum();
+            assert_eq!(app.diff_row_to_annotation.len(), computed_rows, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn should_drop_eof_gap_below_a_reviewed_last_hunk() {
+        let mut app = section_app();
+        app.expanded_top.clear();
+        app.expanded_bottom.clear();
+        let idx = code_idx(&app);
+        let file = app.diff_files[idx].clone();
+        let last_idx = file.hunks.len() - 1;
+        let last = &file.hunks[last_idx];
+        app.file_line_count_cache
+            .insert(idx, last.new_start + last.new_count + 50);
+        let eof_rows = |app: &App| {
+            let mut lines = Vec::new();
+            let mut line_idx = 0;
+            crate::ui::diff_view::append_eof_gap(
+                app,
+                &mut lines,
+                &mut line_idx,
+                0,
+                (0, 1000),
+                &file,
+                idx,
+                |_, _, _| panic!("no expansions"),
+            );
+            line_idx
+        };
+        assert_eq!(eof_rows(&app), 2, "↓ and hidden lines");
+        let key = file.hunk_review_key(last_idx).unwrap();
+        app.session
+            .get_file_mut(file.display_path())
+            .unwrap()
+            .reviewed_hunks
+            .insert(key);
+        assert_eq!(eof_rows(&app), 0);
     }
 }

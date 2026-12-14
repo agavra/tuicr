@@ -90,6 +90,7 @@ impl App {
     /// `gap_id` reveals exactly the lines between the cursor and
     /// `target_lineno` (on `side`). Cursor above the gap → `Down` from the
     /// previous hunk; cursor at-or-below the gap → `Up` from the next hunk.
+    /// A gap beside a collapsed hunk always expands from its open neighbour.
     ///
     /// `expand_gap` operates in new-side coordinates, so an old-side target
     /// is translated to new-side using the offset that holds across an
@@ -141,11 +142,19 @@ impl App {
             LineSide::Old => target_lineno as i64 + offset_new_minus_old,
         };
 
-        let cursor_below_gap = self
-            .find_hunk_header_annotation_idx(gap_id)
-            .is_some_and(|h| self.diff_state.cursor_line >= h);
+        // A gap beside a collapsed hunk shows only the open hunk's expander, so
+        // expand from that side; lines loaded from the other side would hang
+        // off the collapsed hunk. The top-of-file gap also shows only `↑`, but
+        // has no hunk above, so it keeps following the cursor.
+        let expand_up = match self.gap_stubs(gap_id) {
+            Some(GapStubs::Up) if prev_hunk.is_some() => true,
+            Some(GapStubs::Down) => false,
+            _ => self
+                .find_hunk_header_annotation_idx(gap_id)
+                .is_some_and(|h| self.diff_state.cursor_line >= h),
+        };
 
-        if cursor_below_gap {
+        if expand_up {
             let bot_len = self.expanded_bottom.get(gap_id).map_or(0, |v| v.len()) as i64;
             let inner_end = gap_end_new as i64 - bot_len;
             let limit = (inner_end - target_new + 1).max(0) as usize;
@@ -219,22 +228,11 @@ impl App {
         }
     }
 
-    /// True when the gap's controls are not on screen: its file is collapsed
-    /// as reviewed, or a reviewed hunk beside it is. Jumping must not reveal
-    /// context there.
+    /// True when the gap's controls are not on screen: its file is collapsed,
+    /// or no open hunk touches it (see [`Self::gap_stubs`]). Jumping must not
+    /// reveal context there.
     pub(in crate::app) fn gap_is_hidden(&self, gap_id: &GapId) -> bool {
-        if self.should_collapse_file(gap_id.file_idx) {
-            return true;
-        }
-        let Some(file) = self.diff_files.get(gap_id.file_idx) else {
-            return true;
-        };
-        if gap_id.hunk_idx >= file.hunks.len() {
-            // EOF gap: hidden along with the last hunk.
-            return gap_id.hunk_idx > 0
-                && self.should_collapse_hunk(gap_id.file_idx, gap_id.hunk_idx - 1);
-        }
-        !self.should_render_gap_before_hunk(gap_id.file_idx, gap_id.hunk_idx)
+        self.should_collapse_file(gap_id.file_idx) || self.gap_stubs(gap_id).is_none()
     }
 
     /// Expand a gap in the given direction.
