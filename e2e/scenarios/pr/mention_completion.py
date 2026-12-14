@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Covers #1073.
 # `@` mention completion in a GitHub PR's comment box: `@` at a word start opens a popup of the PR's participants
 # (author, requested reviewer, reviewer, commenter) at once, while the repository's mentionable users load once in
 # the background; they join the popup (with display names) when they arrive. Typing filters by login, then by name;
