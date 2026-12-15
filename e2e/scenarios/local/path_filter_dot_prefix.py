@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# `-p .` and `-p ./src` normalize relative pathspecs against repo-relative display paths.
+# Covers #1077: `-p .` and `-p ./src` normalize relative pathspecs against repo-relative display paths.
 from e2e import Scenario, repos, scenario
 
 
