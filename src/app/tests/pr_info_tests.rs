@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::app::{App, DiffSource, InputMode, PullRequestDiffSource};
+use crate::app::{App, DiffSource, InputMode, PullRequestDiffSource, TargetTab};
 use crate::forge::remote_comments::{RemoteCommentSide, RemoteReviewComment, RemoteReviewThread};
 use crate::forge::traits::{
     ForgeRepository, PrSessionKey, PullRequestCheckStatus, PullRequestDetails, PullRequestInfo,
@@ -146,6 +146,22 @@ fn build_pr_app() -> App {
     app.pr_info = Some(sample_pr_info());
     app.rebuild_annotations();
     app
+}
+
+#[test]
+fn should_take_the_pr_url_from_the_open_pr() {
+    let mut app = build_pr_app();
+    assert_eq!(
+        app.pr_url_in_view(),
+        Some("https://github.com/owner/repo/pull/42")
+    );
+    // The selector's Local tab still means the open PR.
+    app.input_mode = InputMode::CommitSelect;
+    app.target_tab = TargetTab::Local;
+    assert_eq!(
+        app.pr_url_in_view(),
+        Some("https://github.com/owner/repo/pull/42")
+    );
 }
 
 #[test]

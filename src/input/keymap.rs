@@ -209,6 +209,8 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     B::new(K::Normal, "<leader><*-f>", A::ToggleSingleFileView),
     B::new(K::Normal, "<leader><*-n>", A::ToggleRelativeNumber),
     B::new(K::Normal, "<leader><*-p>", A::FilePicker),
+    B::new(K::Normal, "<leader><*-y>", A::CopyUrl),
+    B::new(K::Normal, "<leader><*-o>", A::OpenUrl),
     // The tree claims these; the diff keeps `i` = edit comment, `e` = edit file.
     B::new(K::FileTree, "i", A::FileTreeFilterInclude),
     B::new(K::FileTree, "e", A::FileTreeFilterExclude),
@@ -337,6 +339,9 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     B::new(K::Targets, "r", A::TogglePrReviewRequestedFilter),
     // Sessions-tab only; the other tabs ignore these in their dispatch.
     B::new(K::Targets, "a", A::SessionsTabToggleShowEmpty),
+    // The highlighted PR on the Pull Requests tab, like gh-dash.
+    B::new(K::Targets, "<*-Y>", A::CopyUrl),
+    B::new(K::Targets, "<*-O>", A::OpenUrl),
     // In the target selector `dd` deletes the saved review under the cursor,
     // not a comment.
     B::new(K::Targets, "dd", A::SessionsTabDelete),

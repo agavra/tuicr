@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .flows import FakeClipboard
+    from .flows import FakeClipboard, FakeOpener
     from .tui import Tui
 
 LIB = Path(__file__).resolve().parent
@@ -542,6 +542,11 @@ class Scenario:
         from . import flows
 
         return flows.FakeClipboard(self, name or self.name)
+
+    def fake_opener(self, name: str | None = None) -> FakeOpener:
+        from . import flows
+
+        return flows.FakeOpener(self, name or self.name)
 
     def minimal_path(self, directory: str | Path, *tools: str) -> str:
         from . import flows

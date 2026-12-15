@@ -425,6 +425,8 @@ fn target_selector() -> Vec<Row> {
         bind([ch('/')], A::EnterSearchMode),
         bind([ch('r')], A::TogglePrReviewRequestedFilter),
         bind([ch('a')], A::SessionsTabToggleShowEmpty),
+        bind([ch('Y')], A::CopyUrl),
+        bind([ch('O')], A::OpenUrl),
         bind([ch(':')], A::EnterCommandMode),
         bind([code(Esc)], A::ExitMode),
         bind([ch('q')], A::QuitHint),
@@ -757,6 +759,23 @@ fn should_move_focus_with_the_leader_and_a_direction() {
         press(&mut app, &format!(";{key}"));
 
         assert_eq!(app.focused_panel, to, ";{key} from {from:?}");
+    }
+}
+
+/// `;y` and `;o` act on the open pull request, so a local review only warns.
+#[test]
+fn should_warn_on_the_pr_url_leader_bindings_outside_pr_mode() {
+    for (key, command) in [('y', "copy-url"), ('o', "open-url")] {
+        let mut app = review();
+
+        press(&mut app, &format!(";{key}"));
+
+        let message = app.message.as_ref().map(|m| m.content.as_str());
+        assert_eq!(
+            message,
+            Some(format!(":{command} only applies in PR mode").as_str()),
+            ";{key}"
+        );
     }
 }
 
