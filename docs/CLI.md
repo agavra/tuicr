@@ -24,6 +24,7 @@ Related references: [CONFIG.md](CONFIG.md) for the config file and themes,
 | `tuicr review clear` | Clear every comment and review mark in a session |
 | `tuicr review rm` (`tuicr review remove`) | Remove one inactive saved session; `--empty` protects sessions with comments or reviewed state |
 | `tuicr review prune` | Remove inactive sessions matching `--empty` or `--older-than DURATION`; scope with `--repo` or `--all`, preview with `--dry-run` |
+| `tuicr skill export <DIR> [--force]` | [Export the bundled agent skill](#exporting-the-agent-skill) |
 | `tuicr update [VERSION]` | Update the installed binary |
 
 `mr` is an alias of `pr`, and `get` an alias of `comments`; they behave
@@ -62,6 +63,28 @@ hint naming the right command:
 
 There is no `tuicr help` subcommand. Use `-h` / `--help`, which also works per
 command (`tuicr review add --help`).
+
+### Exporting the agent skill
+
+Run this command from your repository root to install the skill for that project.
+
+```bash
+tuicr skill export .agents/skills/tuicr
+```
+
+tuicr creates the directory and any missing parents, then writes `SKILL.md`
+and its scripts directly into that directory. You can choose any destination,
+including a dotfiles checkout. The files come from the installed binary, so
+export works offline and outside a repository.
+
+If a bundle file already exists, export stops before writing any files. After
+upgrading tuicr, run `tuicr skill export .agents/skills/tuicr --force` to refresh
+the bundle. This replaces local edits to regular bundle files and leaves
+unrelated files alone. Even with `--force`, tuicr refuses symlinks, directories
+and other non-regular files at bundle paths.
+
+Export exits with `0` on success, `1` on a collision or I/O error, and `2` for
+invalid arguments such as a missing directory argument or a conflicting TUI flag.
 
 ## Flags
 
@@ -261,7 +284,7 @@ output passes through before tuicr's line.
 | Code | Meaning |
 |---|---|
 | `0` | Success, including `--help` and `--version` |
-| `1` | Startup failure (not a repository, forge auth, missing PR, bad `--file` path) or a failed `review` / `update` command |
+| `1` | Startup failure (not a repository, forge auth, missing PR, bad `--file` path) or a failed `review`, `skill export` or `update` command |
 | `2` | Usage error (unknown flag, conflicting flags, invalid `--appearance` value) or a theme that could not be resolved |
 
 ## Not provided

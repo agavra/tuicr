@@ -97,6 +97,8 @@ comments, and `comment_types` adds `**[ISSUE]**`-style tags ([docs/CONFIG.md](do
 
 - **Agent-launched panes.** The [tuicr skill](skills/tuicr/SKILL.md) lets your agent open tuicr in
   a cmux, Rex, tmux, Zellij or Herdr split pane, then read your comments when you are done.
+  Run `tuicr skill export .agents/skills/tuicr` from your repo root to install the bundled skill.
+  After upgrading tuicr, [refresh it offline](docs/CLI.md#exporting-the-agent-skill) with `--force`.
 - **Scripting saved reviews.** `tuicr review` lists, reads, adds and deletes comments without
   opening the TUI, for example
   `tuicr review add --session <slug> --target-file src/main.rs --line 42 "Handle the empty case"`.
