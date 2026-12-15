@@ -19,7 +19,7 @@ Workflow areas (`e2e/scenarios/<area>/<behaviour>.py`; each file's header commen
 | `pr` | GitHub PR flows: open, reload, commit selector, threads, submit, `:ready`/`:draft`, copy/open PR URL, editor snapshots, selector |
 | `gerrit` | Gerrit: URL, threads, root change, HTTPS trust (reads only) |
 | `gitlab` | GitLab MR: URL/host, threads, draft read-back, submit, partial submit |
-| `gitea` | Gitea PR: pagination, votes, draft read-back, submit |
+| `gitea` | Gitea/Forgejo PR: pagination, votes, draft read-back, submit, Codeberg remote routing |
 | `bitbucket` | Bitbucket Cloud: threads, submit |
 | `azure` | Azure DevOps: URL parsing and auth-error path only |
 

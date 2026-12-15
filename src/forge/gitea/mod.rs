@@ -1,10 +1,8 @@
 //! Gitea backend, driven by the `tea` CLI.
 //!
-//! Scoped to Gitea itself. Forks such as Forgejo and Codeberg currently serve
-//! a compatible REST v1 API and will be routed here when the user has a `tea`
-//! login for them, but tuicr does not claim to support them: they are
-//! independent projects free to diverge, and nothing here is tested against
-//! them.
+//! Serves Gitea and Forgejo (including Codeberg) through the same backend:
+//! Forgejo serves a compatible REST v1 API, and `tea` talks to both. Host
+//! claiming lives in [`tea::is_gitea_host`].
 
 pub mod models;
 pub mod tea;

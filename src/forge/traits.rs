@@ -12,7 +12,7 @@ use crate::model::{DiffLine, FilePatch, FileStatus};
 pub enum ForgeKind {
     GitHub,
     GitLab,
-    /// Gitea, reached through the `tea` CLI.
+    /// Gitea and Forgejo (including Codeberg), reached through the `tea` CLI.
     Gitea,
     /// Bitbucket Cloud only. Data Center speaks an unrelated REST 1.0 API and
     /// is rejected during remote-URL parsing.
@@ -30,7 +30,7 @@ impl ForgeKind {
         match self {
             ForgeKind::GitHub => "GitHub",
             ForgeKind::GitLab => "GitLab",
-            ForgeKind::Gitea => "Gitea",
+            ForgeKind::Gitea => "Gitea/Forgejo",
             ForgeKind::Bitbucket => "Bitbucket",
             ForgeKind::AzureDevOps => "Azure DevOps",
             ForgeKind::Gerrit => "Gerrit",
@@ -103,7 +103,9 @@ impl ForgeRepository {
     ) -> Self {
         Self {
             kind: ForgeKind::Gitea,
-            host: host.into(),
+            // `codeberg.org.` is the same host as `codeberg.org`; keep one
+            // canonical form so session identity does not split on the dot.
+            host: host.into().trim_end_matches('.').to_string(),
             owner: owner.into(),
             name: name.into(),
         }
