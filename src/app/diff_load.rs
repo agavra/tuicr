@@ -9,9 +9,9 @@ fn normalize_path_filter(path: &str) -> Option<String> {
         path = stripped.trim_end_matches('/');
     }
     if path == "." {
-        path = "";
+        return None;
     }
-    (!path.is_empty()).then(|| path.to_string())
+    Some(path.to_string())
 }
 
 impl App {
@@ -2169,9 +2169,10 @@ mod tests {
             ["README.md"]
         );
         assert_eq!(
-            paths(&App::filter_by_path(files, "./src/")),
+            paths(&App::filter_by_path(files.clone(), "./src/")),
             ["src/main.rs"]
         );
+        assert_eq!(paths(&App::filter_by_path(files, "")), Vec::<String>::new());
 
         let input = vec![PathBuf::from("README.md"), PathBuf::from("src/main.rs")];
         assert_eq!(App::filter_paths_by_pathspec(input.clone(), "."), input);
@@ -2180,8 +2181,12 @@ mod tests {
             vec![PathBuf::from("src/main.rs")]
         );
         assert_eq!(
-            App::filter_paths_by_pathspec(input, "./README.md"),
+            App::filter_paths_by_pathspec(input.clone(), "./README.md"),
             vec![PathBuf::from("README.md")]
+        );
+        assert_eq!(
+            App::filter_paths_by_pathspec(input, ""),
+            Vec::<PathBuf>::new()
         );
     }
 
