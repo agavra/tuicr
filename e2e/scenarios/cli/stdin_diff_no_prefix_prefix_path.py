@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# `--stdin` keeps paths from `git diff --no-prefix` that start with a letter Git uses as a diff prefix.
+# Covers #1079: `--stdin` keeps paths from `git diff --no-prefix` that start with a letter Git uses as a diff prefix.
 import os
 import subprocess
 from pathlib import Path
