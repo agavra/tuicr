@@ -72,7 +72,7 @@ pub enum Action {
 
     // Session
     Quit,
-    /// Quit, refusing while unsaved comments exist (`:q`).
+    /// Save unsaved changes, then quit (`:q`).
     QuitIfSaved,
     /// Quit without saving (`:q!`, `ZQ`).
     ForceQuit,
@@ -392,7 +392,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::FileTreeClearExclude, "clear-exclude", Ignore, "Clear the exclude filter"),
     // Session
     spec(A::Quit, "quit", Ignore, "Quit"),
-    spec(A::QuitIfSaved, "quit-if-saved", Ignore, "Quit, refusing while comments are unsaved").cmd(&["q", "quit"]),
+    spec(A::QuitIfSaved, "quit-if-saved", Ignore, "Save unsaved changes, then quit").cmd(&["q", "quit"]),
     spec(A::ForceQuit, "force-quit", Ignore, "Quit without saving").cmd(&["q!", "quit!"]),
     spec(A::Write, "write", Ignore, "Save the session").cmd(&["w", "write"]),
     spec(A::WriteQuit, "write-quit", Ignore, "Save and quit, asking to copy the review if comments exist").cmd(&["x", "wq"]),

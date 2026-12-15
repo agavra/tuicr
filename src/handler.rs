@@ -154,7 +154,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
             // so the summary is drawn first.
             let redraw_summary =
                 app.input_mode == InputMode::Summary && action == Action::DeleteComment;
-            dispatch_keeping_quit_warning(app, action);
+            dispatch_action(app, action);
             return redraw_summary;
         }
         Resolution::Run(action) => quit_key_action(app, action),
@@ -268,27 +268,8 @@ pub fn dispatch_action(app: &mut App, invocation: impl Into<Invocation>) {
     dispatch_once(app, invocation);
 }
 
-/// Run an action that came from a key sequence or a `:` command.
-/// Only single keys withdraw the `q` warning.
-fn dispatch_keeping_quit_warning(app: &mut App, invocation: impl Into<Invocation>) {
-    let quit_warned = app.quit_warned;
-    dispatch_action(app, invocation);
-    app.quit_warned = quit_warned;
-}
-
 fn dispatch_once(app: &mut App, invocation: Invocation) {
-    let in_review_pane = app.input_mode == InputMode::Normal;
     if handle_mode_independent_action(app, &invocation) {
-        // Another action in a review pane withdraws the `q` warning.
-        // A line jump or a redraw never did.
-        if in_review_pane
-            && !matches!(
-                invocation.action,
-                Action::GoToLine | Action::GoToOldLine | Action::Redraw
-            )
-        {
-            app.quit_warned = false;
-        }
         return;
     }
     let action = invocation.action;
@@ -411,13 +392,11 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
     true
 }
 
-/// `:q`. Refuses while unsaved comments exist; a session dirty only from
-/// reviewed marks is discarded instead.
+/// `:q` and the quit keys. Saves unsaved changes first. A failed save reports
+/// the error and stays open.
 fn quit(app: &mut App) {
-    if app.dirty && app.session.has_comments() {
-        app.set_error("No write since last change (add ! to override)");
-    } else if app.dirty {
-        app.discard_session_and_quit();
+    if app.dirty {
+        app.save_and_quit();
     } else {
         app.should_quit = true;
     }
@@ -1180,7 +1159,7 @@ pub fn handle_help_action(app: &mut App, action: Action) {
         Action::SearchPrev => {
             app.search_prev_in_help();
         }
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         _ => {}
     }
 }
@@ -1221,7 +1200,7 @@ pub fn handle_summary_action(app: &mut App, action: Action) {
             }
         }
         Action::ExitMode => app.exit_summary_mode(),
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         _ => {}
     }
 }
@@ -1260,7 +1239,7 @@ pub fn handle_command_action(app: &mut App, action: Action) {
             app.exit_command_mode();
             match parse_command(&cmd) {
                 Some(ParsedCommand::Run(invocation)) => {
-                    dispatch_keeping_quit_warning(app, invocation);
+                    dispatch_action(app, invocation);
                 }
                 Some(ParsedCommand::Theme(name)) => {
                     app.apply_theme(name);
@@ -1269,7 +1248,7 @@ pub fn handle_command_action(app: &mut App, action: Action) {
                 None => app.set_message(format!("Unknown command: {cmd}")),
             }
         }
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         _ => {}
     }
 }
@@ -1621,7 +1600,7 @@ pub fn handle_search_action(app: &mut App, action: Action) {
             }
             app.exit_search_mode();
         }
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         _ => {}
     }
 }
@@ -1714,7 +1693,7 @@ pub fn handle_comment_action(app: &mut App, action: Action) {
                 .replace_range(start..app.comment_cursor, "");
             app.comment_cursor = start;
         }
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         _ => {}
     }
 }
@@ -1758,7 +1737,7 @@ pub fn handle_confirm_action(app: &mut App, action: Action) {
             app.exit_confirm_mode();
             app.should_quit = quits;
         }
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         _ => {}
     }
 }
@@ -1781,7 +1760,7 @@ pub fn handle_commit_select_action(app: &mut App, action: Action) {
         Action::TargetSelectorTabNext => app.cycle_target_tab(true),
         Action::TargetSelectorTabPrev => app.cycle_target_tab(false),
         Action::EnterCommandMode => app.enter_command_mode(),
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         Action::QuitHint => app.set_message(QUIT_HINT_MESSAGE),
         Action::ExitMode => {
             // Esc during an in-flight PR open aborts the load and stays
@@ -1892,7 +1871,7 @@ fn handle_pr_filter_action(app: &mut App, action: Action) {
         Action::ClearLine => app.pr_filter_clear(),
         Action::SubmitInput => app.commit_pr_filter(),
         Action::ExitMode => app.cancel_pr_filter(),
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         _ => {}
     }
 }
@@ -1967,7 +1946,7 @@ pub fn handle_visual_action(app: &mut App, action: Action) {
             app.exit_visual_mode();
         }
         Action::ExitMode => app.exit_visual_mode(),
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         Action::QuitHint => app.set_message(QUIT_HINT_MESSAGE),
         Action::ScrollViewDown(n) | Action::MouseScrollDown(n) => app.scroll_view_down(n),
         Action::ScrollViewUp(n) | Action::MouseScrollUp(n) => app.scroll_view_up(n),
@@ -2106,7 +2085,7 @@ pub fn handle_theme_picker_action(app: &mut App, action: Action) {
         Action::EnterSearchMode => app.begin_theme_picker_filter(),
         Action::Select => app.confirm_theme_picker(),
         Action::ExitMode => app.cancel_theme_picker(),
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         _ => {}
     }
 }
@@ -2257,42 +2236,9 @@ pub fn handle_diff_action(app: &mut App, action: Action) {
 }
 
 /// Handle actions shared between file list and diff panels in Normal mode
-/// The warning for a first quit with unsaved comments.
-/// It names a key that quits, or `:q` when none does.
-fn unsaved_quit_warning(app: &App) -> String {
-    let context = app.key_context().unwrap_or(KeyContext::Normal);
-    let key = |action| app.keymap.first_key(context, &action, app.leader_key);
-    // Under `q_quits` the key bound to the hint quits.
-    let quit_hint = if app.q_quits {
-        key(Action::QuitHint)
-    } else {
-        None
-    };
-    match key(Action::Quit).or(quit_hint) {
-        Some(key) => format!("Unsaved changes. Press {key} again to quit."),
-        None => "Unsaved changes. Run :q again to quit.".to_string(),
-    }
-}
-
 fn handle_shared_normal_action(app: &mut App, action: Action) {
-    // Reset quit_warned on any non-quit action
-    if !matches!(action, Action::Quit) {
-        app.quit_warned = false;
-    }
-
     match action {
-        Action::Quit => {
-            if app.dirty && app.session.has_comments() && !app.quit_warned {
-                app.set_sticky_warning(unsaved_quit_warning(app));
-                app.quit_warned = true;
-            } else if app.dirty && !app.session.has_comments() {
-                // Dirty from reviewed-file markers only: discard the state and
-                // quit instead of warning about unsaved changes.
-                app.discard_session_and_quit();
-            } else {
-                app.should_quit = true;
-            }
-        }
+        Action::Quit => quit(app),
         Action::QuitHint => app.set_message(QUIT_HINT_MESSAGE),
         Action::ExitMode => {
             app.show_file_list = false;
@@ -2428,7 +2374,7 @@ pub fn handle_submit_resolver_action(app: &mut App, action: Action) {
         Action::Select | Action::ToggleSelect => app.submit_resolver_toggle(),
         Action::SubmitResolverAdvance => app.submit_resolver_advance(),
         Action::ExitMode => app.cancel_submit(),
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         _ => {}
     }
 }
@@ -2443,7 +2389,7 @@ pub fn handle_submit_action_picker_action(app: &mut App, action: Action) {
         Action::CursorUp(_) => app.submit_picker_cursor_up(),
         Action::Select => app.submit_picker_confirm(),
         Action::ExitMode => app.cancel_submit_action_picker(),
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         Action::QuitHint => app.set_message(QUIT_HINT_MESSAGE),
         _ => {}
     }
@@ -2464,7 +2410,7 @@ pub fn handle_submit_confirm_action(app: &mut App, action: Action) {
                 app.set_error(format!("Reload failed: {e}"));
             }
         }
-        Action::Quit => app.should_quit = true,
+        Action::Quit => quit(app),
         _ => {}
     }
 }

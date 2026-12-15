@@ -424,7 +424,7 @@ fn should_collapse_pr_description_to_one_row_when_marked_reviewed() {
     app.toggle_reviewed();
 
     assert!(app.session.pr_description_reviewed);
-    assert!(app.dirty);
+    assert!(!app.dirty);
     assert_eq!(pr_info_annotation_count(&app), 1);
     assert_eq!(app.diff_state.cursor_line, 0);
     assert_eq!(

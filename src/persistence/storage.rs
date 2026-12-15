@@ -305,31 +305,6 @@ fn is_session_active_for_other_pid_unlocked(
         })
 }
 
-/// Delete a session file and its manifest entry, even one with reviewed-file
-/// markers (the "discard reviewed-only state on quit" path), but keep a file whose on-disk copy holds
-/// comments (for instance ones `tuicr review add` wrote since the last poll).
-/// The check and the removal happen under one lock. Returns `false` when the
-/// file was kept or absent.
-pub(crate) fn delete_session_unless_commented(path: &Path) -> Result<bool> {
-    let reviews_dir = get_reviews_dir()?;
-    maybe_migrate(&reviews_dir)?;
-    with_reviews_dir_lock(&reviews_dir, || {
-        let target = SessionDeletionTarget::resolve(path)?;
-        let session = load_session_for_deletion(&target)?;
-        if session.as_ref().is_some_and(ReviewSession::has_comments) {
-            return Ok(false);
-        }
-        let mut manifest = manifest_for_update(&reviews_dir)?;
-        remove_sessions_unlocked(
-            &reviews_dir,
-            &mut manifest,
-            std::slice::from_ref(&target),
-            ManifestWriteOrder::BeforeUnlink,
-        )?;
-        Ok(session.is_some())
-    })
-}
-
 #[cfg(test)]
 pub(crate) fn delete_session_in_dir(path: &Path, reviews_dir: &Path) -> Result<bool> {
     maybe_migrate(reviews_dir)?;

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-# `:q` with only an unsaved reviewed mark discards the session, but not one holding a comment an agent added since the
-# last poll (polling is off here, so the TUI never saw it): it refuses and merges the comment into the open review
-# (shown once the file is unfolded: the reviewed mark folds it). Header: panel G6-1.
+# Saving a reviewed mark merges a comment an agent added since the last poll (polling is off here, so the TUI never saw
+# it) instead of overwriting it: after `:q` both are there when the review is reopened. Header: panel G6-1.
 import json
 
 from e2e import Scenario, repos, scenario
@@ -30,10 +29,11 @@ def main(s: Scenario) -> None:
         "agent note",
     )
     tui.keys("r").wait_for("Files · 1/8")
-    tui.keys(":q", "Enter")
-    tui.wait_for("Saved session has comments")
-    assert tui.alive(), ":q quit despite the agent's comment"
+    tui.cmd("q").wait_exit()
     assert s.session_comments() == ["agent note"], f"quit lost the agent's comment: {s.session_comments()}"
-    # the refused quit merged the comment into the open review: unmark README.md (reviewed files are folded) to see it
+    assert s.session_reviewed("README.md"), "quit lost the reviewed mark"
+    tui = s.start("-r", "HEAD~2..HEAD", cwd=repo, keep=True)
+    tui.wait_for("Files · 1/8").keys("Escape")
+    # reviewed files are folded: unmark README.md to see the comment
     tui.reject("agent note").keys("r").wait_for("Files · 0/8").wait_for("agent note")
     tui.quit()

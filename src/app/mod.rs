@@ -1570,7 +1570,6 @@ pub struct App {
     /// of only the ones that changed since the last frame.
     full_redraw_pending: bool,
     pub dirty: bool,
-    pub quit_warned: bool,
     pub message: Option<Message>,
     pub pending_confirm: Option<ConfirmAction>,
     pub supports_keyboard_enhancement: bool,

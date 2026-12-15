@@ -213,92 +213,37 @@ fn with_unsaved_comment() -> App {
 }
 
 #[test]
-fn should_take_a_second_press_to_confirm_quit_with_unsaved_comments() {
-    let mut app = with_unsaved_comment();
-
-    dispatch_action(&mut app, Action::Quit);
-    assert!(!app.should_quit);
-
-    dispatch_action(&mut app, Action::Quit);
-    assert!(app.should_quit);
-}
-
-fn quit_warning(mut app: App, bindings: &[crate::input::Binding]) -> String {
-    app.keymap = crate::input::Keymap::build(app.leader_key, bindings).0;
-    dispatch_action(&mut app, Action::Quit);
-    app.message.expect("a warning").content
-}
-
-#[test]
-fn should_name_a_key_that_quits_in_the_unsaved_changes_warning() {
-    use crate::input::{Binding, KeyContext};
-    let with_q_quits = || {
+fn should_save_and_quit_from_every_mode_with_a_quit_key() {
+    for mode in [
+        InputMode::Normal,
+        InputMode::VisualSelect,
+        InputMode::CommitSelect,
+        InputMode::Help,
+    ] {
+        let _reviews = TestReviewsDir::new();
         let mut app = with_unsaved_comment();
-        app.q_quits = true;
-        app
-    };
-    let bound = [Binding::new(KeyContext::Normal, "x", Action::Quit)];
-    let unbound = [Binding::new(KeyContext::Normal, "q", Action::None)];
+        app.input_mode = mode;
 
-    assert_eq!(
-        quit_warning(with_unsaved_comment(), &[]),
-        "Unsaved changes. Run :q again to quit."
-    );
-    assert_eq!(
-        quit_warning(with_unsaved_comment(), &bound),
-        "Unsaved changes. Press x again to quit."
-    );
-    assert_eq!(
-        quit_warning(with_q_quits(), &[]),
-        "Unsaved changes. Press q again to quit."
-    );
-    assert_eq!(
-        quit_warning(with_q_quits(), &unbound),
-        "Unsaved changes. Run :q again to quit."
-    );
+        dispatch_action(&mut app, Action::Quit);
+
+        assert!(app.should_quit, "{mode:?}");
+        let file = app.session_path.as_ref().expect("the session was saved");
+        let saved = crate::persistence::storage::load_session(file).unwrap();
+        assert!(saved.has_comments(), "{mode:?}");
+    }
 }
 
 #[test]
-fn should_ask_again_when_another_action_follows_the_quit_warning() {
-    let mut app = with_unsaved_comment();
+fn should_save_a_file_mark_as_it_is_made() {
+    let _reviews = TestReviewsDir::new();
+    let mut app = three_files();
 
-    dispatch_action(&mut app, Action::Quit);
-    dispatch_action(&mut app, Action::ToggleReviewed);
-    dispatch_action(&mut app, Action::Quit);
+    app.toggle_reviewed_for_file_idx(0, true);
 
-    assert!(!app.should_quit);
-}
-
-#[test]
-fn should_keep_the_quit_warning_across_a_cursor_motion() {
-    let mut app = with_unsaved_comment();
-
-    dispatch_action(&mut app, Action::Quit);
-    dispatch_action(&mut app, Action::CursorDown(1));
-    dispatch_action(&mut app, Action::Quit);
-
-    assert!(app.should_quit);
-}
-
-#[test]
-fn should_keep_the_quit_warning_across_a_line_jump() {
-    let mut app = with_unsaved_comment();
-
-    dispatch_action(&mut app, Action::Quit);
-    dispatch_action(&mut app, Invocation::new(Action::GoToLine, Some(1)));
-    dispatch_action(&mut app, Action::Quit);
-
-    assert!(app.should_quit);
-}
-
-#[test]
-fn should_confirm_quit_at_once_outside_the_review_panes() {
-    let mut app = with_unsaved_comment();
-    app.input_mode = InputMode::VisualSelect;
-
-    dispatch_action(&mut app, Action::Quit);
-
-    assert!(app.should_quit);
+    assert!(!app.dirty);
+    let file = app.session_path.as_ref().expect("the session was saved");
+    let saved = crate::persistence::storage::load_session(file).unwrap();
+    assert!(saved.is_file_reviewed(app.diff_files[0].display_path()));
 }
 
 #[test]

@@ -654,7 +654,6 @@ impl App {
             should_quit: false,
             full_redraw_pending: false,
             dirty: false,
-            quit_warned: false,
             message: None,
             pending_confirm: None,
             supports_keyboard_enhancement: false,
