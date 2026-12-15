@@ -150,6 +150,10 @@ pub enum Action {
     SetWordDiff,
     SetNoWordDiff,
     ToggleWordDiff,
+    SetIgnoreWhitespace,
+    SetNoIgnoreWhitespace,
+    SetIgnoreWhitespaceAuto,
+    ToggleIgnoreWhitespace,
     CollapseGenerated,
     ExpandGenerated,
     ToggleGenerated,
@@ -441,6 +445,10 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::SetWordDiff, "set-worddiff", Ignore, "Emphasize changed words").cmd(&["set worddiff"]),
     spec(A::SetNoWordDiff, "set-noworddiff", Ignore, "Do not emphasize changed words").cmd(&["set noworddiff"]),
     spec(A::ToggleWordDiff, "toggle-worddiff", Ignore, "Toggle changed-word emphasis").cmd(&["set worddiff!"]),
+    spec(A::SetIgnoreWhitespace, "set-ignore-whitespace", Ignore, "Ignore all whitespace in diffs").cmd(&["set ignorewhitespace", "set ignorewhitespace = true"]),
+    spec(A::SetNoIgnoreWhitespace, "set-no-ignore-whitespace", Ignore, "Compare whitespace normally in diffs").cmd(&["set noignorewhitespace", "set ignorewhitespace = false"]),
+    spec(A::SetIgnoreWhitespaceAuto, "set-ignore-whitespace-auto", Ignore, "Auto-choose whitespace comparison by file extension").cmd(&["set ignorewhitespace = auto"]),
+    spec(A::ToggleIgnoreWhitespace, "toggle-ignore-whitespace", Ignore, "Toggle whitespace comparison between ignore-all and normal").cmd(&["set ignorewhitespace!"]),
     spec(A::ToggleVim, "toggle-vim", Ignore, "Toggle vim editing in comments").cmd(&["vim", "set vim!"]),
     spec(A::SetVim, "set-vim", Ignore, "Use vim editing in comments").cmd(&["set vim"]),
     spec(A::SetNoVim, "set-novim", Ignore, "Use plain editing in comments").cmd(&["novim", "set novim"]),
@@ -591,6 +599,30 @@ mod tests {
         assert_eq!(
             Action::from_command("set relativenumber!"),
             Some(Action::ToggleRelativeNumber)
+        );
+        assert_eq!(
+            Action::from_command("set ignorewhitespace = true"),
+            Some(Action::SetIgnoreWhitespace)
+        );
+        assert_eq!(
+            Action::from_command("set ignorewhitespace = false"),
+            Some(Action::SetNoIgnoreWhitespace)
+        );
+        assert_eq!(
+            Action::from_command("set ignorewhitespace"),
+            Some(Action::SetIgnoreWhitespace)
+        );
+        assert_eq!(
+            Action::from_command("set noignorewhitespace"),
+            Some(Action::SetNoIgnoreWhitespace)
+        );
+        assert_eq!(
+            Action::from_command("set ignorewhitespace = auto"),
+            Some(Action::SetIgnoreWhitespaceAuto)
+        );
+        assert_eq!(
+            Action::from_command("set ignorewhitespace!"),
+            Some(Action::ToggleIgnoreWhitespace)
         );
         assert_eq!(
             Action::from_command("reviewed"),

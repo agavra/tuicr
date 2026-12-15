@@ -23,6 +23,7 @@ use crate::text_edit::{
     delete_char_before, delete_word_after, delete_word_before, next_char_boundary,
     prev_char_boundary,
 };
+use crate::vcs::traits::{DiffWhitespaceMode, WhitespaceAutoPolicy};
 
 /// Columns scrolled per horizontal mouse wheel tick. Matches the default
 /// step for keyboard arrow scrolling so the two input methods feel
@@ -388,6 +389,12 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
         Action::SetWordDiff => app.set_word_diff(true),
         Action::SetNoWordDiff => app.set_word_diff(false),
         Action::ToggleWordDiff => app.set_word_diff(!app.word_diff),
+        Action::SetIgnoreWhitespace => app.set_ignore_whitespace(DiffWhitespaceMode::IgnoreAll),
+        Action::SetNoIgnoreWhitespace => app.set_ignore_whitespace(DiffWhitespaceMode::Normal),
+        Action::SetIgnoreWhitespaceAuto => {
+            app.set_ignore_whitespace(DiffWhitespaceMode::Auto(WhitespaceAutoPolicy::builtin()));
+        }
+        Action::ToggleIgnoreWhitespace => app.toggle_ignore_whitespace(),
         Action::CollapseGenerated => app.set_collapse_generated(true),
         Action::ExpandGenerated => app.set_collapse_generated(false),
         Action::ToggleGenerated => app.toggle_collapse_generated(),
@@ -2523,6 +2530,34 @@ mod command_tests {
         assert_eq!(runs("set worddiff"), Some(Action::SetWordDiff.into()));
         assert_eq!(runs("set noworddiff"), Some(Action::SetNoWordDiff.into()));
         assert_eq!(runs("set worddiff!"), Some(Action::ToggleWordDiff.into()));
+    }
+
+    #[test]
+    fn parses_ignore_whitespace_commands() {
+        assert_eq!(
+            runs("set ignorewhitespace = true"),
+            Some(Action::SetIgnoreWhitespace.into())
+        );
+        assert_eq!(
+            runs("set ignorewhitespace = false"),
+            Some(Action::SetNoIgnoreWhitespace.into())
+        );
+        assert_eq!(
+            runs("set ignorewhitespace"),
+            Some(Action::SetIgnoreWhitespace.into())
+        );
+        assert_eq!(
+            runs("set noignorewhitespace"),
+            Some(Action::SetNoIgnoreWhitespace.into())
+        );
+        assert_eq!(
+            runs("set ignorewhitespace = auto"),
+            Some(Action::SetIgnoreWhitespaceAuto.into())
+        );
+        assert_eq!(
+            runs("set ignorewhitespace!"),
+            Some(Action::ToggleIgnoreWhitespace.into())
+        );
     }
 
     #[test]

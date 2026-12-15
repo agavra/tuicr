@@ -348,6 +348,10 @@ In command mode,
 | `:set relativenumber!` | Toggle relative rendered-row numbers |
 | `:set worddiff` / `:set noworddiff` | Enable / disable word-level emphasis of changed words |
 | `:set worddiff!` | Toggle word-level emphasis of changed words |
+| `:set ignorewhitespace` / `:set ignorewhitespace = true` | Ignore all whitespace in diffs |
+| `:set noignorewhitespace` / `:set ignorewhitespace = false` | Compare whitespace normally in diffs |
+| `:set ignorewhitespace = auto` | Auto-choose whitespace comparison by file extension |
+| `:set ignorewhitespace!` | Toggle whitespace comparison between ignore-all and normal |
 | `:set commits` | Show inline commit selector |
 | `:set nocommits` | Hide inline commit selector |
 | `:set commits!` | Toggle inline commit selector |

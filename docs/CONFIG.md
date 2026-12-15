@@ -352,6 +352,10 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `set-worddiff`            | Emphasize changed words                                            | `:set worddiff`                 |
 | `set-noworddiff`          | Do not emphasize changed words                                     | `:set noworddiff`               |
 | `toggle-worddiff`         | Toggle changed-word emphasis                                       | `:set worddiff!`                |
+| `set-ignore-whitespace`   | Ignore all whitespace in diffs                                     | `:set ignorewhitespace`, `:set ignorewhitespace = true` |
+| `set-no-ignore-whitespace`   | Compare whitespace normally in diffs                               | `:set noignorewhitespace`, `:set ignorewhitespace = false` |
+| `set-ignore-whitespace-auto` | Auto-choose whitespace comparison by file extension             | `:set ignorewhitespace = auto`  |
+| `toggle-ignore-whitespace`| Toggle whitespace comparison between ignore-all and normal         | `:set ignorewhitespace!`        |
 | `toggle-vim`              | Toggle vim editing in comments                                     | `:vim`, `:set vim!`             |
 | `set-vim`                 | Use vim editing in comments                                        | `:set vim`                      |
 | `set-novim`               | Use plain editing in comments                                      | `:novim`, `:set novim`          |

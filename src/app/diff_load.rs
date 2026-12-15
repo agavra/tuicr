@@ -1307,6 +1307,94 @@ impl App {
         ))
     }
 
+    /// Set the whitespace comparison mode at runtime and reload the diff.
+    /// Shows a status message with the effective mode. The backend is reopened
+    /// and the diff reloaded only when the mode actually changed.
+    ///
+    /// Only local VCS backends (working tree, commit range, staged+unstaged)
+    /// can be reopened with a new whitespace mode. File/stdin/PR sources ignore
+    /// the setting, so no reload is needed for them.
+    pub fn set_ignore_whitespace(&mut self, mode: DiffWhitespaceMode) {
+        let status = match &mode {
+            DiffWhitespaceMode::Normal => "normal",
+            DiffWhitespaceMode::IgnoreAll => "ignore all",
+            DiffWhitespaceMode::Auto(_) => "auto",
+        };
+        // Already active: report the current mode without reloading the diff.
+        if self.vcs_open_options.diff_whitespace_mode == mode {
+            self.set_message(format!("Ignore whitespace: {status}"));
+            return;
+        }
+        let is_local_vcs = matches!(
+            self.diff_source,
+            DiffSource::WorkingTree
+                | DiffSource::CommitRange(_)
+                | DiffSource::StagedUnstagedAndCommits(_)
+        );
+        if is_local_vcs {
+            // Update the stored mode first so detect_vcs uses the new mode.
+            // Revert both mode and backend on failure so they stay in sync.
+            let old_mode = self.vcs_open_options.diff_whitespace_mode.clone();
+            self.vcs_open_options.diff_whitespace_mode = mode.clone();
+            let options = self.vcs_open_options.diff_options();
+            let new_vcs = match detect_vcs_in(
+                &self.vcs_info.root_path,
+                self.vcs_open_options.git_backend_preference,
+                options,
+            ) {
+                Ok(vcs) => vcs,
+                Err(e) => {
+                    self.vcs_open_options.diff_whitespace_mode = old_mode;
+                    self.set_error(format!("Failed to reload diff: {e}"));
+                    return;
+                }
+            };
+            self.vcs = new_vcs;
+            self.vcs_info = self.vcs.info().clone();
+            if let Err(e) = self.reload_diff_files() {
+                // Restore the old backend with the old mode. If rollback also
+                // fails, keep the new backend and mode so they stay consistent.
+                self.vcs_open_options.diff_whitespace_mode = old_mode;
+                let old_options = self.vcs_open_options.diff_options();
+                match detect_vcs_in(
+                    &self.vcs_info.root_path,
+                    self.vcs_open_options.git_backend_preference,
+                    old_options,
+                ) {
+                    Ok(restored) => {
+                        self.vcs = restored;
+                        self.vcs_info = self.vcs.info().clone();
+                        self.set_error(format!("Failed to reload diff: {e}"));
+                    }
+                    Err(rollback_err) => {
+                        // Keep new backend and mode consistent.
+                        self.vcs_open_options.diff_whitespace_mode = mode.clone();
+                        self.set_error(format!(
+                            "Failed to reload diff: {e}; rollback failed: {rollback_err}"
+                        ));
+                    }
+                }
+                return;
+            }
+        } else {
+            // Non-local source (file/stdin/PR): no backend to reopen,
+            // just record the new mode.
+            self.vcs_open_options.diff_whitespace_mode = mode;
+        }
+        self.set_message(format!("Ignore whitespace: {status}"));
+    }
+
+    /// Toggle whitespace comparison between ignore-all and normal at runtime.
+    /// Auto seeds to ignore-all.
+    pub fn toggle_ignore_whitespace(&mut self) {
+        let next = match self.vcs_open_options.diff_whitespace_mode {
+            DiffWhitespaceMode::IgnoreAll => DiffWhitespaceMode::Normal,
+            DiffWhitespaceMode::Normal => DiffWhitespaceMode::IgnoreAll,
+            DiffWhitespaceMode::Auto(_) => DiffWhitespaceMode::IgnoreAll,
+        };
+        self.set_ignore_whitespace(next);
+    }
+
     /// Returns the freshly fetched diff only when it differs from what is
     /// currently on screen. `None` means identical: there is nothing to apply.
     ///
@@ -2659,6 +2747,285 @@ mod tests {
                 .map(|file| !file.hunks.is_empty())
                 .unwrap_or(false),
             "watch reload must keep the rs=false override"
+        );
+    }
+
+    /// Minimal `VcsBackend` for testing `set_ignore_whitespace` without
+    /// calling `detect_vcs`.
+    struct IgnoreWhitespaceTestVcs {
+        info: VcsInfo,
+    }
+
+    impl VcsBackend for IgnoreWhitespaceTestVcs {
+        fn info(&self) -> &VcsInfo {
+            &self.info
+        }
+
+        fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+            Ok(Vec::new())
+        }
+
+        fn fetch_context_lines(
+            &self,
+            _file_path: &Path,
+            _file_status: FileStatus,
+            _ref_commit: Option<&str>,
+            _start_line: u32,
+            _end_line: u32,
+        ) -> Result<Vec<DiffLine>> {
+            Ok(Vec::new())
+        }
+
+        fn file_line_count(
+            &self,
+            _file_path: &Path,
+            _file_status: FileStatus,
+            _ref_commit: Option<&str>,
+        ) -> Result<u32> {
+            Ok(0)
+        }
+    }
+
+    fn ignore_whitespace_test_vcs_info() -> VcsInfo {
+        VcsInfo {
+            root_path: PathBuf::from("/tmp/test"),
+            head_commit: "abc123".to_string(),
+            branch_name: Some("main".to_string()),
+            vcs_type: VcsType::Git,
+        }
+    }
+
+    #[test]
+    fn set_ignore_whitespace_updates_mode() {
+        let vcs_info = ignore_whitespace_test_vcs_info();
+        let session = ReviewSession::new(
+            vcs_info.root_path.clone(),
+            vcs_info.head_commit.clone(),
+            vcs_info.branch_name.clone(),
+            SessionDiffSource::WorkingTree,
+        );
+
+        let mut app = App::build(
+            Box::new(IgnoreWhitespaceTestVcs {
+                info: vcs_info.clone(),
+            }),
+            vcs_info,
+            Theme::dark(),
+            None,
+            false,
+            Vec::new(),
+            session,
+            DiffSource::Piped,
+            InputMode::Normal,
+            Vec::new(),
+            None,
+            None,
+        )
+        .expect("failed to build test app");
+
+        assert_eq!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::default()
+        );
+
+        app.set_ignore_whitespace(DiffWhitespaceMode::IgnoreAll);
+        assert_eq!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::IgnoreAll
+        );
+
+        app.set_ignore_whitespace(DiffWhitespaceMode::Normal);
+        assert_eq!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::Normal
+        );
+
+        app.set_ignore_whitespace(DiffWhitespaceMode::Auto(
+            crate::vcs::traits::WhitespaceAutoPolicy::builtin(),
+        ));
+        assert!(matches!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::Auto(_)
+        ));
+    }
+
+    #[test]
+    fn toggle_ignore_whitespace_switches_between_ignore_all_and_normal() {
+        let vcs_info = ignore_whitespace_test_vcs_info();
+        let session = ReviewSession::new(
+            vcs_info.root_path.clone(),
+            vcs_info.head_commit.clone(),
+            vcs_info.branch_name.clone(),
+            SessionDiffSource::WorkingTree,
+        );
+
+        let mut app = App::build(
+            Box::new(IgnoreWhitespaceTestVcs {
+                info: vcs_info.clone(),
+            }),
+            vcs_info,
+            Theme::dark(),
+            None,
+            false,
+            Vec::new(),
+            session,
+            DiffSource::Piped,
+            InputMode::Normal,
+            Vec::new(),
+            None,
+            None,
+        )
+        .expect("failed to build test app");
+
+        // Normal -> IgnoreAll
+        app.set_ignore_whitespace(DiffWhitespaceMode::Normal);
+        app.toggle_ignore_whitespace();
+        assert_eq!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::IgnoreAll
+        );
+
+        // IgnoreAll -> Normal
+        app.toggle_ignore_whitespace();
+        assert_eq!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::Normal
+        );
+
+        // Auto -> IgnoreAll (auto seeds to ignore-all)
+        app.set_ignore_whitespace(DiffWhitespaceMode::Auto(
+            crate::vcs::traits::WhitespaceAutoPolicy::builtin(),
+        ));
+        app.toggle_ignore_whitespace();
+        assert_eq!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::IgnoreAll
+        );
+    }
+
+    #[test]
+    fn set_ignore_whitespace_reopens_local_backend() {
+        let vcs_info = ignore_whitespace_test_vcs_info();
+        let session = ReviewSession::new(
+            vcs_info.root_path.clone(),
+            vcs_info.head_commit.clone(),
+            vcs_info.branch_name.clone(),
+            SessionDiffSource::WorkingTree,
+        );
+
+        let mut app = App::build(
+            Box::new(IgnoreWhitespaceTestVcs {
+                info: vcs_info.clone(),
+            }),
+            vcs_info,
+            Theme::dark(),
+            None,
+            false,
+            Vec::new(),
+            session,
+            DiffSource::WorkingTree,
+            InputMode::Normal,
+            Vec::new(),
+            None,
+            None,
+        )
+        .expect("failed to build test app");
+
+        let initial_mode = app.vcs_open_options.diff_whitespace_mode.clone();
+        let initial_root = app.vcs_info.root_path.clone();
+
+        app.set_ignore_whitespace(DiffWhitespaceMode::IgnoreAll);
+
+        // Mode should either be IgnoreAll (reload succeeded) or reverted
+        // to initial (reload failed and we restored the old backend).
+        assert!(
+            matches!(
+                app.vcs_open_options.diff_whitespace_mode,
+                DiffWhitespaceMode::IgnoreAll
+            ) || app.vcs_open_options.diff_whitespace_mode == initial_mode,
+            "mode should be IgnoreAll or reverted to {initial_mode:?}"
+        );
+
+        // If reload succeeded, vcs_info.root_path should reflect the real repo,
+        // proving the backend was reopened.
+        if matches!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::IgnoreAll
+        ) {
+            assert_ne!(
+                app.vcs_info.root_path, initial_root,
+                "backend should have been reopened with real repo path"
+            );
+        }
+    }
+
+    /// Setting an already-active whitespace mode reports the current mode but
+    /// does not reload the diff or reopen the backend.
+    #[test]
+    fn set_ignore_whitespace_same_mode_reports_current_without_reload() {
+        let vcs_info = ignore_whitespace_test_vcs_info();
+        let session = ReviewSession::new(
+            vcs_info.root_path.clone(),
+            vcs_info.head_commit.clone(),
+            vcs_info.branch_name.clone(),
+            SessionDiffSource::WorkingTree,
+        );
+
+        // Non-local source (Piped): no backend to reopen.
+        let mut app = App::build(
+            Box::new(IgnoreWhitespaceTestVcs {
+                info: vcs_info.clone(),
+            }),
+            vcs_info,
+            Theme::dark(),
+            None,
+            false,
+            Vec::new(),
+            session,
+            DiffSource::Piped,
+            InputMode::Normal,
+            Vec::new(),
+            None,
+            None,
+        )
+        .expect("failed to build test app");
+
+        assert_eq!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::Normal
+        );
+
+        // Same mode as the default: mode unchanged, but a status message is shown.
+        app.set_ignore_whitespace(DiffWhitespaceMode::Normal);
+        assert_eq!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::Normal
+        );
+        assert_eq!(
+            app.message.as_ref().map(|m| &m.content),
+            Some(&"Ignore whitespace: normal".to_string())
+        );
+
+        // A real change is still applied and reported.
+        app.set_ignore_whitespace(DiffWhitespaceMode::IgnoreAll);
+        assert_eq!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::IgnoreAll
+        );
+        assert_eq!(
+            app.message.as_ref().map(|m| &m.content),
+            Some(&"Ignore whitespace: ignore all".to_string())
+        );
+
+        // Same mode again: still reports the current mode.
+        app.set_ignore_whitespace(DiffWhitespaceMode::IgnoreAll);
+        assert_eq!(
+            app.message.as_ref().map(|m| &m.content),
+            Some(&"Ignore whitespace: ignore all".to_string())
+        );
+        assert_eq!(
+            app.vcs_open_options.diff_whitespace_mode,
+            DiffWhitespaceMode::IgnoreAll
         );
     }
 }

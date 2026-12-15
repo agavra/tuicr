@@ -1159,6 +1159,34 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                "  :set ignorewhitespace",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  Ignore all whitespace in diffs (also = true)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :set noignorewhitespace",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  Compare whitespace normally in diffs (also = false)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :set ignorewhitespace = auto",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  Auto-choose whitespace comparison by file extension"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :set ignorewhitespace!",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  Toggle whitespace comparison between ignore-all and normal"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 "  :set commits",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
