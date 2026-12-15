@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# `--stdin` accepts blank context lines produced by Git with diff.suppressBlankEmpty=true.
+# Covers #1078: `--stdin` accepts blank context lines produced by Git with diff.suppressBlankEmpty=true.
 import os
 import subprocess
 from pathlib import Path
