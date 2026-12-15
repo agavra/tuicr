@@ -186,12 +186,16 @@ fn strip_vcs_prefix(path: PathBuf) -> PathBuf {
     path
 }
 
-fn parse_header_path(raw: &str) -> Option<PathBuf> {
+fn parse_header_path(raw: &str, strip_prefix: bool) -> Option<PathBuf> {
     let unquoted = unquote_git_path(raw);
     if unquoted == Path::new("/dev/null") {
         return None;
     }
-    Some(strip_vcs_prefix(unquoted))
+    Some(if strip_prefix {
+        strip_vcs_prefix(unquoted)
+    } else {
+        unquoted
+    })
 }
 
 fn take_git_header_token<'a>(input: &mut &'a str) -> Option<&'a str> {
@@ -230,12 +234,15 @@ fn parse_diff_git_header(line: &str) -> Option<(PathBuf, PathBuf)> {
     rest = rest.trim_start();
     let second = take_git_header_token(&mut rest)?;
 
-    let a = strip_vcs_prefix(unquote_git_path(first));
-    let b = strip_vcs_prefix(unquote_git_path(second));
+    let a = unquote_git_path(first);
+    let b = unquote_git_path(second);
     Some((a, b))
 }
 
-fn parse_binary_files_paths(rest: &str) -> Option<(Option<PathBuf>, Option<PathBuf>)> {
+fn parse_binary_files_paths(
+    rest: &str,
+    strip_prefix: bool,
+) -> Option<(Option<PathBuf>, Option<PathBuf>)> {
     let paths_part = rest.strip_suffix(" differ")?;
     let sep = " and ";
     let mut search_from = 0;
@@ -251,7 +258,10 @@ fn parse_binary_files_paths(rest: &str) -> Option<(Option<PathBuf>, Option<PathB
                 .any(|p| trimmed_right.starts_with(p))
         {
             let left = &paths_part[..idx];
-            return Some((parse_header_path(left), parse_header_path(candidate_right)));
+            return Some((
+                parse_header_path(left, strip_prefix),
+                parse_header_path(candidate_right, strip_prefix),
+            ));
         }
         search_from = idx + sep.len();
     }
@@ -266,6 +276,11 @@ fn parse_chunk(chunk: &str) -> Option<FilePatch> {
         return None;
     }
 
+    let header_paths = parse_diff_git_header(first);
+    let strip_prefix = header_paths
+        .as_ref()
+        .is_some_and(|(old_path, new_path)| old_path != new_path);
+
     let mut old: Option<PathBuf> = None;
     let mut new: Option<PathBuf> = None;
 
@@ -278,9 +293,9 @@ fn parse_chunk(chunk: &str) -> Option<FilePatch> {
             break;
         }
         if let Some(p) = line.strip_prefix("--- ") {
-            old = parse_header_path(p);
+            old = parse_header_path(p, strip_prefix);
         } else if let Some(p) = line.strip_prefix("+++ ") {
-            new = parse_header_path(p);
+            new = parse_header_path(p, strip_prefix);
         } else if line.starts_with("new file mode") {
             status = FileStatus::Added;
         } else if line.starts_with("deleted file mode") {
@@ -299,7 +314,7 @@ fn parse_chunk(chunk: &str) -> Option<FilePatch> {
             binary = true;
         } else if let Some(rest) = line.strip_prefix("Binary files ") {
             binary = true;
-            binary_paths = parse_binary_files_paths(rest);
+            binary_paths = parse_binary_files_paths(rest, strip_prefix);
         }
     }
 
@@ -309,8 +324,13 @@ fn parse_chunk(chunk: &str) -> Option<FilePatch> {
     }
 
     if (old.is_none() || new.is_none())
-        && let Some((hdr_old, hdr_new)) = parse_diff_git_header(first)
+        && let Some((hdr_old, hdr_new)) = header_paths
     {
+        let (hdr_old, hdr_new) = if strip_prefix {
+            (strip_vcs_prefix(hdr_old), strip_vcs_prefix(hdr_new))
+        } else {
+            (hdr_old, hdr_new)
+        };
         old = old.or(Some(hdr_old));
         new = new.or(Some(hdr_new));
     }
@@ -400,6 +420,46 @@ rename to new.rs
         let plain = StdinBackend::new(SAMPLE.to_string()).unwrap();
         let coloured = StdinBackend::new(format!("\x1b[1m{SAMPLE}\x1b[m")).unwrap();
         assert_eq!(plain.info().head_commit, coloured.info().head_commit);
+    }
+
+    #[test]
+    fn keeps_no_prefix_paths_that_start_with_vcs_prefix_letters() {
+        let diff = "\
+diff --git a/config.txt a/config.txt
+index 1111111..2222222 100644
+--- a/config.txt
++++ a/config.txt
+@@ -1 +1 @@
+-old
++new
+diff --git b/readme.md b/readme.md
+index 1111111..2222222 100644
+--- b/readme.md
++++ b/readme.md
+@@ -1 +1 @@
+-old
++new
+diff --git a/img.bin a/img.bin
+index 1111111..2222222 100644
+Binary files a/img.bin and a/img.bin differ
+diff --git a/a/nested.txt b/a/nested.txt
+index 1111111..2222222 100644
+--- a/a/nested.txt
++++ b/a/nested.txt
+@@ -1 +1 @@
+-old
++new
+";
+        let patches = split_git_diff(diff);
+        assert_eq!(patches.len(), 4);
+        for (patch, expected) in
+            patches
+                .iter()
+                .zip(["a/config.txt", "b/readme.md", "a/img.bin", "a/nested.txt"])
+        {
+            assert_eq!(patch.old_path.as_deref(), Some(Path::new(expected)));
+            assert_eq!(patch.new_path.as_deref(), Some(Path::new(expected)));
+        }
     }
 
     #[test]
