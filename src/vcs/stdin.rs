@@ -173,12 +173,16 @@ fn unquote_git_path(raw: &str) -> PathBuf {
     }
 }
 
+fn is_vcs_prefix(prefix: &str) -> bool {
+    matches!(prefix, "a" | "b" | "i" | "w" | "c" | "o")
+}
+
 fn strip_vcs_prefix(path: PathBuf) -> PathBuf {
     let Some(s) = path.to_str() else {
         return path;
     };
     if let Some((prefix, rest)) = s.split_once('/')
-        && matches!(prefix, "a" | "b" | "i" | "w" | "c" | "o")
+        && is_vcs_prefix(prefix)
         && !rest.is_empty()
     {
         return PathBuf::from(rest);
@@ -228,15 +232,79 @@ fn take_git_header_token<'a>(input: &mut &'a str) -> Option<&'a str> {
     }
 }
 
-fn parse_diff_git_header(line: &str) -> Option<(PathBuf, PathBuf)> {
-    let mut rest = line.strip_prefix("diff --git ")?.trim_start();
-    let first = take_git_header_token(&mut rest)?;
-    rest = rest.trim_start();
-    let second = take_git_header_token(&mut rest)?;
+/// Git does not quote ordinary spaces in an unquoted `diff --git` header.
+/// Without `--no-prefix`, both sides share the same path tail after their
+/// VCS prefixes; with `--no-prefix` the two sides are identical strings.
+fn split_equal_header_sides(rest: &str) -> Option<(&str, &str)> {
+    let bytes = rest.as_bytes();
+    if bytes.len() % 2 != 1 {
+        return None;
+    }
+    let middle = bytes.len() / 2;
+    if bytes[middle] != b' ' {
+        return None;
+    }
+    let (left, right) = rest.split_at(middle);
+    let right = &right[1..];
+    (left == right).then_some((left, right))
+}
 
-    let a = unquote_git_path(first);
-    let b = unquote_git_path(second);
-    Some((a, b))
+fn split_known_prefix_pair(rest: &str) -> Option<(&str, &str)> {
+    let (prefix_a, _) = rest.split_once('/')?;
+    if !is_vcs_prefix(prefix_a) {
+        return None;
+    }
+    for (idx, ch) in rest.char_indices() {
+        if ch != ' ' {
+            continue;
+        }
+        let left = &rest[..idx];
+        let right = &rest[idx + 1..];
+        let Some((prefix_b, _)) = right.split_once('/') else {
+            continue;
+        };
+        if !is_vcs_prefix(prefix_b) {
+            continue;
+        }
+        let Some(left_rest) = left
+            .strip_prefix(prefix_a)
+            .and_then(|s| s.strip_prefix('/'))
+        else {
+            continue;
+        };
+        let Some(right_rest) = right
+            .strip_prefix(prefix_b)
+            .and_then(|s| s.strip_prefix('/'))
+        else {
+            continue;
+        };
+        if !left_rest.is_empty() && left_rest == right_rest {
+            return Some((left, right));
+        }
+    }
+    None
+}
+
+fn parse_header_tokens(rest: &str) -> Option<(PathBuf, PathBuf)> {
+    let mut input = rest;
+    let first = take_git_header_token(&mut input)?;
+    input = input.trim_start();
+    let second = take_git_header_token(&mut input)?;
+    Some((unquote_git_path(first), unquote_git_path(second)))
+}
+
+fn parse_diff_git_header(line: &str) -> Option<(PathBuf, PathBuf)> {
+    let rest = line.strip_prefix("diff --git ")?.trim_end();
+    if rest.starts_with('"') {
+        return parse_header_tokens(rest);
+    }
+    if let Some((left, right)) = split_equal_header_sides(rest) {
+        return Some((unquote_git_path(left), unquote_git_path(right)));
+    }
+    if let Some((left, right)) = split_known_prefix_pair(rest) {
+        return Some((unquote_git_path(left), unquote_git_path(right)));
+    }
+    parse_header_tokens(rest)
 }
 
 fn parse_binary_files_paths(
@@ -287,15 +355,20 @@ fn parse_chunk(chunk: &str) -> Option<FilePatch> {
     let mut status = FileStatus::Modified;
     let mut binary = false;
     let mut binary_paths: Option<(Option<PathBuf>, Option<PathBuf>)> = None;
+    let mut explicit_rename_paths = false;
 
     for line in lines {
         if line.starts_with("@@") {
             break;
         }
         if let Some(p) = line.strip_prefix("--- ") {
-            old = parse_header_path(p, strip_prefix);
+            if !explicit_rename_paths {
+                old = parse_header_path(p, strip_prefix);
+            }
         } else if let Some(p) = line.strip_prefix("+++ ") {
-            new = parse_header_path(p, strip_prefix);
+            if !explicit_rename_paths {
+                new = parse_header_path(p, strip_prefix);
+            }
         } else if line.starts_with("new file mode") {
             status = FileStatus::Added;
         } else if line.starts_with("deleted file mode") {
@@ -303,11 +376,13 @@ fn parse_chunk(chunk: &str) -> Option<FilePatch> {
         } else if let Some(p) = line.strip_prefix("rename from ") {
             status = FileStatus::Renamed;
             old = Some(unquote_git_path(p));
+            explicit_rename_paths = true;
         } else if let Some(p) = line.strip_prefix("rename to ") {
             new = Some(unquote_git_path(p));
         } else if let Some(p) = line.strip_prefix("copy from ") {
             status = FileStatus::Copied;
             old = Some(unquote_git_path(p));
+            explicit_rename_paths = true;
         } else if let Some(p) = line.strip_prefix("copy to ") {
             new = Some(unquote_git_path(p));
         } else if line.starts_with("GIT binary patch") {
@@ -449,17 +524,91 @@ index 1111111..2222222 100644
 @@ -1 +1 @@
 -old
 +new
+diff --git a/rock and roll.txt a/rock and roll.txt
+index 1111111..2222222 100644
+--- a/rock and roll.txt
++++ a/rock and roll.txt
+@@ -1 +1 @@
+-old
++new
+diff --git a/sp ace.bin a/sp ace.bin
+index 1111111..2222222 100644
+Binary files a/sp ace.bin and a/sp ace.bin differ
+diff --git a/a/mode only.sh b/a/mode only.sh
+old mode 100644
+new mode 100755
 ";
         let patches = split_git_diff(diff);
-        assert_eq!(patches.len(), 4);
-        for (patch, expected) in
-            patches
-                .iter()
-                .zip(["a/config.txt", "b/readme.md", "a/img.bin", "a/nested.txt"])
-        {
+        assert_eq!(patches.len(), 7);
+        for (patch, expected) in patches.iter().zip([
+            "a/config.txt",
+            "b/readme.md",
+            "a/img.bin",
+            "a/nested.txt",
+            "a/rock and roll.txt",
+            "a/sp ace.bin",
+            "a/mode only.sh",
+        ]) {
             assert_eq!(patch.old_path.as_deref(), Some(Path::new(expected)));
             assert_eq!(patch.new_path.as_deref(), Some(Path::new(expected)));
         }
+    }
+
+    #[test]
+    fn keeps_no_prefix_paths_for_all_git_prefix_letters() {
+        for prefix in ["c", "i", "o", "w"] {
+            let diff = format!(
+                "diff --git {prefix}/notes.txt {prefix}/notes.txt\n\
+                 --- {prefix}/notes.txt\n\
+                 +++ {prefix}/notes.txt\n\
+                 @@ -1 +1 @@\n\
+                 -old\n\
+                 +new\n"
+            );
+            let patches = split_git_diff(&diff);
+            assert_eq!(patches.len(), 1);
+            let expected = format!("{prefix}/notes.txt");
+            assert_eq!(patches[0].new_path.as_deref(), Some(Path::new(&expected)));
+        }
+    }
+
+    #[test]
+    fn keeps_no_prefix_rename_and_copy_paths_under_prefix_dirs() {
+        let diff = "\
+diff --git a/old.txt b/new.txt
+similarity index 92%
+rename from a/old.txt
+rename to b/new.txt
+index 1111111..2222222 100644
+--- a/old.txt
++++ b/new.txt
+@@ -1 +1 @@
+-old
++new
+diff --git a/a/old.txt b/b/new.txt
+similarity index 92%
+rename from a/old.txt
+rename to b/new.txt
+index 1111111..2222222 100644
+--- a/a/old.txt
++++ b/b/new.txt
+@@ -1 +1 @@
+-old
++new
+diff --git a/a/src.txt b/b/dst.txt
+similarity index 100%
+copy from a/src.txt
+copy to b/dst.txt
+";
+        let patches = split_git_diff(diff);
+        assert_eq!(patches.len(), 3);
+        assert_eq!(patches[0].old_path.as_deref(), Some(Path::new("a/old.txt")));
+        assert_eq!(patches[0].new_path.as_deref(), Some(Path::new("b/new.txt")));
+        assert_eq!(patches[1].old_path.as_deref(), Some(Path::new("a/old.txt")));
+        assert_eq!(patches[1].new_path.as_deref(), Some(Path::new("b/new.txt")));
+        assert!(matches!(patches[2].status, FileStatus::Copied));
+        assert_eq!(patches[2].old_path.as_deref(), Some(Path::new("a/src.txt")));
+        assert_eq!(patches[2].new_path.as_deref(), Some(Path::new("b/dst.txt")));
     }
 
     #[test]
