@@ -938,12 +938,13 @@ pub(super) fn build_untracked_diff_file(path: &Path, full_path: &Path) -> Option
     } else if !metadata.file_type().is_file() {
         return None;
     } else if metadata.len() > MAX_UNTRACKED_FILE_SIZE {
-        return Some(diff_file_without_hunks(path, false, true));
+        let identity = crate::vcs::large_file_identity(&metadata);
+        return Some(diff_file_without_hunks(path, false, true, &identity));
     } else {
         fs::read(full_path).ok()?
     };
     if bytes.contains(&0) {
-        return Some(diff_file_without_hunks(path, true, false));
+        return Some(diff_file_without_hunks(path, true, false, &bytes));
     }
 
     let content = String::from_utf8_lossy(&bytes);
@@ -953,7 +954,7 @@ pub(super) fn build_untracked_diff_file(path: &Path, full_path: &Path) -> Option
         .collect();
 
     if lines.is_empty() {
-        return Some(diff_file_without_hunks(path, false, false));
+        return Some(diff_file_without_hunks(path, false, false, &bytes));
     }
 
     let diff_lines: Vec<DiffLine> = lines
@@ -993,7 +994,13 @@ pub(super) fn build_untracked_diff_file(path: &Path, full_path: &Path) -> Option
     })
 }
 
-fn diff_file_without_hunks(path: &Path, is_binary: bool, is_too_large: bool) -> DiffFile {
+fn diff_file_without_hunks(
+    path: &Path,
+    is_binary: bool,
+    is_too_large: bool,
+    identity: &[u8],
+) -> DiffFile {
+    let path_bytes = path.to_string_lossy().into_owned().into_bytes();
     DiffFile {
         old_path: None,
         new_path: Some(path.to_path_buf()),
@@ -1002,7 +1009,7 @@ fn diff_file_without_hunks(path: &Path, is_binary: bool, is_too_large: bool) -> 
         is_binary,
         is_too_large,
         is_commit_message: false,
-        content_hash: 0,
+        content_hash: DiffFile::compute_identity_hash(&[], &[identity, &path_bytes]),
     }
 }
 

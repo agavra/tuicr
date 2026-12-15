@@ -186,6 +186,21 @@ impl DiffFile {
         hasher.finish()
     }
 
+    /// `compute_content_hash`, except that a diff without hunks (binary, too
+    /// large, rename or mode only) hashes `identity` instead: hunk lines alone
+    /// would give every such change the same hash.
+    pub fn compute_identity_hash(hunks: &[DiffHunk], identity: &[&[u8]]) -> u64 {
+        if !hunks.is_empty() {
+            return Self::compute_content_hash(hunks);
+        }
+        let mut hasher = Fnv1aHasher::new();
+        for part in identity {
+            hasher.write(part);
+            hasher.write(b"\0");
+        }
+        hasher.finish()
+    }
+
     /// Highest line number reachable from hunk headers (old or new side).
     /// Used to size the gutter; expanded context beyond hunks is covered
     /// separately via `file_line_count_cache`.

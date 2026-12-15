@@ -77,6 +77,38 @@ pub(crate) fn tabify(s: &str) -> String {
     s.replace('\t', &" ".repeat(TAB_WIDTH))
 }
 
+/// Identity of a file too large to hash: size and mtime, plus on unix inode and
+/// ctime, which userspace cannot set back: chmod, hard links or xattrs reset the mark too.
+pub(crate) fn large_file_identity(metadata: &std::fs::Metadata) -> Vec<u8> {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    [
+        metadata.len().to_be_bytes().as_slice(),
+        &modified.to_be_bytes(),
+        &inode_and_ctime(metadata),
+    ]
+    .concat()
+}
+
+#[cfg(unix)]
+fn inode_and_ctime(metadata: &std::fs::Metadata) -> Vec<u8> {
+    use std::os::unix::fs::MetadataExt;
+    [
+        metadata.ino().to_be_bytes().as_slice(),
+        &metadata.ctime().to_be_bytes(),
+        &metadata.ctime_nsec().to_be_bytes(),
+    ]
+    .concat()
+}
+
+#[cfg(not(unix))]
+fn inode_and_ctime(_metadata: &std::fs::Metadata) -> Vec<u8> {
+    Vec::new()
+}
+
 /// Split a raw commit message into its subject (the first line, `""` if there
 /// is none) and its body: the text after the subject and any blank separator
 /// lines, trailing whitespace trimmed, `None` when nothing is left. Every
@@ -414,6 +446,58 @@ mod tests {
             Some("x\n")
         );
         assert!(read_workdir_file(dir.path(), Path::new("link.txt")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn large_file_identity_changes_on_a_same_size_replacement_with_mtime_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.log");
+        std::fs::write(&path, "one").unwrap();
+        let before = std::fs::metadata(&path).unwrap();
+        let replacement = dir.path().join("huge.log.tmp");
+        std::fs::write(&replacement, "two").unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        let after = restore_mtime(&path, &before);
+
+        assert_ne!(
+            large_file_identity(&before),
+            large_file_identity(&after),
+            "a same-size replacement kept its identity"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn large_file_identity_changes_on_a_same_size_rewrite_with_mtime_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.log");
+        std::fs::write(&path, "one").unwrap();
+        let before = std::fs::metadata(&path).unwrap();
+        // Some filesystems keep ctime to the second: let it tick.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(&path, "two").unwrap();
+        let after = restore_mtime(&path, &before);
+
+        assert_ne!(
+            large_file_identity(&before),
+            large_file_identity(&after),
+            "a same-size rewrite kept its identity"
+        );
+    }
+
+    #[cfg(unix)]
+    fn restore_mtime(path: &Path, before: &std::fs::Metadata) -> std::fs::Metadata {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        let after = std::fs::metadata(path).unwrap();
+        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+        assert_eq!(after.len(), before.len());
+        after
     }
 
     use super::*;
