@@ -1,5 +1,19 @@
 use super::*;
 
+/// Normalize a `--path` filter to a repo-relative pathspec.
+/// `.`/`./` match the whole working tree; strip leading `./` segments and
+/// trailing `/` so shell-style relative paths match display paths.
+fn normalize_path_filter(path: &str) -> Option<String> {
+    let mut path = path.trim_end_matches('/');
+    while let Some(stripped) = path.strip_prefix("./") {
+        path = stripped.trim_end_matches('/');
+    }
+    if path == "." {
+        path = "";
+    }
+    (!path.is_empty()).then(|| path.to_string())
+}
+
 impl App {
     pub(in crate::app) fn staged_commit_entry() -> CommitInfo {
         CommitInfo {
@@ -177,12 +191,14 @@ impl App {
     }
 
     fn filter_by_path(diff_files: Vec<DiffFile>, path: &str) -> Vec<DiffFile> {
-        let path = path.trim_end_matches('/');
+        let Some(path) = normalize_path_filter(path) else {
+            return diff_files;
+        };
         diff_files
             .into_iter()
             .filter(|f| {
                 let display = f.display_path().to_string_lossy();
-                display == path || display.starts_with(&format!("{path}/"))
+                display == path.as_str() || display.starts_with(&format!("{path}/"))
             })
             .collect()
     }
@@ -487,12 +503,14 @@ impl App {
     }
 
     fn filter_paths_by_pathspec(paths: Vec<PathBuf>, pathspec: &str) -> Vec<PathBuf> {
-        let pathspec = pathspec.trim_end_matches('/');
+        let Some(pathspec) = normalize_path_filter(pathspec) else {
+            return paths;
+        };
         paths
             .into_iter()
             .filter(|p| {
                 let display = p.to_string_lossy();
-                display == pathspec || display.starts_with(&format!("{pathspec}/"))
+                display == pathspec.as_str() || display.starts_with(&format!("{pathspec}/"))
             })
             .collect()
     }
@@ -2137,6 +2155,34 @@ mod tests {
 
     fn file(path: &str) -> DiffFile {
         make_file(path, FileStatus::Modified, 0, false, false)
+    }
+
+    #[test]
+    fn normalizes_dot_prefixed_path_filters() {
+        let files = vec![file("README.md"), file("src/main.rs")];
+        assert_eq!(
+            paths(&App::filter_by_path(files.clone(), ".")),
+            ["README.md", "src/main.rs"]
+        );
+        assert_eq!(
+            paths(&App::filter_by_path(files.clone(), "./README.md")),
+            ["README.md"]
+        );
+        assert_eq!(
+            paths(&App::filter_by_path(files, "./src/")),
+            ["src/main.rs"]
+        );
+
+        let input = vec![PathBuf::from("README.md"), PathBuf::from("src/main.rs")];
+        assert_eq!(App::filter_paths_by_pathspec(input.clone(), "."), input);
+        assert_eq!(
+            App::filter_paths_by_pathspec(input.clone(), "././src"),
+            vec![PathBuf::from("src/main.rs")]
+        );
+        assert_eq!(
+            App::filter_paths_by_pathspec(input, "./README.md"),
+            vec![PathBuf::from("README.md")]
+        );
     }
 
     #[test]
