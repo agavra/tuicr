@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Reviewing commit by commit: a file marked on c2 must show unreviewed on c3, which changes it
-# differently, and marked again on c2. Baseline kept one mark per path for every commit.
+# #1028 (part of #247): reviewing commit by commit, a file marked on c2 must show unreviewed on c3,
+# which changes it differently, and marked again on c2. Baseline kept one mark per path for every commit.
 from e2e import Scenario, repos, scenario
 
 

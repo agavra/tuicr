@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Replaces #912's narrow-and-widen scenario: a reviewed mark belongs to the diff it was made on.
+# #1028 (part of #247), replacing #912's narrow-and-widen scenario: a reviewed mark belongs to the
+# diff it was made on.
 # A mark made on the whole range must not show on one commit's different diff of the file, and must
 # still be there after widening back. Baseline kept the whole-range mark on the narrowed diff.
 from e2e import Scenario, repos, scenario
