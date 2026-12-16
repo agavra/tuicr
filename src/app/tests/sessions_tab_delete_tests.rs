@@ -6,7 +6,8 @@
 //! (#865).
 
 use crate::app::*;
-use crate::model::{Comment, CommentType, FileStatus};
+use crate::model::comment::CommentLifecycleState;
+use crate::model::{Comment, CommentType, FileStatus, LineSide};
 use crate::persistence::storage;
 use crate::vcs::traits::{VcsChangeStatus, VcsType};
 
@@ -160,6 +161,46 @@ fn should_drop_the_deleted_review_from_memory() {
     let saved = std::fs::read_to_string(&path).expect("the fresh save must land at the same path");
     assert!(
         !saved.contains("delete me"),
+        "the delete was undone: {saved}"
+    );
+}
+
+#[test]
+fn should_drop_locked_comments_of_the_deleted_review() {
+    let _reviews = TestReviewsDir::new();
+    let repo = tempfile::tempdir().unwrap();
+    let mut app = build_app(repo.path().to_path_buf());
+    let file = PathBuf::from("src/main.rs");
+    app.session.add_file(file.clone(), FileStatus::Modified, 0);
+    let mut locked = Comment::new(
+        "pushed note".to_string(),
+        CommentType::from_id("note"),
+        Some(LineSide::New),
+    );
+    locked.lifecycle_state = CommentLifecycleState::PushedDraft;
+    app.session
+        .get_file_mut(&file)
+        .unwrap()
+        .add_line_comment(2, locked);
+    app.dirty = true;
+    let path = app
+        .save_current_session_merging_external()
+        .expect("save session");
+    app.load_sessions_tab();
+    assert_eq!(app.sessions_tab.rows().len(), 1);
+
+    app.sessions_tab_delete_selected();
+
+    assert_eq!(
+        app.session.comment_count(),
+        0,
+        "a forge-locked comment survived the deleted review"
+    );
+    app.save_current_session_merging_external()
+        .expect("saving after the delete");
+    let saved = std::fs::read_to_string(&path).expect("the fresh save must land at the same path");
+    assert!(
+        !saved.contains("pushed note"),
         "the delete was undone: {saved}"
     );
 }
