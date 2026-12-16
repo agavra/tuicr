@@ -68,6 +68,10 @@ pub enum ManifestKind {
 pub struct DisplayMetadata {
     pub comment_count: usize,
     pub reviewed_count: usize,
+    /// Any reviewed mark, a file reviewed on one commit or a hunk included,
+    /// which `reviewed_count` (whole-review marks only) leaves out.
+    #[serde(default)]
+    pub has_review_marks: bool,
     pub file_count: usize,
     /// Slug anchor segment as it appears in the slug (branch name or short
     /// SHA). Cached so listings don't need to re-parse the slug.
@@ -241,6 +245,7 @@ pub fn entry_from_session(
         display: DisplayMetadata {
             comment_count,
             reviewed_count,
+            has_review_marks: session.has_reviewed_state(),
             file_count,
             anchor,
         },
@@ -328,6 +333,7 @@ mod tests {
             display: DisplayMetadata {
                 comment_count: 3,
                 reviewed_count: 1,
+                has_review_marks: false,
                 file_count: 4,
                 anchor: anchor.to_string(),
             },
@@ -347,6 +353,7 @@ mod tests {
             display: DisplayMetadata {
                 comment_count: 0,
                 reviewed_count: 0,
+                has_review_marks: false,
                 file_count: 0,
                 anchor: format!("pr/{number}"),
             },
@@ -613,6 +620,24 @@ mod tests {
         assert_eq!(entry.display.reviewed_count, 1);
         assert_eq!(entry.display.comment_count, 0);
         assert_eq!(entry.display.anchor, "main");
+    }
+
+    #[test]
+    fn should_record_review_marks_outside_the_whole_review_count() {
+        let mut session = ReviewSession::new(
+            PathBuf::from("/tmp/test-repo"),
+            "abc1234def".to_string(),
+            Some("main".to_string()),
+            SessionDiffSource::CommitRange,
+        );
+        let path = PathBuf::from("src/a.rs");
+        session.add_file(path.clone(), FileStatus::Modified, 1);
+        session.get_file_mut(&path).unwrap().toggle_diff_reviewed(2);
+
+        let entry = entry_from_session(&session, PathBuf::from("a.json"), "main".to_string());
+
+        assert_eq!(entry.display.reviewed_count, 0);
+        assert!(entry.display.has_review_marks);
     }
 
     #[test]

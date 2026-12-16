@@ -217,6 +217,7 @@ fn stage_session(app: &mut App, session: ReviewSession) -> SessionSummary {
         updated_at: Utc::now(),
         comment_count: 1,
         reviewed_count: 0,
+        has_review_marks: false,
         file_count: 1,
         anchor: "main".to_string(),
         active: false,
@@ -409,6 +410,7 @@ fn should_resume_a_pr_session_through_the_forge_open_path() {
         updated_at: Utc::now(),
         comment_count: 1,
         reviewed_count: 0,
+        has_review_marks: false,
         file_count: 1,
         anchor: "pr/7".to_string(),
         active: false,
@@ -442,6 +444,7 @@ fn should_report_a_pr_session_with_no_saved_pull_request() {
         updated_at: Utc::now(),
         comment_count: 1,
         reviewed_count: 0,
+        has_review_marks: false,
         file_count: 1,
         anchor: "pr/9".to_string(),
         active: false,
@@ -533,6 +536,7 @@ fn should_hide_sessions_with_no_review_progress() {
         updated_at: Utc::now(),
         comment_count: 0,
         reviewed_count: 0,
+        has_review_marks: false,
         file_count: 1,
         anchor: "main".to_string(),
         active: false,
@@ -547,9 +551,15 @@ fn should_hide_sessions_with_no_review_progress() {
         slug: "repo@main/worktree/bbb".to_string(),
         ..empty.clone()
     };
+    // #1028 review: files reviewed on single commits only, none in total
+    let reviewed_by_commit = SessionSummary {
+        has_review_marks: true,
+        slug: "repo@main/commits/ddd..eee".to_string(),
+        ..empty.clone()
+    };
 
     // the production predicate decides
-    let kept: Vec<&str> = [&empty, &commented, &reviewed]
+    let kept: Vec<&str> = [&empty, &commented, &reviewed, &reviewed_by_commit]
         .into_iter()
         .filter(|s| App::is_resumable(s))
         .map(|s| s.slug.as_str())
@@ -557,7 +567,11 @@ fn should_hide_sessions_with_no_review_progress() {
 
     assert_eq!(
         kept,
-        vec!["repo@main/commits/aaa..ccc", "repo@main/worktree/bbb"],
+        vec![
+            "repo@main/commits/aaa..ccc",
+            "repo@main/worktree/bbb",
+            "repo@main/commits/ddd..eee"
+        ],
         "a session with no comments and no reviewed files holds no progress"
     );
 }

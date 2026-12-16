@@ -1309,6 +1309,7 @@ mod selector_render_snapshot_tests {
             updated_at: Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap(),
             comment_count: comments,
             reviewed_count: 1,
+            has_review_marks: false,
             file_count: 3,
             anchor: "main".to_string(),
             active,

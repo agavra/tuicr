@@ -427,7 +427,7 @@ impl App {
 
     /// Whether a listed session holds review progress worth resuming.
     pub(in crate::app) fn is_resumable(summary: &crate::review_store::SessionSummary) -> bool {
-        summary.comment_count > 0 || summary.reviewed_count > 0
+        summary.comment_count > 0 || summary.reviewed_count > 0 || summary.has_review_marks
     }
 
     /// `owner/repo` for a checkout, falling back to the directory name when it
