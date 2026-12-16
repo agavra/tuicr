@@ -233,3 +233,58 @@ fn should_not_adopt_a_whole_review_flag_made_on_another_diff() {
     assert!(!current.is_file_reviewed(&path));
     assert!(current.files[&path].is_diff_reviewed(SOME_HASH + 1));
 }
+
+/// `test_session` with `src/main.rs` reviewed, as read from a file saved
+/// before `reviewed_diffs` existed.
+fn legacy_reviewed_session() -> ReviewSession {
+    let mut session = test_session();
+    session
+        .get_file_mut(&PathBuf::from("src/main.rs"))
+        .unwrap()
+        .reviewed = true;
+    let mut json = serde_json::to_value(&session).unwrap();
+    for file in json["files"].as_object_mut().unwrap().values_mut() {
+        file.as_object_mut().unwrap().remove("reviewed_diffs");
+    }
+    serde_json::from_value(json).unwrap()
+}
+
+/// #1028 review: a session saved before per-diff marks only holds the
+/// whole-review flag; a mark made on one commit must not drop it on save,
+/// which merges the session with the file on disk.
+#[test]
+fn should_keep_a_legacy_whole_review_mark_after_a_narrowed_mark_and_a_save() {
+    let path = PathBuf::from("src/main.rs");
+    let base = legacy_reviewed_session();
+    let mut current = base.clone();
+    let latest = base.clone();
+    current
+        .get_file_mut(&path)
+        .unwrap()
+        .toggle_diff_reviewed(SOME_HASH + 1);
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(current.is_file_reviewed(&path));
+    assert!(current.files[&path].is_diff_reviewed(SOME_HASH + 1));
+}
+
+/// #1028 review: the legacy mark must also survive a per-diff mark that
+/// arrives through an external edit, not only through `r`.
+#[test]
+fn should_keep_a_legacy_whole_review_mark_after_an_external_narrowed_mark() {
+    let path = PathBuf::from("src/main.rs");
+    let base = legacy_reviewed_session();
+    let mut current = base.clone();
+    let mut latest = base.clone();
+    latest
+        .files
+        .get_mut(&path)
+        .unwrap()
+        .reviewed_diffs
+        .insert(SOME_HASH + 1);
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(current.is_file_reviewed(&path));
+}

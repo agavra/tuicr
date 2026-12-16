@@ -112,6 +112,7 @@ mod path_codec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "StoredFileReview")]
 pub struct FileReview {
     #[serde(with = "path_codec")]
     pub path: PathBuf,
@@ -128,6 +129,45 @@ pub struct FileReview {
     /// `reviewed` still answers for the whole review's diff (`content_hash`).
     #[serde(default)]
     pub reviewed_diffs: BTreeSet<u64>,
+}
+
+/// `FileReview` as stored, read through `From` so a file saved before
+/// `reviewed_diffs` existed gets its whole-review mark moved into the set.
+#[derive(Deserialize)]
+struct StoredFileReview {
+    #[serde(with = "path_codec")]
+    path: PathBuf,
+    reviewed: bool,
+    status: FileStatus,
+    file_comments: Vec<Comment>,
+    line_comments: HashMap<u32, Vec<Comment>>,
+    #[serde(default)]
+    reviewed_hunks: BTreeSet<String>,
+    #[serde(default)]
+    content_hash: Option<u64>,
+    #[serde(default)]
+    reviewed_diffs: BTreeSet<u64>,
+}
+
+impl From<StoredFileReview> for FileReview {
+    fn from(stored: StoredFileReview) -> Self {
+        let mut reviewed_diffs = stored.reviewed_diffs;
+        if stored.reviewed
+            && let Some(content_hash) = stored.content_hash
+        {
+            reviewed_diffs.insert(content_hash);
+        }
+        Self {
+            path: stored.path,
+            reviewed: stored.reviewed,
+            status: stored.status,
+            file_comments: stored.file_comments,
+            line_comments: stored.line_comments,
+            reviewed_hunks: stored.reviewed_hunks,
+            content_hash: stored.content_hash,
+            reviewed_diffs,
+        }
+    }
 }
 
 impl FileReview {

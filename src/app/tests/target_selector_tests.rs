@@ -4342,7 +4342,11 @@ fn should_prefer_the_exact_head_session_over_carried_commit_message_state() {
         None,
     )
     .unwrap();
-    app.session.get_file_mut(&message_path).unwrap().reviewed = true;
+    let message_hash = app.session.files[&message_path].content_hash.unwrap();
+    app.session
+        .get_file_mut(&message_path)
+        .unwrap()
+        .toggle_diff_reviewed(message_hash);
     app.save_current_session_merging_external().unwrap();
 
     let open_b = |commit_a: &crate::forge::traits::PullRequestCommit| {
@@ -4359,7 +4363,10 @@ fn should_prefer_the_exact_head_session_over_carried_commit_message_state() {
     };
     let mut at_b = open_b(&commit_a);
     assert!(at_b.session.files[&message_path].reviewed, "carried");
-    at_b.session.get_file_mut(&message_path).unwrap().reviewed = false;
+    at_b.session
+        .get_file_mut(&message_path)
+        .unwrap()
+        .toggle_diff_reviewed(message_hash);
     at_b.save_current_session_merging_external().unwrap();
 
     // when head B is reopened
@@ -4986,10 +4993,16 @@ fn should_remove_session_file_on_q_when_every_mark_was_taken_off() {
     let mut app = build_app();
     let path = PathBuf::from("src/main.rs");
     app.session.add_file(path.clone(), FileStatus::Modified, 0);
-    app.session.get_file_mut(&path).unwrap().reviewed = true;
+    app.session
+        .get_file_mut(&path)
+        .unwrap()
+        .toggle_diff_reviewed(0);
     app.save_current_session_merging_external().unwrap();
     let file = app.session_path.clone().unwrap();
-    app.session.get_file_mut(&path).unwrap().reviewed = false;
+    app.session
+        .get_file_mut(&path)
+        .unwrap()
+        .toggle_diff_reviewed(0);
     app.dirty = true;
 
     crate::handler::handle_normal_action(&mut app, crate::input::Action::Quit);
