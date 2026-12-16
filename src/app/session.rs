@@ -187,9 +187,10 @@ impl App {
     /// Save the reviewed marks just changed. A file left without marks or
     /// comments is removed by [`Self::cleanup_empty_ephemeral_sessions`].
     /// A failed save reports the error and leaves the session dirty, so the
-    /// next save or quit retries.
+    /// next save or quit retries. Marks stay unsaved while
+    /// [`Self::save_would_drop_comments`].
     pub(in crate::app) fn autosave_marks(&mut self) {
-        if !self.dirty {
+        if !self.dirty || self.save_would_drop_comments() {
             return;
         }
         match self.save_current_session_merging_external() {
@@ -198,6 +199,15 @@ impl App {
             }
             Err(e) => self.set_error(format!("Reviewed mark not saved: {e}")),
         }
+    }
+
+    /// True while the session file holds a comment that is gone from this
+    /// review, as after `:clear`.
+    pub fn save_would_drop_comments(&self) -> bool {
+        let current = Self::collect_stored_comments(&self.session);
+        Self::collect_stored_comments(&self.persisted_session_snapshot)
+            .keys()
+            .any(|id| !current.contains_key(id))
     }
 
     /// Save unsaved changes and quit. Comments another process wrote to the

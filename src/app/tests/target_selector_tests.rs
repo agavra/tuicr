@@ -4915,33 +4915,66 @@ fn should_keep_agent_comment_and_marks_on_q_before_poll() {
     assert!(saved.has_reviewed_state());
 }
 
-#[test]
-fn should_save_comment_deletion_on_q() {
+fn app_with_pending_clear() -> App {
     let mut app = build_app();
     let path = PathBuf::from("src/main.rs");
     app.session.add_file(path.clone(), FileStatus::Modified, 0);
-    let review = app.session.get_file_mut(&path).unwrap();
-    review.reviewed = true;
-    review.add_file_comment(crate::model::Comment::new(
-        "saved".to_string(),
-        crate::model::CommentType::from_id("note"),
-        None,
-    ));
-    app.save_current_session_merging_external().unwrap();
     app.session
         .get_file_mut(&path)
         .unwrap()
-        .file_comments
-        .clear();
-    app.dirty = true;
+        .add_file_comment(crate::model::Comment::new(
+            "saved".to_string(),
+            crate::model::CommentType::from_id("note"),
+            None,
+        ));
+    app.save_current_session_merging_external().unwrap();
+    app.clear_comments(crate::model::ClearScope::CommentsAndReviewed);
+    app
+}
 
-    crate::handler::handle_normal_action(&mut app, crate::input::Action::Quit);
-    app.cleanup_empty_ephemeral_sessions().unwrap();
+#[test]
+fn should_refuse_to_quit_while_a_clear_of_saved_comments_is_pending() {
+    for action in [
+        crate::input::Action::Quit,
+        crate::input::Action::QuitIfSaved,
+    ] {
+        let mut app = app_with_pending_clear();
+
+        crate::handler::dispatch_action(&mut app, action.clone());
+
+        assert!(!app.should_quit, "{action:?}");
+        assert!(app.dirty, "{action:?}");
+        assert!(saved_session(&app).has_comments(), "{action:?}");
+        assert_eq!(
+            app.message.as_ref().map(|m| m.message_type.clone()),
+            Some(MessageType::Error)
+        );
+    }
+}
+
+#[test]
+fn should_quit_after_a_clear_is_saved() {
+    let mut app = app_with_pending_clear();
+    app.save_current_session_merging_external().unwrap();
+
+    crate::handler::dispatch_action(&mut app, crate::input::Action::QuitIfSaved);
 
     assert!(app.should_quit);
+    assert!(!saved_session(&app).has_comments());
+}
+
+#[test]
+fn should_not_save_a_pending_clear_with_a_reviewed_mark() {
+    let mut app = app_with_pending_clear();
+    let path = PathBuf::from("src/main.rs");
+    app.session.get_file_mut(&path).unwrap().reviewed = true;
+
+    app.autosave_marks();
+
+    assert!(app.dirty);
     let saved = saved_session(&app);
-    assert!(!saved.has_comments());
-    assert!(saved.files[&path].reviewed);
+    assert!(saved.has_comments());
+    assert!(!saved.files[&path].reviewed);
 }
 
 #[test]

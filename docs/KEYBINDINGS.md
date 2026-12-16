@@ -359,13 +359,13 @@ In command mode,
 | `:set generated!`, `:generated` | Toggle generated file collapse |
 | `:set minimal` / `:set nominimal` | Enable / disable minimal UI (no header, idle footer, or diff frame) |
 | `:set minimal!` | Toggle minimal UI |
-| `:clear` | Clear all comments and reviewed marks |
-| `:clearc` | Clear comments without clearing reviewed marks |
+| `:clear` | Clear all comments and reviewed marks (not saved until `:w` or the next comment change) |
+| `:clearc` | Clear comments without clearing reviewed marks (saved like `:clear`) |
 | `:help` (`:h`) | Open the help screen |
 | `:messages` | Open full details for the current error |
 | `:version` | Show tuicr version |
 | `:update` | Check for updates |
-| `:q` (`:quit`) | Save unsaved changes and quit (stays open and reports the error if the save fails) |
+| `:q` (`:quit`) | Save unsaved changes and quit (stays open and reports the error if the save fails; refuses while a `:clear` or `:clearc` that removes saved comments is unsaved) |
 | `:q!` (`:quit!`) | Quit without saving |
 | `:x` / `:wq` | Save and quit (prompts to copy if comments exist; see `copy_on_quit`) |
 | `ZZ` | Save and quit; when comments exist, copies the review to the clipboard without the prompt `:wq` shows (see `copy_on_quit`; stays open and reports the error if the save fails) |

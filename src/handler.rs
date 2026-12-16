@@ -392,10 +392,14 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
     true
 }
 
-/// `:q` and the quit keys. Saves unsaved changes first. A failed save reports
-/// the error and stays open.
+/// `:q` and the quit keys. Saves unsaved changes first, but refuses when that
+/// would delete saved comments. A failed save reports the error and stays open.
 fn quit(app: &mut App) {
-    if app.dirty {
+    if app.dirty && app.save_would_drop_comments() {
+        app.set_error(
+            "No write since last change (:w to save, :q! to quit without saving)".to_string(),
+        );
+    } else if app.dirty {
         app.save_and_quit();
     } else {
         app.should_quit = true;
