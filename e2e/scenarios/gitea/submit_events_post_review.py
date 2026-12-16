@@ -10,12 +10,14 @@ def main(s: Scenario) -> None:
     tui = s.forge_open("https://gitea.example.com/octo/demo.git")
     pr_comment(tui, "inline gt note")
     tui.keys(";c").wait_for("ctrl-s save").keys("gt overall").keys("Enter").wait_for("Review comment added")
-    tui.cmd("submit comment").wait_for("Submit review to Gitea").expect("Event: Comment").keys("y")
-    tui.wait_for("Submitted Gitea review")
-    tui.cmd("submit approve").wait_for("Submit review to Gitea").expect("Event: Approve").keys("y")
+    tui.cmd("submit comment").wait_for(r"Submit review to Gitea/Forgejo").expect("Event: Comment").keys("y")
+    tui.wait_for(r"Submitted Gitea/Forgejo review")
+    tui.cmd("submit approve").wait_for(r"Submit review to Gitea/Forgejo").expect("Event: Approve").keys("y")
     tui.wait_forge_log('"POST".*pulls/1/reviews"', 15, count=2)
     tui.keys(";c").wait_for("ctrl-s save").keys("gt please fix").keys("Enter").wait_for("Review comment added")
-    tui.cmd("submit request-changes").wait_for("Submit review to Gitea").expect("Event: Request changes").keys("y")
+    tui.cmd("submit request-changes").wait_for(r"Submit review to Gitea/Forgejo").expect("Event: Request changes").keys(
+        "y"
+    )
     tui.wait_forge_log('"POST".*pulls/1/reviews"', 15, count=3)
     calls = tui.forge_posts("tea")
     pl = [c["payload"] for c in calls]

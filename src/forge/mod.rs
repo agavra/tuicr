@@ -372,9 +372,10 @@ pub fn detect_azure_repository(repo_root: &Path) -> Option<ForgeRepository> {
 /// Order matters. Bitbucket and GitLab both gate on the hostname, so trying
 /// them first won't claim GitHub Enterprise remotes. Azure next — its parser
 /// accepts cloud hosts and the self-hosted hostname explicitly configured via
-/// `AZURE_DEVOPS_SERVER_URL`. Gitea then, which
-/// recognizes its own public hosts by name and self-hosted ones through the
-/// logins configured in `tea`. Gerrit follows: it is always self-hosted, so it
+/// `AZURE_DEVOPS_SERVER_URL`. Gitea/Forgejo then, which
+/// recognizes its public hosts by name (`gitea`/`forgejo` in the host, plus
+/// `codeberg.org`) and self-hosted ones through the logins configured in
+/// `tea`. Gerrit follows: it is always self-hosted, so it
 /// gates on the canonical SSH port `29418`, a configured `GERRIT_URL`, or a
 /// hostname containing "gerrit". GitHub must stay last because its parser
 /// accepts *any* host (covers github.com and GHE hosts whose hostname does not

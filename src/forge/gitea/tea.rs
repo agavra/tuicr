@@ -3,8 +3,8 @@
 //! Every call goes through `tea api`, which supplies authentication and
 //! instance selection; tuicr stores no tokens of its own.
 //!
-//! Supported forge: Gitea. Gitea forks are deliberately not special-cased —
-//! see [`is_gitea_host`].
+//! Supported forges: Gitea and Forgejo (including Codeberg), which serve a
+//! compatible REST v1 API; see [`is_gitea_host`] for how hosts are claimed.
 //!
 //! Two `tea` behaviors shape this module:
 //!
@@ -164,27 +164,27 @@ fn map_tea_error(error: TeaCommandError, host: &str) -> TuicrError {
                 .to_string(),
         ),
         TeaCommandError::Spawn(detail) => TuicrError::Forge(format!(
-            "tea failed for Gitea host {host}: {}",
+            "tea failed for Gitea/Forgejo host {host}: {}",
             detail.trim()
         )),
         TeaCommandError::Http { status, body } => {
             let detail = gitea_error_message(&body);
             match status {
                 401 => TuicrError::Forge(format!(
-                    "Not authenticated to Gitea host {host}. Run `tea logins add` \
+                    "Not authenticated to Gitea/Forgejo host {host}. Run `tea logins add` \
                      (or refresh the token) and try again."
                 )),
                 403 => TuicrError::Forge(format!(
-                    "Gitea host {host} refused the request ({detail}). The token may lack \
+                    "Gitea/Forgejo host {host} refused the request ({detail}). The token may lack \
                      repository or pull-request scope."
                 )),
                 404 => TuicrError::Forge(format!(
-                    "Gitea host {host} returned not found ({detail}). Check the repository \
+                    "Gitea/Forgejo host {host} returned not found ({detail}). Check the repository \
                      slug and that the token can see it."
                 )),
-                422 => TuicrError::Forge(format!("Gitea rejected the request: {detail}")),
+                422 => TuicrError::Forge(format!("Gitea/Forgejo rejected the request: {detail}")),
                 _ => TuicrError::Forge(format!(
-                    "Gitea host {host} returned HTTP {status}: {detail}"
+                    "Gitea/Forgejo host {host} returned HTTP {status}: {detail}"
                 )),
             }
         }
@@ -255,7 +255,7 @@ struct TeaLoginHost {
 fn host_of_url(url: &str) -> Option<String> {
     let without_scheme = strip_scheme(url).unwrap_or(url);
     let host = without_scheme.split('/').next()?.trim();
-    (!host.is_empty()).then(|| strip_port(host).to_ascii_lowercase())
+    (!host.is_empty()).then(|| strip_port(host).trim_end_matches('.').to_ascii_lowercase())
 }
 
 /// The `tea` login name configured for `host`, if any.
@@ -270,9 +270,10 @@ pub fn tea_login_for_host(host: &str) -> Option<&'static str> {
 /// config file order, so the one marked default wins and first-listed is only
 /// the tiebreak.
 fn select_login<'a>(logins: &'a [TeaLoginHost], host: &str) -> Option<&'a str> {
+    let host = host.trim_end_matches('.');
     let mut matching = logins
         .iter()
-        .filter(|login| login.host.eq_ignore_ascii_case(host))
+        .filter(|login| login.host.trim_end_matches('.').eq_ignore_ascii_case(host))
         .peekable();
     let first = matching.peek().copied()?;
     matching
@@ -289,13 +290,13 @@ fn select_login<'a>(logins: &'a [TeaLoginHost], host: &str) -> Option<&'a str> {
 /// check in front of it keeps `gitea.com` and the common `gitea.*` deployments
 /// working before the user has run `tea logins add`.
 ///
-/// Gitea forks are not matched by name on purpose. Forgejo and Codeberg serve
-/// a compatible API today and will route here if the user has a `tea` login
-/// for them, but recognizing them by hostname would advertise support tuicr
-/// does not test and cannot promise as those projects diverge.
+/// Forgejo is claimed the same way: `codeberg.org` (the big public Forgejo
+/// instance) exactly, and any host containing `forgejo`, mirroring the
+/// `gitea` name rule. A self-hosted Forgejo under an unrelated name still
+/// routes here through a configured `tea` login, like self-hosted Gitea.
 pub fn is_gitea_host(host: &str) -> bool {
-    let lower = host.to_ascii_lowercase();
-    if lower.contains("gitea") {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower.contains("gitea") || lower.contains("forgejo") || lower == "codeberg.org" {
         return true;
     }
     // Consulting `tea` means spawning it. Skip that for the hosts we already
@@ -448,7 +449,7 @@ fn parse_gitea_repo_hash_target(target: &str) -> Option<PullRequestTarget> {
 
 fn malformed_target<T>(input: &str) -> Result<T> {
     Err(TuicrError::InvalidInput(format!(
-        "'{input}' is not a recognized Gitea pull request target. Expected a number, \
+        "'{input}' is not a recognized Gitea/Forgejo pull request target. Expected a number, \
          host/owner/repo#N, or a pull request URL."
     )))
 }
@@ -517,7 +518,8 @@ where
             .or_else(|| self.default_repository.clone())
             .ok_or_else(|| {
                 TuicrError::Forge(
-                    "No Gitea repository configured for this pull request target".to_string(),
+                    "No Gitea/Forgejo repository configured for this pull request target"
+                        .to_string(),
                 )
             })
     }
@@ -619,7 +621,7 @@ where
                 // No stop condition fired: more rows may remain, so a prefix
                 // must not pass for the whole collection (or a look-ahead).
                 return Err(TuicrError::ForgeLimit(format!(
-                    "Gitea collection exceeds {MAX_PAGES} pages; refusing to use a partial list"
+                    "Gitea/Forgejo collection exceeds {MAX_PAGES} pages; refusing to use a partial list"
                 )));
             }
         }
@@ -647,7 +649,7 @@ where
     fn require_commit_shas(pr: &GiteaPullRequest, number: u64) -> Result<()> {
         if pr.head.sha.is_empty() || pr.base.sha.is_empty() {
             return Err(TuicrError::Forge(format!(
-                "Gitea pull request #{number} did not report head and base commit SHAs; \
+                "Gitea/Forgejo pull request #{number} did not report head and base commit SHAs; \
                  tuicr cannot anchor a review session without them."
             )));
         }
@@ -1010,7 +1012,7 @@ where
             return Ok(diff);
         }
 
-        // Gitea's compare endpoint returns only an unstructured patch, and
+        // The Gitea/Forgejo compare endpoint returns only an unstructured patch, and
         // patch headers are never authoritative for paths. Fetch the PR head
         // (FETCH_HEAD only) so Git can produce the paths itself.
         let root = self
@@ -1164,7 +1166,7 @@ where
         let updated: GiteaPullRequest = serde_json::from_str(&response.body)?;
         if updated.draft != draft {
             return Err(TuicrError::Forge(format!(
-                "Gitea did not change the draft state; this instance's work-in-progress \
+                "Gitea/Forgejo did not change the draft state; this instance's work-in-progress \
                  title prefixes may differ from `{GITEA_DRAFT_PREFIX}` / `[WIP]`."
             )));
         }
@@ -1303,7 +1305,7 @@ fn into_file_metadata(file: GiteaChangedFile) -> Result<FileMetadata> {
         },
         other => {
             return Err(TuicrError::Forge(format!(
-                "Gitea reported unknown file status '{other}' for {}",
+                "Gitea/Forgejo reported unknown file status '{other}' for {}",
                 file.filename
             )));
         }
@@ -1374,7 +1376,7 @@ fn check_body_requirement(event: SubmitEvent, body: &str, no_inline_comments: bo
         _ => return Ok(()),
     };
     Err(TuicrError::Forge(format!(
-        "Gitea rejects this review: {detail}. Add one with `<leader>c` (`;c` by default), \
+        "Gitea/Forgejo rejects this review: {detail}. Add one with `<leader>c` (`;c` by default), \
          then submit again."
     )))
 }
@@ -1471,8 +1473,8 @@ fn group_comments_into_threads(comments: Vec<GiteaPullReviewComment>) -> Vec<Rem
 
 fn missing_checkout() -> TuicrError {
     TuicrError::Forge(
-        "Reviewing a commit range of a Gitea pull request needs a local clone of the \
-         repository (Gitea's compare endpoint cannot supply authoritative file paths). \
+        "Reviewing a commit range of a Gitea/Forgejo pull request needs a local clone of the \
+         repository (the Gitea/Forgejo compare endpoint cannot supply authoritative file paths). \
          Run tuicr from inside a clone."
             .to_string(),
     )
@@ -1711,12 +1713,31 @@ mod tests {
     }
 
     #[test]
-    fn should_not_claim_a_fork_host_by_name() {
-        // Forgejo and Codeberg are compatible today but are separate projects.
-        // Routing them requires an explicit `tea` login, not a hostname guess.
+    fn should_claim_codeberg_and_forgejo_hosts_by_name() {
+        // Forgejo serves a compatible API and is supported through this
+        // backend: Codeberg by exact host, other Forgejo instances by the
+        // same name rule as Gitea. Neither needs a `tea` login to route.
         assert_eq!(
             parse_gitea_remote_url("https://codeberg.org/team/service"),
-            None
+            Some(ForgeRepository::gitea("codeberg.org", "team", "service"))
+        );
+        assert_eq!(
+            parse_gitea_remote_url("git@forgejo.example.com:team/service.git"),
+            Some(ForgeRepository::gitea(
+                "forgejo.example.com",
+                "team",
+                "service"
+            ))
+        );
+        // Lookalike hosts are not Codeberg; they still need a `tea` login
+        // (absent here, so they stay unclaimed rather than guessing).
+        assert!(!is_gitea_host("codeberg.org.evil.example.com"));
+        assert!(!is_gitea_host("notcodeberg.org"));
+        assert!(!is_gitea_host("sub.codeberg.org"));
+        // A trailing dot is the same host, claimed and canonicalized.
+        assert_eq!(
+            parse_gitea_remote_url("https://codeberg.org./team/service"),
+            Some(ForgeRepository::gitea("codeberg.org", "team", "service"))
         );
     }
 
@@ -1766,6 +1787,8 @@ mod tests {
         ];
         assert_eq!(select_login(&logins, "gitea.example.com"), Some("first"));
         assert_eq!(select_login(&logins, "nope.example.com"), None);
+        // Trailing-dot FQDN matches the same login.
+        assert_eq!(select_login(&logins, "gitea.example.com."), Some("first"));
     }
 
     #[test]
@@ -1803,6 +1826,28 @@ mod tests {
             parse_pull_request_target_gitea("gitea.example.com/team/service#42").expect("target");
         assert_eq!(target.number, 42);
         assert_eq!(target.repository, Some(repo()));
+    }
+
+    #[test]
+    fn should_parse_codeberg_and_forgejo_pull_request_targets() {
+        let target = parse_pull_request_target_gitea("https://codeberg.org/team/service/pulls/42")
+            .expect("codeberg target");
+        assert_eq!(target.number, 42);
+        assert_eq!(
+            target.repository,
+            Some(ForgeRepository::gitea("codeberg.org", "team", "service"))
+        );
+        let target = parse_pull_request_target_gitea("forgejo.example.com/team/service#42")
+            .expect("forgejo target");
+        assert_eq!(target.number, 42);
+        assert_eq!(
+            target.repository,
+            Some(ForgeRepository::gitea(
+                "forgejo.example.com",
+                "team",
+                "service"
+            ))
+        );
     }
 
     #[test]
