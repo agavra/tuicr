@@ -119,6 +119,7 @@ where
             continue;
         }
 
+        // Git's `diff.suppressBlankEmpty` omits the space prefix on empty context lines.
         let (origin, content, old_ln, new_ln) = if let Some(content) = line.strip_prefix('+') {
             if new_remaining == 0 {
                 return Err(invalid_patch(
@@ -141,7 +142,10 @@ where
             old_lineno += 1;
             old_remaining -= 1;
             (LineOrigin::Deletion, content, Some(line_number), None)
-        } else if let Some(content) = line.strip_prefix(' ') {
+        } else if let Some(content) = line
+            .strip_prefix(' ')
+            .or_else(|| (line.is_empty() && old_remaining > 0 && new_remaining > 0).then_some(""))
+        {
             if old_remaining == 0 || new_remaining == 0 {
                 return Err(invalid_patch(
                     file_path,
@@ -347,6 +351,21 @@ mod tests {
         assert_eq!(lines[2].content, "++i;");
         assert_eq!(lines[2].new_lineno, Some(2));
         assert_eq!(lines[3].new_lineno, Some(3));
+    }
+
+    #[test]
+    fn parses_blank_context_lines_without_a_space_prefix() {
+        // Git's diff.suppressBlankEmpty emits empty context lines as empty strings.
+        let files = parse("@@ -1,3 +1,4 @@\n\n line\n-old\n+new\n+added\n").unwrap();
+        let lines = &files[0].hunks[0].lines;
+
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0].origin, LineOrigin::Context);
+        assert_eq!(lines[0].content, "");
+        assert_eq!(lines[0].old_lineno, Some(1));
+        assert_eq!(lines[0].new_lineno, Some(1));
+        assert_eq!(lines[1].content, "line");
+        assert_eq!(lines[4].content, "added");
     }
 
     #[test]
