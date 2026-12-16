@@ -517,21 +517,29 @@ impl App {
 
     pub fn go_to_viewport_top(&mut self) {
         let margin = self.diff_state.effective_scroll_margin(self.scroll_offset);
-        self.go_to_viewport_row(|_| margin);
+        self.go_to_viewport_row(|_| margin, true);
     }
 
     pub fn go_to_viewport_middle(&mut self) {
-        self.go_to_viewport_row(|viewport| viewport / 2);
+        self.go_to_viewport_row(|viewport| viewport / 2, true);
     }
 
     pub fn go_to_viewport_bottom(&mut self) {
         let margin = self.diff_state.effective_scroll_margin(self.scroll_offset);
-        self.go_to_viewport_row(|viewport| viewport.saturating_sub(1).saturating_sub(margin));
+        self.go_to_viewport_row(
+            |viewport| viewport.saturating_sub(1).saturating_sub(margin),
+            false,
+        );
     }
 
     /// Move the cursor to a visual row of the current viewport without
-    /// scrolling it. Rows past the last cursor line clamp there.
-    fn go_to_viewport_row(&mut self, target_row: impl FnOnce(usize) -> usize) {
+    /// scrolling it. Rows past the last cursor line clamp there. Decoration
+    /// rows are skipped, preferring the viewport edge's direction.
+    fn go_to_viewport_row(
+        &mut self,
+        target_row: impl FnOnce(usize) -> usize,
+        prefer_forward: bool,
+    ) {
         if self.line_annotations.is_empty() {
             return;
         }
@@ -539,22 +547,61 @@ impl App {
         let target_row = target_row(viewport).min(viewport - 1);
         let max_cursor = self.max_cursor_line().min(self.line_annotations.len() - 1);
         let start = self.diff_state.scroll_offset.min(max_cursor);
-        let mut target = start;
-        let mut rows = 0;
+
+        let mut last_visible = start;
+        let mut visible_rows = 0;
         for idx in start..=max_cursor {
-            target = idx;
+            if visible_rows >= viewport {
+                break;
+            }
+            last_visible = idx;
+            visible_rows += annotation_row_height(self, idx).max(1);
+        }
+
+        let mut candidate = start;
+        let mut rows = 0;
+        for idx in start..=last_visible {
+            candidate = idx;
             let height = annotation_row_height(self, idx).max(1);
             if rows + height > target_row {
                 break;
             }
             rows += height;
         }
+
+        let Some(target) =
+            self.skip_viewport_decorations(start, last_visible, candidate, prefer_forward)
+        else {
+            return;
+        };
+
         self.primed_walk_next = false;
         self.primed_walk_prev = false;
         self.down_released_since_arm = false;
         self.up_released_since_arm = false;
         self.diff_state.cursor_line = target;
         self.update_current_file_from_cursor();
+    }
+
+    fn skip_viewport_decorations(
+        &self,
+        start: usize,
+        last_visible: usize,
+        candidate: usize,
+        prefer_forward: bool,
+    ) -> Option<usize> {
+        let is_decoration_at =
+            |idx: usize| self.line_annotations.get(idx).is_some_and(is_decoration);
+        if !is_decoration_at(candidate) {
+            return Some(candidate);
+        }
+        let next = (candidate + 1..=last_visible).find(|&idx| !is_decoration_at(idx));
+        let prev = (start..candidate).rev().find(|&idx| !is_decoration_at(idx));
+        if prefer_forward {
+            next.or(prev)
+        } else {
+            prev.or(next)
+        }
     }
 
     /// Apply the `--line` start position once the diff is on screen.

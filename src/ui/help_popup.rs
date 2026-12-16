@@ -211,10 +211,17 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
-                keys(K::Diff, &[A::GoToViewportTop, A::GoToViewportBottom]),
+                keys(
+                    K::Diff,
+                    &[
+                        A::GoToViewportTop,
+                        A::GoToViewportMiddle,
+                        A::GoToViewportBottom,
+                    ],
+                ),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
-            Span::raw("Move cursor to top/bottom of viewport"),
+            Span::raw("Move cursor to top/middle/bottom of viewport"),
         ]),
         Line::from(vec![
             Span::styled(
@@ -1610,7 +1617,7 @@ mod tests {
         // then
         for row in [
             "  j/k       Scroll down/up",
-            "  H/L       Move cursor to top/bottom of viewport",
+            "  H/L       Move cursor to top/middle/bottom of viewport",
             "  Shift-Enter Expand/collapse all hidden context",
             "  Ctrl-d/u  Extend selection half page down/up",
             "  y/Y/Enter Confirm: submit",
@@ -1621,6 +1628,21 @@ mod tests {
         ] {
             assert!(lines.iter().any(|line| line == row), "{row:?}");
         }
+    }
+
+    #[test]
+    fn should_show_a_configured_middle_viewport_jump_in_help() {
+        // given
+        let bindings = [crate::input::Binding::new(
+            K::Diff,
+            "M",
+            A::GoToViewportMiddle,
+        )];
+        // when
+        let lines = help_lines(&bindings);
+        // then
+        let row = "  H/M/L     Move cursor to top/middle/bottom of viewport";
+        assert!(lines.iter().any(|line| line == row), "{row:?}");
     }
 
     #[test]
