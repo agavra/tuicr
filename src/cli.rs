@@ -42,6 +42,8 @@ pub struct CliArgs {
     pub remote: Option<String>,
     /// Non-interactive review session operation.
     pub review_command: Option<ReviewCommand>,
+    /// Non-interactive agent skill operation.
+    pub skill_command: Option<SkillCommand>,
     /// Update the installed tuicr binary and exit.
     pub update_command: bool,
     /// Exact version requested by `tuicr update`, if any.
@@ -176,6 +178,11 @@ enum Subcmd {
         #[command(subcommand)]
         command: ReviewCommand,
     },
+    /// Manage the bundled tuicr agent skill.
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommand,
+    },
     /// Update the installed tuicr binary.
     Update {
         /// Install a specific SemVer release, including an older known-good version.
@@ -210,6 +217,18 @@ struct PrCommand {
 
     #[command(flatten)]
     options: TuiOptions,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum SkillCommand {
+    /// Write the bundled SKILL.md and scripts to a directory.
+    Export {
+        /// Exact destination directory, created if missing.
+        dir: PathBuf,
+        /// Replace existing regular files belonging to the skill.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 /// Non-interactive review session commands.
@@ -416,35 +435,35 @@ pub enum LineSideArg {
 
 impl From<Cli> for CliArgs {
     fn from(cli: Cli) -> Self {
-        let (options, pr, review_command, update_version, update_command) = match cli.command {
+        let (options, pr) = match cli.command {
             Some(Subcmd::Tui(command)) => match command.command {
                 Some(TuiSubcmd::Pr(pr)) => (
                     cli.tui_options.merge(command.options).merge(pr.options),
                     Some(pr.target),
-                    None,
-                    None,
-                    false,
                 ),
-                None => (
-                    cli.tui_options.merge(command.options),
-                    None,
-                    None,
-                    None,
-                    false,
-                ),
+                None => (cli.tui_options.merge(command.options), None),
             },
-            Some(Subcmd::Pr(pr)) => (
-                cli.tui_options.merge(pr.options),
-                Some(pr.target),
-                None,
-                None,
-                false,
-            ),
+            Some(Subcmd::Pr(pr)) => (cli.tui_options.merge(pr.options), Some(pr.target)),
             Some(Subcmd::Review { command }) => {
-                (TuiOptions::default(), None, Some(command), None, false)
+                return Self {
+                    review_command: Some(command),
+                    ..Self::default()
+                };
             }
-            Some(Subcmd::Update { version }) => (TuiOptions::default(), None, None, version, true),
-            None => (cli.tui_options, None, None, None, false),
+            Some(Subcmd::Skill { command }) => {
+                return Self {
+                    skill_command: Some(command),
+                    ..Self::default()
+                };
+            }
+            Some(Subcmd::Update { version }) => {
+                return Self {
+                    update_command: true,
+                    update_version: version,
+                    ..Self::default()
+                };
+            }
+            None => (cli.tui_options, None),
         };
         Self {
             theme: options.theme,
@@ -462,9 +481,7 @@ impl From<Cli> for CliArgs {
             pr_target: pr.flatten(),
             repo_url: options.repo_url,
             remote: options.remote,
-            review_command,
-            update_command,
-            update_version,
+            ..Self::default()
         }
     }
 }
@@ -598,6 +615,7 @@ impl Cli {
     fn non_tui_command_name(&self) -> Option<&'static str> {
         match self.command {
             Some(Subcmd::Review { .. }) => Some("review"),
+            Some(Subcmd::Skill { .. }) => Some("skill"),
             Some(Subcmd::Update { .. }) => Some("update"),
             _ => None,
         }
@@ -1099,6 +1117,29 @@ mod tests {
     }
 
     #[test]
+    fn should_parse_skill_export() {
+        for force in [false, true] {
+            let mut args = vec!["tuicr", "skill", "export", ".agents/skills/tuicr"];
+            if force {
+                args.push("--force");
+            }
+            assert_eq!(
+                parse_for_test(&args).unwrap().skill_command,
+                Some(SkillCommand::Export {
+                    dir: PathBuf::from(".agents/skills/tuicr"),
+                    force,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn should_require_skill_export_directory() {
+        let err = parse_for_test(&["tuicr", "skill", "export"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
     fn should_parse_update_command_without_tui_options() {
         let parsed = parse_for_test(&["tuicr", "update"]).expect("parse should succeed");
         assert!(parsed.update_command);
@@ -1389,7 +1430,11 @@ mod tests {
 
     #[test]
     fn should_reject_remote_for_non_tui_commands() {
-        for command in [vec!["review", "list"], vec!["update"]] {
+        for command in [
+            vec!["review", "list"],
+            vec!["skill", "export", "dest"],
+            vec!["update"],
+        ] {
             let mut args = vec!["tuicr", "--remote", "upstream"];
             args.extend(command);
             let err = parse_for_test(&args).expect_err("TUI option on non-TUI command");

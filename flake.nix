@@ -24,6 +24,7 @@
             root = ./.;
             fileset = lib.fileset.unions [
               ./src
+              ./skills/tuicr
               ./tests
               ./Cargo.toml
               ./Cargo.lock

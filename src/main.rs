@@ -10,7 +10,7 @@ use crossterm::{
 };
 
 use tuicr::app::{self, App, AppStartupOptions, FocusedPanel};
-use tuicr::cli::parse_cli_args;
+use tuicr::cli::{SkillCommand, parse_cli_args};
 use tuicr::config::IgnoreWhitespaceConfig;
 use tuicr::editor::{EditorCommand, EditorError, EditorLaunch, EditorSurface, EditorTarget};
 use tuicr::handler::{handle_mouse_event, handle_paste};
@@ -19,6 +19,8 @@ use tuicr::terminal_state::{TerminalFeatures, TerminalSession};
 use tuicr::theme::{is_syntax_theme_fallback_warning, resolve_theme_with_config};
 use tuicr::vcs::{DiffWhitespaceMode, GitBackendPreference, WhitespaceAutoPolicy};
 use tuicr::{config, handler, profile, syntax, ui, update};
+
+mod skill;
 
 /// Hide the file list by default on narrow terminals.
 const MIN_WIDTH_FOR_FILE_LIST: u16 = 100;
@@ -90,6 +92,9 @@ fn main() -> anyhow::Result<()> {
     if let Some(review_command) = cli_args.review_command.take() {
         tuicr::review_cli::run(review_command)?;
         return Ok(());
+    }
+    if let Some(SkillCommand::Export { dir, force }) = cli_args.skill_command.take() {
+        return skill::export(&dir, force);
     }
 
     // Check keyboard enhancement support before enabling raw mode.
