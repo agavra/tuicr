@@ -121,6 +121,12 @@ pub enum Action {
     CursorToTop,
     /// Put the cursor line at the bottom of the view (`zb`).
     CursorToBottom,
+    /// Move the cursor to the top of the visible viewport (`H`).
+    GoToViewportTop,
+    /// Move the cursor to the middle of the visible viewport.
+    GoToViewportMiddle,
+    /// Move the cursor to the bottom of the visible viewport (`L`).
+    GoToViewportBottom,
     ToggleFileList,
     FocusPaneLeft,
     FocusPaneRight,
@@ -372,6 +378,9 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::CenterCursor, "center-cursor", Ignore, "Center the cursor line"),
     spec(A::CursorToTop, "cursor-to-top", Ignore, "Scroll the cursor line to the top"),
     spec(A::CursorToBottom, "cursor-to-bottom", Ignore, "Scroll the cursor line to the bottom"),
+    spec(A::GoToViewportTop, "go-to-viewport-top", Ignore, "Move the cursor to the top of the viewport"),
+    spec(A::GoToViewportMiddle, "go-to-viewport-middle", Ignore, "Move the cursor to the middle of the viewport"),
+    spec(A::GoToViewportBottom, "go-to-viewport-bottom", Ignore, "Move the cursor to the bottom of the viewport"),
     // Panels and lists
     spec(A::ToggleFocus, "focus-next", Ignore, "Focus next pane"),
     spec(A::ToggleFocusReverse, "focus-prev", Ignore, "Focus previous pane"),

@@ -211,6 +211,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                keys(K::Diff, &[A::GoToViewportTop, A::GoToViewportBottom]),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Move cursor to top/bottom of viewport"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 "  {N}motion ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
@@ -1603,6 +1610,7 @@ mod tests {
         // then
         for row in [
             "  j/k       Scroll down/up",
+            "  H/L       Move cursor to top/bottom of viewport",
             "  Shift-Enter Expand/collapse all hidden context",
             "  Ctrl-d/u  Extend selection half page down/up",
             "  y/Y/Enter Confirm: submit",

@@ -212,7 +212,7 @@ fn contexts() -> Vec<Context> {
     // `z`, `Z`, `d` and the leader start a sequence, and a digit starts a count.
     let review_prefixes = "zZd;0123456789";
     vec![
-        Context::new("diff", review(), review_pane()).skipping(review_prefixes),
+        Context::new("diff", review(), diff_pane()).skipping(review_prefixes),
         Context::new("file tree", focused(FocusedPanel::FileList), file_tree())
             .skipping(review_prefixes),
         Context::new(
@@ -319,6 +319,16 @@ fn review_pane() -> Vec<Row> {
         bind([ch('?')], A::ToggleHelp),
         bind([ch('q')], A::QuitHint),
     ]
+}
+
+/// The diff pane's keys: the review pane's plus the viewport jumps.
+fn diff_pane() -> Vec<Row> {
+    let mut rows = review_pane();
+    rows.extend([
+        bind([ch('H')], A::GoToViewportTop),
+        bind([ch('L')], A::GoToViewportBottom),
+    ]);
+    rows
 }
 
 /// The review pane's keys, with `i`, `e`, `I` and `E` taken by the tree's filters.
@@ -631,6 +641,25 @@ fn should_position_the_cursor_line_with_the_z_prefix() {
     offsets.sort_unstable();
     offsets.dedup();
     assert_eq!(offsets.len(), 3, "the fixture must tell the three apart");
+}
+
+#[test]
+fn should_jump_to_the_viewport_edges_with_h_and_l() {
+    let mut app = review();
+    app.diff_state.scroll_offset = 4;
+    app.diff_state.cursor_line = 10;
+
+    press(&mut app, "H");
+    assert_eq!(
+        (app.diff_state.cursor_line, app.diff_state.scroll_offset),
+        (4, 4)
+    );
+
+    press(&mut app, "L");
+    assert_eq!(
+        (app.diff_state.cursor_line, app.diff_state.scroll_offset),
+        (23, 4)
+    );
 }
 
 #[test]

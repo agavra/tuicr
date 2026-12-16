@@ -515,6 +515,48 @@ impl App {
             .min(max_scroll);
     }
 
+    pub fn go_to_viewport_top(&mut self) {
+        let margin = self.diff_state.effective_scroll_margin(self.scroll_offset);
+        self.go_to_viewport_row(|_| margin);
+    }
+
+    pub fn go_to_viewport_middle(&mut self) {
+        self.go_to_viewport_row(|viewport| viewport / 2);
+    }
+
+    pub fn go_to_viewport_bottom(&mut self) {
+        let margin = self.diff_state.effective_scroll_margin(self.scroll_offset);
+        self.go_to_viewport_row(|viewport| viewport.saturating_sub(1).saturating_sub(margin));
+    }
+
+    /// Move the cursor to a visual row of the current viewport without
+    /// scrolling it. Rows past the last cursor line clamp there.
+    fn go_to_viewport_row(&mut self, target_row: impl FnOnce(usize) -> usize) {
+        if self.line_annotations.is_empty() {
+            return;
+        }
+        let viewport = self.diff_state.viewport_height.max(1);
+        let target_row = target_row(viewport).min(viewport - 1);
+        let max_cursor = self.max_cursor_line().min(self.line_annotations.len() - 1);
+        let start = self.diff_state.scroll_offset.min(max_cursor);
+        let mut target = start;
+        let mut rows = 0;
+        for idx in start..=max_cursor {
+            target = idx;
+            let height = annotation_row_height(self, idx).max(1);
+            if rows + height > target_row {
+                break;
+            }
+            rows += height;
+        }
+        self.primed_walk_next = false;
+        self.primed_walk_prev = false;
+        self.down_released_since_arm = false;
+        self.up_released_since_arm = false;
+        self.diff_state.cursor_line = target;
+        self.update_current_file_from_cursor();
+    }
+
     /// Apply the `--line` start position once the diff is on screen.
     ///
     /// Waits while a selector or other modal is open, and until a render

@@ -187,7 +187,14 @@ action name, or to `"none"` to remove a binding.
 
 [keys.file-tree]
 "H" = "toggle-show-reviewed"
+
+[keys.diff]
+"M" = "go-to-viewport-middle"
 ```
+
+`H`/`L` jump to the top/bottom of the diff viewport by default. `M` is
+already previous comment there; binding `go-to-viewport-middle` to `M` under
+`[keys.diff]` replaces it for the diff only.
 
 ### Key notation
 
@@ -289,6 +296,9 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `center-cursor`           | Center the cursor line                                             |                                 |
 | `cursor-to-top`           | Scroll the cursor line to the top                                  |                                 |
 | `cursor-to-bottom`        | Scroll the cursor line to the bottom                               |                                 |
+| `go-to-viewport-top`      | Move the cursor to the top of the viewport                         |                                 |
+| `go-to-viewport-middle`   | Move the cursor to the middle of the viewport                      |                                 |
+| `go-to-viewport-bottom`   | Move the cursor to the bottom of the viewport                      |                                 |
 | `focus-next`              | Focus next pane                                                    |                                 |
 | `focus-prev`              | Focus previous pane                                                |                                 |
 | `focus-left`              | Focus the pane to the left                                         |                                 |
