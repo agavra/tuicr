@@ -53,6 +53,12 @@ created in one request against the head commit you reviewed (in a commit subset,
 selected commit). Review-level comments become the
 review body. Comments on a commit message cannot be posted inline, so they go into the review body.
 
+A review with replies to existing threads takes more requests, because GitHub's review API cannot
+carry replies: tuicr opens the review pending, adds each reply to it
+(`addPullRequestReviewThreadReply`), then submits it with the chosen event (`:submit draft` leaves
+it pending). If any step fails, the pending review is deleted so nothing is posted, and every
+comment stays a local draft.
+
 ## Draft state
 
 `:ready` marks the open draft pull request ready for review (`gh pr ready`), and `:draft` converts
@@ -66,6 +72,11 @@ resolved and outdated threads, `:comments hide` hides them. Set `show_pr_comment
 fetching PR conversation comments, and `show_pr_checks = true` to show CI check rollups
 ([CONFIG.md](CONFIG.md#options)). A copied review (`y`) lists unresolved threads under
 `## Existing GitHub Comments`.
+
+`c` (or `:reply`) on a thread drafts a reply to it. The reply is a local draft like any comment,
+shown under the thread until `:submit` posts it into that thread; after the submit it appears as
+part of the thread. Resolving threads, editing or deleting GitHub comments, and replying to the
+PR's conversation comments are not supported.
 
 ## Troubleshooting
 

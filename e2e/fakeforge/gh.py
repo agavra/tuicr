@@ -1,5 +1,8 @@
 """Fake `gh`: PR open/list/ready, REST (files, commits, compare, contents, reviews), GraphQL.
 
+Thread replies (addPullRequestReviewThreadReply) are kept in per-run state and served back in later reviewThreads
+answers, authored by the viewer.
+
 Fixtures: data/github/. Knobs (env): E2E_VARIANT / E2E_VARIANT_FILE (overlay dir),
 E2E_LIST_ROWS / E2E_LIST_FAIL_ABOVE (PR list size, failing load-more),
 E2E_HEAD_MODE=once|every (PR head moves while the PR opens), E2E_HOLD_DIR (core),
@@ -37,8 +40,10 @@ EMPTY_METADATA = {
     }
 }
 REVIEW_CREATED = (
-    '{"id": 1001, "html_url": "https://github.com/octo/demo/pull/1#pullrequestreview-1001", "state": "COMMENTED"}'
+    '{"id": 1001, "node_id": "PRR_1001", "html_url": "https://github.com/octo/demo/pull/1#pullrequestreview-1001",'
+    ' "state": "COMMENTED"}'
 )
+REPLIES_STATE = "thread_replies.json"
 
 
 def handle(f: Fake) -> None:
@@ -155,8 +160,21 @@ def graphql(f: Fake, fields: dict[str, str]) -> None:
                 p = os.path.join(f.data_dir, "contents", fixture_name(v.split(":", 1)[1]))
                 repo[f"f{m.group(1)}"] = {"text": open(p).read(), "isTruncated": False} if os.path.exists(p) else None
         f.out(json.dumps({"data": {"repository": repo}}) + "\n")
+    if "addPullRequestReviewThreadReply" in q:
+        f.save_state(REPLIES_STATE, [*f.state_json(REPLIES_STATE, []), fields])
+        f.out(json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "PRRC_reply"}}}}) + "\n")
     if "reviewThreads" in q:
-        f.serve("threads.json", json.dumps(EMPTY_THREADS))
+        replies = f.state_json(REPLIES_STATE, []) if f.log else []
+        if not replies:
+            f.serve("threads.json", json.dumps(EMPTY_THREADS))
+        body = f.load_json("threads.json")  # a reply needs a thread, so the fixture exists
+        for thread in body["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]:
+            thread["comments"]["nodes"] += [
+                {"id": "PRRC_reply", "body": r["body"], "author": {"login": "reviewer"}, "url": ""}
+                for r in replies
+                if r["threadId"] == thread["id"]
+            ]
+        f.out(json.dumps(body) + "\n")
     if "viewer { login }" in q:
         f.serve("review_metadata.json", json.dumps(EMPTY_METADATA))
     if "reviews(first" in q:
@@ -172,6 +190,8 @@ def rest(f: Fake, endpoint: str) -> None:
     method = f.flag("--method")
     if method == "POST" and re.fullmatch(r"pulls/\d+/reviews", path):
         f.serve("review_created.json", REVIEW_CREATED)
+    if method == "POST" and re.fullmatch(r"pulls/\d+/reviews/1001/events", path):
+        f.out(REVIEW_CREATED + "\n")
     if method not in (None, "GET"):
         f.unexpected(f"unexpected {method} to {path}")
     base, _, query = path.partition("?")

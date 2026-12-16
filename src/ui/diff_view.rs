@@ -566,6 +566,47 @@ pub(super) fn comment_type_presentation(
     }
 }
 
+/// Badge of a saved comment box: the type label, plus `pending reply to
+/// @author` (`reply to @author` once submitted) on a reply to a remote thread.
+/// The renderers draw a reply's box without its line range: it sits under the
+/// thread rather than its line, so a range bar would cut through the thread.
+pub(super) fn comment_presentation(
+    app: &App,
+    comment: &crate::model::Comment,
+) -> comment_panel::CommentTypePresentation {
+    let pending = if comment.is_locked() { "" } else { "pending " };
+    with_reply_label(
+        comment_type_presentation(app, &comment.comment_type),
+        comment
+            .reply_to
+            .as_ref()
+            .map(|target| format!("{pending}{}", target.label())),
+    )
+}
+
+/// Badge of the comment editor: the type label, plus `reply to @author` while
+/// writing a reply.
+pub(super) fn comment_input_presentation(app: &App) -> comment_panel::CommentTypePresentation {
+    with_reply_label(
+        comment_type_presentation(app, &app.comment_type),
+        app.comment_reply_to.as_ref().map(|target| target.label()),
+    )
+}
+
+fn with_reply_label(
+    mut presentation: comment_panel::CommentTypePresentation,
+    reply: Option<String>,
+) -> comment_panel::CommentTypePresentation {
+    if let Some(reply) = reply {
+        presentation.label = if presentation.label.is_empty() {
+            reply
+        } else {
+            format!("{} · {reply}", presentation.label)
+        };
+    }
+    presentation
+}
+
 /// Adjust scroll_offset so the comment input box is visible in the viewport.
 ///
 /// The input box is rendered inline in the diff view, so without this
@@ -1463,7 +1504,7 @@ pub(super) fn append_review_comments_section<'a>(
     let input_lines = |is_editing: bool| {
         comment_panel::format_comment_input_lines(
             &app.theme,
-            comment_type_presentation(app, &app.comment_type),
+            comment_input_presentation(app),
             &app.comment_buffer,
             app.comment_cursor,
             None,
@@ -1475,6 +1516,27 @@ pub(super) fn append_review_comments_section<'a>(
             app.supports_keyboard_enhancement,
         )
     };
+
+    // General MR notes (line: None); inline threads are rendered in-diff.
+    // Above the local drafts, so a reply renders under its thread.
+    let visibility = app.session.remote_comments_visibility;
+    if !matches!(visibility, PrCommentsVisibility::Hide) {
+        for thread in &app.forge_review_threads {
+            if thread.line.is_some() {
+                continue;
+            }
+            let Some(muted) = visibility.render_decision(thread) else {
+                continue;
+            };
+            let rows = comment_panel::format_remote_thread_lines(
+                &app.theme,
+                thread,
+                muted,
+                app.forge_kind(),
+            );
+            push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
+        }
+    }
 
     for comment in &app.session.review_comments {
         let is_being_edited =
@@ -1495,31 +1557,11 @@ pub(super) fn append_review_comments_section<'a>(
             }
             let rows = comment_panel::format_comment_lines(
                 &app.theme,
-                comment_type_presentation(app, &comment.comment_type),
+                comment_presentation(app, comment),
                 &comment.content,
                 None,
                 comment_width,
                 (comment.author != app.username).then_some(comment.author.as_str()),
-            );
-            push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
-        }
-    }
-
-    // General MR notes (line: None); inline threads are rendered in-diff.
-    let visibility = app.session.remote_comments_visibility;
-    if !matches!(visibility, PrCommentsVisibility::Hide) {
-        for thread in &app.forge_review_threads {
-            if thread.line.is_some() {
-                continue;
-            }
-            let Some(muted) = visibility.render_decision(thread) else {
-                continue;
-            };
-            let rows = comment_panel::format_remote_thread_lines(
-                &app.theme,
-                thread,
-                muted,
-                app.forge_kind(),
             );
             push_with_indicator(lines, line_idx, current_line_idx, &app.theme, rows);
         }
@@ -1608,7 +1650,7 @@ pub(super) fn append_file_preamble<'a>(
     let input_lines = |is_editing: bool| {
         comment_panel::format_comment_input_lines(
             &app.theme,
-            comment_type_presentation(app, &app.comment_type),
+            comment_input_presentation(app),
             &app.comment_buffer,
             app.comment_cursor,
             None,
@@ -1645,7 +1687,7 @@ pub(super) fn append_file_preamble<'a>(
                 }
                 let rows = comment_panel::format_comment_lines(
                     &app.theme,
-                    comment_type_presentation(app, &comment.comment_type),
+                    comment_presentation(app, comment),
                     &comment.content,
                     None,
                     comment_width,

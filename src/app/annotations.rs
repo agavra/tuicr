@@ -128,16 +128,8 @@ impl App {
                     .push(AnnotatedLine::RemoteReviewSummaryLine { summary_idx });
             }
         }
-        for (comment_idx, comment) in self.session.review_comments.iter().enumerate() {
-            let comment_lines =
-                Self::comment_display_lines(comment, self.diff_state.viewport_width);
-            for _ in 0..comment_lines {
-                self.line_annotations
-                    .push(AnnotatedLine::ReviewComment { comment_idx });
-            }
-        }
-
-        // Emit annotation entries for remote review-level threads (line: None).
+        // Emit annotation entries for remote review-level threads (line: None),
+        // above the local drafts so a reply renders under its thread.
         {
             use crate::forge::remote_comments::PrCommentsVisibility;
             let visibility = self.session.remote_comments_visibility;
@@ -155,6 +147,15 @@ impl App {
                         thread,
                     );
                 }
+            }
+        }
+
+        for (comment_idx, comment) in self.session.review_comments.iter().enumerate() {
+            let comment_lines =
+                Self::comment_display_lines(comment, self.diff_state.viewport_width);
+            for _ in 0..comment_lines {
+                self.line_annotations
+                    .push(AnnotatedLine::ReviewComment { comment_idx });
             }
         }
 
@@ -559,6 +560,14 @@ impl App {
 
             // Line comments on old side (delete lines)
             if let Some(old_ln) = diff_line.old_lineno {
+                Self::push_remote_threads(
+                    annotations,
+                    remote_threads,
+                    remote_index,
+                    path,
+                    old_ln,
+                    LineSide::Old,
+                );
                 Self::push_comments(
                     annotations,
                     file_idx,
@@ -568,18 +577,18 @@ impl App {
                     viewport_width,
                     commit_set,
                 );
+            }
+
+            // Line comments on new side (added/context lines)
+            if let Some(new_ln) = diff_line.new_lineno {
                 Self::push_remote_threads(
                     annotations,
                     remote_threads,
                     remote_index,
                     path,
-                    old_ln,
-                    LineSide::Old,
+                    new_ln,
+                    LineSide::New,
                 );
-            }
-
-            // Line comments on new side (added/context lines)
-            if let Some(new_ln) = diff_line.new_lineno {
                 Self::push_comments(
                     annotations,
                     file_idx,
@@ -588,14 +597,6 @@ impl App {
                     LineSide::New,
                     viewport_width,
                     commit_set,
-                );
-                Self::push_remote_threads(
-                    annotations,
-                    remote_threads,
-                    remote_index,
-                    path,
-                    new_ln,
-                    LineSide::New,
                 );
             }
         }
@@ -634,15 +635,6 @@ impl App {
                         (diff_line.old_lineno, LineSide::Old),
                         (diff_line.new_lineno, LineSide::New),
                     ] {
-                        Self::push_comments(
-                            annotations,
-                            file_idx,
-                            line_no,
-                            line_comments,
-                            side,
-                            viewport_width,
-                            commit_set,
-                        );
                         if let Some(ln) = line_no {
                             Self::push_remote_threads(
                                 annotations,
@@ -653,6 +645,15 @@ impl App {
                                 side,
                             );
                         }
+                        Self::push_comments(
+                            annotations,
+                            file_idx,
+                            line_no,
+                            line_comments,
+                            side,
+                            viewport_width,
+                            commit_set,
+                        );
                     }
 
                     i += 1
@@ -701,15 +702,6 @@ impl App {
                             new_lineno,
                         });
 
-                        Self::push_comments(
-                            annotations,
-                            file_idx,
-                            old_lineno,
-                            line_comments,
-                            LineSide::Old,
-                            viewport_width,
-                            commit_set,
-                        );
                         if let Some(old_ln) = old_lineno {
                             Self::push_remote_threads(
                                 annotations,
@@ -723,9 +715,9 @@ impl App {
                         Self::push_comments(
                             annotations,
                             file_idx,
-                            new_lineno,
+                            old_lineno,
                             line_comments,
-                            LineSide::New,
+                            LineSide::Old,
                             viewport_width,
                             commit_set,
                         );
@@ -739,6 +731,15 @@ impl App {
                                 LineSide::New,
                             );
                         }
+                        Self::push_comments(
+                            annotations,
+                            file_idx,
+                            new_lineno,
+                            line_comments,
+                            LineSide::New,
+                            viewport_width,
+                            commit_set,
+                        );
                     }
 
                     i = add_end;
@@ -753,15 +754,6 @@ impl App {
                         new_lineno: diff_line.new_lineno,
                     });
 
-                    Self::push_comments(
-                        annotations,
-                        file_idx,
-                        diff_line.new_lineno,
-                        line_comments,
-                        LineSide::New,
-                        viewport_width,
-                        commit_set,
-                    );
                     if let Some(new_ln) = diff_line.new_lineno {
                         Self::push_remote_threads(
                             annotations,
@@ -772,6 +764,15 @@ impl App {
                             LineSide::New,
                         );
                     }
+                    Self::push_comments(
+                        annotations,
+                        file_idx,
+                        diff_line.new_lineno,
+                        line_comments,
+                        LineSide::New,
+                        viewport_width,
+                        commit_set,
+                    );
 
                     i += 1;
                 }

@@ -33,6 +33,7 @@ Subsystem invariants, loaded on demand from `AGENTS.md`. Cross-cutting rules and
 - `ThemePicker` (`src/app/theme_picker.rs`): previews go through `App::set_theme` (renderers read `&app.theme` per frame, so nothing else needs invalidating; `set_theme` also drops `App::pr_info_rows_cache`). `Enter` never writes `config.toml`; `Esc` reverts to a `Theme` snapshot taken on entry. `Theme` has a manual `Clone` because its `OnceLock` highlighter cache is not `Clone`. `:theme <name>` applies directly.
 - `FilePicker` (`src/app/file_picker.rs`): built like `ThemePicker`. Candidates are captured on open from files passing `file_passes_filter`; a background reload can replace `diff_files` meanwhile, so `Enter` re-resolves by display path and re-checks the filter (`jump_to_file`).
 - Comment navigation (`CommentNavigatorState`/`CommentNavigatorItem`) derives from `line_annotations`, so local comments and visible remote threads jump to the annotations the diff renders (`move_cursor_to_annotation`). The navigator hides when no comment rows exist.
+- At one anchor (a diff line, or the review section for line-less threads) remote threads come before local drafts, so a draft reply (`Comment::reply_to`, stored at its thread's anchor) sits under its thread. `rebuild_annotations`, both diff renderers and `append_review_comments_section` keep that order in step.
 
 ## Startup, themes, syntaxes, update
 

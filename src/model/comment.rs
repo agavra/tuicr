@@ -151,6 +151,28 @@ fn default_author() -> String {
     DEFAULT_AUTHOR.to_string()
 }
 
+/// The forge review thread a draft answers. Set on drafts started with `c`
+/// on a remote thread; `:submit` posts them into that thread instead of
+/// anchoring a new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadReplyTarget {
+    /// `RemoteReviewThread::id` of the thread being answered.
+    pub thread_id: String,
+    /// Author of the thread's first comment, for display and export.
+    #[serde(default)]
+    pub author: Option<String>,
+}
+
+impl ThreadReplyTarget {
+    /// `reply to @author`, or `reply` when the author is unknown.
+    pub fn label(&self) -> String {
+        match &self.author {
+            Some(author) => format!("reply to @{author}"),
+            None => "reply".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
     pub id: String,
@@ -192,6 +214,11 @@ pub struct Comment {
     /// comments are always shown.
     #[serde(default)]
     pub commit_id: Option<String>,
+    /// The forge thread this draft replies to. Stored at the thread's anchor
+    /// (`line_comments`, or `review_comments` for a thread without a line).
+    /// Omitted from session JSON when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ThreadReplyTarget>,
 }
 
 impl Comment {
@@ -209,6 +236,7 @@ impl Comment {
             remote_review_id: None,
             remote_comment_id: None,
             commit_id: None,
+            reply_to: None,
         }
     }
 
@@ -232,6 +260,7 @@ impl Comment {
             remote_review_id: None,
             remote_comment_id: None,
             commit_id: None,
+            reply_to: None,
         }
     }
 
@@ -262,6 +291,22 @@ impl Comment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_target_round_trips_and_stays_out_of_plain_comment_json() {
+        let plain = Comment::new("plain".to_string(), CommentType::None, None);
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("reply_to").is_none(), "{json}");
+
+        let mut reply = plain.clone();
+        reply.reply_to = Some(ThreadReplyTarget {
+            thread_id: "PRRT_1".to_string(),
+            author: Some("bob".to_string()),
+        });
+        let back: Comment = serde_json::from_str(&serde_json::to_string(&reply).unwrap()).unwrap();
+        assert_eq!(back.reply_to, reply.reply_to);
+        assert_eq!(back.reply_to.unwrap().label(), "reply to @bob");
+    }
 
     mod line_range_tests {
         use super::*;

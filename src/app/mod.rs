@@ -404,9 +404,9 @@ pub enum AnnotatedLine {
         side: LineSide,
         comment_idx: usize,
     },
-    /// A read-only line of a rendered remote review thread. Cursor cannot
-    /// edit or reply to these in v1; the annotation is informational so
-    /// hit-testing and scroll math stay correct.
+    /// A read-only line of a rendered remote review thread. `c` on one starts
+    /// a reply (`App::enter_reply_mode`); the rows themselves are never
+    /// edited.
     RemoteThreadLine {
         thread_idx: usize,
         /// The root comment or reply whose rendered box row this is.
@@ -881,6 +881,8 @@ pub struct SubmitState {
     /// Comments that did not map, paired with the resolver action the user
     /// has chosen for each (defaults to `MoveToSummary` per spec).
     pub unmappable: Vec<crate::forge::submit::UnmappableItem>,
+    /// Draft replies to existing remote threads; they need no diff anchor.
+    pub replies: Vec<crate::forge::submit::ThreadReply>,
     pub resolver_choices: Vec<crate::forge::submit::ResolverAction>,
     /// Cursor row inside the resolver modal.
     pub resolver_cursor: usize,
@@ -1088,6 +1090,8 @@ pub struct SubmitInFlightState {
     /// The mappable inline comments that were sent in the payload. Each
     /// carries the source `Comment.id` so we can locate it post-success.
     pub mappable: Vec<crate::forge::submit::InlineComment>,
+    /// The thread replies that were sent with the review.
+    pub replies: Vec<crate::forge::submit::ThreadReply>,
     /// Source `Comment.id`s of unmappable items the user chose to move into
     /// the review body's "Unplaced comments" section.
     pub summary_comment_ids: Vec<String>,
@@ -1433,6 +1437,8 @@ pub struct App {
     pub comment_is_file_level: bool,
     pub comment_line: Option<(u32, LineSide)>,
     pub editing_comment_id: Option<String>,
+    /// The remote thread the comment being written replies to (`c` on a thread).
+    pub comment_reply_to: Option<crate::model::ThreadReplyTarget>,
 
     pub visual_selection: Option<VisualSelection>,
     /// True once the active mouse drag has actually moved off the press cell.

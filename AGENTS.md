@@ -75,6 +75,8 @@ Only the numbered comment list is guaranteed: the `[export]` section of `config.
 
 Each item is `{n}. **[TYPE]** \`{location}\` - {content}`. The location is `{file}:{line}`, `{file}:{start}-{end}`, old-side (deleted) `{file}:~{line}` or `{file}:~{start}-~{end}`, or `{file}` for a file comment; a comment made against a single commit appends ` (commit {short_sha})`. Multi-line content and, with `[export] code_context`, a fenced `diff` block of the commented lines follow indented under the item.
 
+A draft reply to an existing PR thread adds ` (reply to @author)` after the location, which is the thread's own location.
+
 `**[TYPE]** ` appears only when the user configured `comment_types` (it is the configured label, and a `Comment types: …` legend line precedes `Summary:`); untyped comments are read on their content. Common types: **[ISSUE]** blocks, fix it; **[SUGGESTION]** implement or say why not; **[NOTE]** answer or acknowledge; **[PRAISE]** needs no action.
 
 Read the whole review, fix issues first, keep to the reviewer's intent, ask when a comment is unclear, and reply by comment number:

@@ -1485,8 +1485,14 @@ fn comment_navigator_items_follow_rendered_comment_order() {
             comment_idx: 0
         }
     ));
+    // A remote thread renders above the local drafts on its line.
     assert!(matches!(
         items[2].key,
+        CommentNavigatorKey::Remote { thread_idx: 0 }
+    ));
+    assert_eq!(items[2].author.as_deref(), Some("alice"));
+    assert!(matches!(
+        items[3].key,
         CommentNavigatorKey::Line {
             file_idx: 1,
             line: 2,
@@ -1494,11 +1500,6 @@ fn comment_navigator_items_follow_rendered_comment_order() {
             comment_idx: 0
         }
     ));
-    assert!(matches!(
-        items[3].key,
-        CommentNavigatorKey::Remote { thread_idx: 0 }
-    ));
-    assert_eq!(items[3].author.as_deref(), Some("alice"));
 }
 
 #[test]

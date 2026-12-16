@@ -30,6 +30,7 @@ use super::review_summaries::{
 };
 use super::review_threads::{GhPageInfo, build_query, parse_graphql_page};
 use super::submit::build_review_payload;
+use crate::forge::submit::{SubmitEvent, ThreadReply};
 use crate::forge::traits::CreateReviewRequest;
 
 const DEFAULT_GITHUB_HOST: &str = "github.com";
@@ -587,27 +588,7 @@ where
             request.event,
             request.comments,
         );
-        let payload_json = serde_json::to_string(&payload)?;
-
-        let endpoint = format!(
-            "repos/{}/{}/pulls/{}/reviews",
-            pr.repository.owner, pr.repository.name, pr.number,
-        );
-        let mut args = vec![
-            "api".to_string(),
-            endpoint,
-            "--method".to_string(),
-            "POST".to_string(),
-            "--input".to_string(),
-            "-".to_string(),
-        ];
-        push_hostname(&mut args, &pr.repository.host);
-
-        let output = self
-            .runner
-            .run_with_stdin(&args, &payload_json)
-            .map_err(|err| map_create_review_error(err, &pr.repository.host))?;
-
+        let output = self.post_review_json(pr, "", &payload)?;
         parse_create_review_response(&output)
     }
 
@@ -631,12 +612,131 @@ where
             .map_err(|err| map_set_draft_error(err, &pr.repository.host))?;
         Ok(None)
     }
+
+    fn supports_thread_replies(&self) -> bool {
+        true
+    }
+
+    /// The REST review payload cannot carry replies, so the review is opened
+    /// pending, each reply is added to it, and the event (if any) submits it.
+    /// A failure after the review exists deletes it, so nothing is posted.
+    fn create_review_with_replies(
+        &self,
+        pr: &PullRequestDetails,
+        request: CreateReviewRequest<'_>,
+        replies: &[ThreadReply],
+    ) -> Result<GhCreateReviewResponse> {
+        if replies.is_empty() {
+            return self.create_review(pr, request);
+        }
+        let event = request.event.github_event();
+        let body = request.body;
+        let payload = build_review_payload(
+            request.commit_id,
+            request.body,
+            SubmitEvent::Draft,
+            request.comments,
+        );
+        let output = self.post_review_json(pr, "", &payload)?;
+        let pending = parse_create_review_response(&output)?;
+        let finish = || -> Result<GhCreateReviewResponse> {
+            let node_id = serde_json::from_str::<serde_json::Value>(&output)?
+                .get("node_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    TuicrError::Forge("Create-review response missing `node_id`".to_string())
+                })?;
+            for reply in replies {
+                self.add_thread_reply(pr, &node_id, reply)?;
+            }
+            let Some(event) = event else {
+                return Ok(pending.clone());
+            };
+            let mut submit = serde_json::json!({ "event": event });
+            if !body.is_empty() {
+                submit["body"] = serde_json::Value::from(body);
+            }
+            let output = self.post_review_json(pr, &format!("/{}/events", pending.id), &submit)?;
+            parse_create_review_response(&output)
+        };
+        finish().map_err(|err| match self.delete_pending_review(pr, pending.id) {
+            Ok(()) => err,
+            Err(_) => TuicrError::Forge(format!(
+                "{err}; the pending review #{} is left on GitHub, discard it there",
+                pending.id
+            )),
+        })
+    }
 }
 
 impl<R> GitHubGhBackend<R>
 where
     R: GhCommandRunner,
 {
+    /// POST `payload` on stdin to `pulls/<n>/reviews<suffix>`; the raw response.
+    fn post_review_json(
+        &self,
+        pr: &PullRequestDetails,
+        suffix: &str,
+        payload: &serde_json::Value,
+    ) -> Result<String> {
+        let mut args = vec![
+            "api".to_string(),
+            format!(
+                "repos/{}/{}/pulls/{}/reviews{suffix}",
+                pr.repository.owner, pr.repository.name, pr.number,
+            ),
+            "--method".to_string(),
+            "POST".to_string(),
+            "--input".to_string(),
+            "-".to_string(),
+        ];
+        push_hostname(&mut args, &pr.repository.host);
+        self.runner
+            .run_with_stdin(&args, &serde_json::to_string(payload)?)
+            .map_err(|err| map_create_review_error(err, &pr.repository.host))
+    }
+
+    fn add_thread_reply(
+        &self,
+        pr: &PullRequestDetails,
+        review_node_id: &str,
+        reply: &ThreadReply,
+    ) -> Result<()> {
+        let mut args = vec![
+            "api".to_string(),
+            "graphql".to_string(),
+            "-f".to_string(),
+            "query=mutation($threadId: ID!, $reviewId: ID!, $body: String!) { \
+             addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $threadId, \
+             pullRequestReviewId: $reviewId, body: $body}) { comment { id } } }"
+                .to_string(),
+            "-f".to_string(),
+            format!("threadId={}", reply.thread_id),
+            "-f".to_string(),
+            format!("reviewId={review_node_id}"),
+            "-f".to_string(),
+            format!("body={}", reply.body),
+        ];
+        push_hostname(&mut args, &pr.repository.host);
+        self.run_gh(args, &pr.repository.host).map(|_| ())
+    }
+
+    fn delete_pending_review(&self, pr: &PullRequestDetails, review_id: u64) -> Result<()> {
+        let mut args = vec![
+            "api".to_string(),
+            format!(
+                "repos/{}/{}/pulls/{}/reviews/{review_id}",
+                pr.repository.owner, pr.repository.name, pr.number,
+            ),
+            "--method".to_string(),
+            "DELETE".to_string(),
+        ];
+        push_hostname(&mut args, &pr.repository.host);
+        self.run_gh(args, &pr.repository.host).map(|_| ())
+    }
+
     fn build_review_threads_args(
         &self,
         pr: &PullRequestDetails,
@@ -1237,6 +1337,8 @@ index 1111111..2222222 100644
         /// When set, `run_with_stdin` returns this body as the success output.
         /// Defaults to `CREATE_REVIEW_RESPONSE_JSON` when None.
         stdin_response: Mutex<Option<String>>,
+        /// When set, the thread-reply GraphQL mutation fails.
+        reply_error: Mutex<bool>,
     }
 
     impl GhCommandRunner for FakeGhRunner {
@@ -1277,6 +1379,14 @@ index 1111111..2222222 100644
                         Ok(REVIEW_METADATA_JSON.to_string())
                     } else if query.contains("reviews(") {
                         Ok(REVIEW_SUMMARIES_JSON.to_string())
+                    } else if query.contains("addPullRequestReviewThreadReply") {
+                        if *self.reply_error.lock().unwrap() {
+                            return Err(GhCommandError::Failed {
+                                status: Some(1),
+                                stderr: "thread is locked".to_string(),
+                            });
+                        }
+                        Ok(r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"PRRC_9"}}}}"#.to_string())
                     } else {
                         Err(GhCommandError::Failed {
                             status: Some(1),
@@ -1313,6 +1423,7 @@ index 1111111..2222222 100644
                         Ok(COMPARE_JSON.to_string())
                     }
                 }
+                Some("api") if args.iter().any(|a| a == "DELETE") => Ok("{}".to_string()),
                 _ => Err(GhCommandError::Failed {
                     status: Some(1),
                     stderr: "unexpected command".to_string(),
@@ -3402,6 +3513,151 @@ Match host github-work
             .unwrap_err();
         // then
         assert!(err.to_string().contains("network down"), "got: {err}");
+    }
+
+    // create_review_with_replies tests
+
+    const PENDING_REVIEW_RESPONSE_JSON: &str = r##"{
+        "id": 77,
+        "node_id": "PRR_77",
+        "html_url": "https://github.com/agavra/tuicr/pull/125#pullrequestreview-77",
+        "state": "PENDING"
+    }"##;
+
+    fn reply() -> crate::forge::submit::ThreadReply {
+        crate::forge::submit::ThreadReply {
+            thread_id: "PRRT_1".to_string(),
+            body: "fixed, thanks".to_string(),
+            comment_id: "cid-reply".to_string(),
+        }
+    }
+
+    fn submit_with_reply(
+        runner: FakeGhRunner,
+        event: SubmitEvent,
+    ) -> (
+        GitHubGhBackend<FakeGhRunner>,
+        Result<crate::forge::traits::GhCreateReviewResponse>,
+    ) {
+        *runner.stdin_response.lock().unwrap() = Some(PENDING_REVIEW_RESPONSE_JSON.to_string());
+        let backend = GitHubGhBackend::with_runner(Some(repo()), runner);
+        let details = backend
+            .get_pull_request(parse_pull_request_target("125").unwrap())
+            .unwrap();
+        let comments = vec![inline(42, "inline")];
+        let result = backend.create_review_with_replies(
+            &details,
+            CreateReviewRequest {
+                event,
+                commit_id: "sha",
+                base_commit_id: None,
+                body: "summary",
+                comments: &comments,
+            },
+            &[reply()],
+        );
+        (backend, result)
+    }
+
+    fn reply_mutation_fields(calls: &[Vec<String>]) -> Vec<HashMap<String, String>> {
+        calls
+            .iter()
+            .filter(|args| {
+                args.iter()
+                    .any(|a| a.contains("addPullRequestReviewThreadReply"))
+            })
+            .map(|args| {
+                args.iter()
+                    .filter_map(|a| a.split_once('='))
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn should_reply_inside_a_pending_review_then_submit_it() {
+        let (backend, result) = submit_with_reply(FakeGhRunner::default(), SubmitEvent::Comment);
+        assert_eq!(result.unwrap().id, 77);
+
+        let stdin_calls = backend.runner.stdin_calls.lock().unwrap();
+        assert_eq!(stdin_calls.len(), 2, "{stdin_calls:?}");
+        let (create_args, create) = &stdin_calls[0];
+        assert_eq!(create_args[1], "repos/agavra/tuicr/pulls/125/reviews");
+        let create: serde_json::Value = serde_json::from_str(create).unwrap();
+        assert!(create.get("event").is_none(), "opened pending: {create}");
+        assert_eq!(create["comments"][0]["body"], "inline");
+        let (submit_args, submit) = &stdin_calls[1];
+        assert_eq!(
+            submit_args[1],
+            "repos/agavra/tuicr/pulls/125/reviews/77/events"
+        );
+        let submit: serde_json::Value = serde_json::from_str(submit).unwrap();
+        assert_eq!(submit["event"], "COMMENT");
+        assert_eq!(submit["body"], "summary");
+
+        let replies = reply_mutation_fields(&backend.runner.calls.lock().unwrap());
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["threadId"], "PRRT_1");
+        assert_eq!(replies[0]["reviewId"], "PRR_77");
+        assert_eq!(replies[0]["body"], "fixed, thanks");
+    }
+
+    #[test]
+    fn should_leave_a_draft_review_with_replies_pending() {
+        let (backend, result) = submit_with_reply(FakeGhRunner::default(), SubmitEvent::Draft);
+        assert_eq!(result.unwrap().state, "PENDING");
+        assert_eq!(backend.runner.stdin_calls.lock().unwrap().len(), 1);
+        assert_eq!(
+            reply_mutation_fields(&backend.runner.calls.lock().unwrap()).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn should_discard_the_pending_review_when_a_reply_fails() {
+        let runner = FakeGhRunner::default();
+        *runner.reply_error.lock().unwrap() = true;
+        let (backend, result) = submit_with_reply(runner, SubmitEvent::Comment);
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("thread is locked"), "{err}");
+
+        // nothing was submitted, and the pending review was deleted
+        assert_eq!(backend.runner.stdin_calls.lock().unwrap().len(), 1);
+        let calls = backend.runner.calls.lock().unwrap();
+        assert!(
+            calls.iter().any(|args| args
+                .iter()
+                .any(|a| a == "repos/agavra/tuicr/pulls/125/reviews/77")
+                && args.iter().any(|a| a == "DELETE")),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn should_post_one_review_when_there_are_no_replies() {
+        let backend = GitHubGhBackend::with_runner(Some(repo()), FakeGhRunner::default());
+        assert!(backend.supports_thread_replies());
+        let details = backend
+            .get_pull_request(parse_pull_request_target("125").unwrap())
+            .unwrap();
+        backend
+            .create_review_with_replies(
+                &details,
+                CreateReviewRequest {
+                    event: SubmitEvent::Comment,
+                    commit_id: "sha",
+                    base_commit_id: None,
+                    body: "",
+                    comments: &[],
+                },
+                &[],
+            )
+            .unwrap();
+        let stdin_calls = backend.runner.stdin_calls.lock().unwrap();
+        assert_eq!(stdin_calls.len(), 1);
+        let payload: serde_json::Value = serde_json::from_str(&stdin_calls[0].1).unwrap();
+        assert_eq!(payload["event"], "COMMENT");
     }
 }
 

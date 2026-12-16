@@ -846,6 +846,29 @@ pub trait ForgeBackend {
         request: CreateReviewRequest<'_>,
     ) -> Result<GhCreateReviewResponse>;
 
+    /// Whether `create_review_with_replies` can post replies into existing
+    /// review threads. The UI asks before opening a reply editor.
+    fn supports_thread_replies(&self) -> bool {
+        false
+    }
+
+    /// `create_review`, plus `replies` posted into their threads as part of
+    /// the same review. With no replies this is `create_review`; a forge that
+    /// cannot reply refuses before posting anything.
+    fn create_review_with_replies(
+        &self,
+        pr: &PullRequestDetails,
+        request: CreateReviewRequest<'_>,
+        replies: &[crate::forge::submit::ThreadReply],
+    ) -> Result<GhCreateReviewResponse> {
+        if replies.is_empty() {
+            return self.create_review(pr, request);
+        }
+        Err(TuicrError::UnsupportedOperation(
+            "this forge cannot reply to review threads".to_string(),
+        ))
+    }
+
     /// Whether `delete_draft_comment` works on this forge. Only a forge that
     /// stores an unpublished draft per comment, and lets its author remove one
     /// without touching anyone else's view, says yes.

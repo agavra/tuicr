@@ -28,6 +28,8 @@ type CommentEntry<'a> = (
     &'a str,
     Option<&'a str>,
     Option<String>,
+    // `reply to @author` for a reply to a remote thread
+    Option<String>,
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -786,6 +788,7 @@ fn generate_markdown(
             &comment.content,
             None,
             None,
+            comment.reply_to.as_ref().map(|target| target.label()),
         ));
     }
 
@@ -809,6 +812,7 @@ fn generate_markdown(
                 resolve_comment_type_label(&comment.comment_type, comment_types),
                 &comment.content,
                 comment.commit_id.as_deref(),
+                None,
                 None,
             ));
         }
@@ -836,6 +840,7 @@ fn generate_markdown(
                     &comment.content,
                     comment.commit_id.as_deref(),
                     code_block,
+                    comment.reply_to.as_ref().map(|target| target.label()),
                 ));
             }
         }
@@ -852,7 +857,7 @@ fn generate_markdown(
         }
         local_section_written = true;
     }
-    for (i, (file, line_range, side, comment_type, content, commit_id, code_block)) in
+    for (i, (file, line_range, side, comment_type, content, commit_id, code_block, reply)) in
         all_comments.iter().enumerate()
     {
         let number = i + 1;
@@ -876,10 +881,13 @@ fn generate_markdown(
         };
         // Append the commit short SHA so the LLM knows which commit the
         // comment was made against — crucial for per-commit reviews.
-        let commit_suffix = match commit_id {
+        let mut commit_suffix = match commit_id {
             Some(sha) => format!(" (commit {})", short_sha(sha)),
             None => String::new(),
         };
+        if let Some(reply) = reply {
+            commit_suffix.push_str(&format!(" ({reply})"));
+        }
         let marker = format!("{number}.");
         let continuation_indent = " ".repeat(marker.len() + 1);
         let mut content_lines = content.split('\n').map(|line| line.trim_end_matches('\r'));
@@ -1135,6 +1143,32 @@ mod tests {
             );
         }
         session
+    }
+
+    #[test]
+    fn should_export_a_reply_draft_as_a_reply_at_its_thread() {
+        let mut session = pr_session_with_local_draft();
+        let review = session.get_file_mut(&PathBuf::from("src/lib.rs")).unwrap();
+        review.line_comments.get_mut(&10).unwrap()[0].reply_to =
+            Some(crate::model::ThreadReplyTarget {
+                thread_id: "PRRT_1".to_string(),
+                author: Some("alice".to_string()),
+            });
+
+        let markdown = generate_markdown(
+            &session,
+            &sample_pr_diff_source(),
+            &[],
+            &ExportConfig::default(),
+            &[],
+            None,
+            &ExportDiff::default(),
+        );
+
+        assert!(
+            markdown.contains("1. **[ISSUE]** `src/lib.rs:10` (reply to @alice) - Local draft"),
+            "{markdown}"
+        );
     }
 
     #[test]

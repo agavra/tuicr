@@ -385,6 +385,18 @@ impl ReviewSession {
         false
     }
 
+    pub(crate) fn comment_mut(&mut self, comment_id: &str) -> Option<&mut Comment> {
+        self.review_comments
+            .iter_mut()
+            .chain(self.files.values_mut().flat_map(|review| {
+                review
+                    .file_comments
+                    .iter_mut()
+                    .chain(review.line_comments.values_mut().flatten())
+            }))
+            .find(|comment| comment.id == comment_id)
+    }
+
     pub(crate) fn find_comment_by_id(&self, comment_id: &str) -> Option<CommentLocation> {
         for (index, comment) in self.review_comments.iter().enumerate() {
             if comment.id == comment_id {

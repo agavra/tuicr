@@ -401,6 +401,11 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
         Action::SubmitDraft => app.start_submit(SubmitEvent::Draft),
         Action::MarkPrReady => app.begin_set_draft_state(false),
         Action::MarkPrDraft => app.begin_set_draft_state(true),
+        Action::ReplyToThread => {
+            if !app.enter_reply_mode() {
+                app.set_message("Move cursor to a review thread to reply to it");
+            }
+        }
         Action::CommentsUnresolved => {
             set_remote_comments_visibility(app, PrCommentsVisibility::Unresolved);
         }
@@ -2366,6 +2371,8 @@ fn handle_shared_normal_action(app: &mut App, action: Action) {
             let line = app.get_line_at_cursor();
             if line.is_some() {
                 app.enter_comment_mode(false, line);
+            } else if app.enter_reply_mode() {
+                // A remote thread: replying to it, or told the forge cannot.
             } else {
                 app.set_message("Move cursor to a diff line to add a line comment");
             }
@@ -2558,6 +2565,11 @@ mod command_tests {
     fn parses_ready_and_draft_commands() {
         assert_eq!(runs("ready"), Some(Action::MarkPrReady.into()));
         assert_eq!(runs("draft"), Some(Action::MarkPrDraft.into()));
+    }
+
+    #[test]
+    fn parses_reply_command() {
+        assert_eq!(runs("reply"), Some(Action::ReplyToThread.into()));
     }
 
     #[test]
