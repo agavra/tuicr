@@ -3,6 +3,7 @@
 //! current `FilePickerState`.
 
 use crate::ui::app_layout::centered_rect;
+use crate::ui::text_utils::truncate_path_with_offset;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout},
@@ -13,57 +14,9 @@ use ratatui::{
 
 use crate::app::App;
 use crate::ui::styles;
-use crate::ui::text_utils::prefix_within_width;
-use unicode_width::UnicodeWidthStr;
 
 /// Diff-area width below which the popup spans the whole diff.
 const NARROW_WIDTH: u16 = 80;
-
-/// Like `truncate_path_smart`, but also returns the character offset into
-/// `path` where the kept content starts in the original string, and the
-/// offset within the truncated string where that content begins.
-///
-/// This lets callers map match positions (character offsets in the full
-/// path) to positions in the truncated string: for a match at position `p`,
-/// if `p >= original_offset`, its position in the truncated string is
-/// `truncated_content_offset + (p - original_offset)`; otherwise it was
-/// truncated away.
-fn truncate_path_with_offset(path: &str, max_width: usize) -> (String, usize, usize) {
-    if path.width() <= max_width {
-        return (path.to_string(), 0, 0);
-    }
-
-    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.is_empty() {
-        return (path.to_string(), 0, 0);
-    }
-
-    // "…/tail" with n tail segments
-    for n in (1..segments.len()).rev() {
-        let tail = segments[segments.len() - n..].join("/");
-        let candidate = format!("…/{tail}");
-        if candidate.width() <= max_width {
-            let dropped = segments[..segments.len() - n].join("/");
-            let original_offset = dropped.chars().count() + 1; // +1 for the "/"
-            return (candidate, original_offset, 2); // content starts after "…"
-        }
-    }
-
-    // Just basename
-    let basename = segments.last().unwrap();
-    let basename_byte_offset = path.rfind(basename).unwrap_or(path.len() - basename.len());
-    let original_offset = path[..basename_byte_offset].chars().count();
-
-    if basename.width() <= max_width {
-        return (basename.to_string(), original_offset, 0);
-    }
-
-    // Basename too wide: keep leading chars + …
-    let kept = max_width.saturating_sub(1);
-    let mut s = prefix_within_width(basename, kept).to_string();
-    s.push('…');
-    (s, original_offset, 0)
-}
 
 pub fn render_file_picker(frame: &mut Frame, app: &mut App) {
     let theme = &app.theme;

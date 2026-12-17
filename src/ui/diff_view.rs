@@ -17,7 +17,7 @@ use crate::ui::comment_panel;
 use crate::ui::diff_side_by_side::render_side_by_side_diff;
 use crate::ui::diff_unified::render_unified_diff;
 use crate::ui::styles;
-use crate::ui::text_utils::col_of_char;
+use crate::ui::text_utils::{col_of_char, truncate_path_smart};
 use crate::vcs::git::calculate_gap;
 use unicode_width::UnicodeWidthStr;
 
@@ -396,39 +396,6 @@ pub(super) fn diff_title(app: &App, area_width: u16) -> String {
         .max(8);
 
     format!(" {} ", truncate_path_smart(&path, max_path_width))
-}
-
-/// Truncate `path` to fit within `max_width` cells by dropping leading path
-/// segments and prefixing with `…/`. Always keeps the basename intact; falls
-/// back to suffix-truncating the basename only when the basename alone is
-/// wider than `max_width`.
-pub(super) fn truncate_path_smart(path: &str, max_width: usize) -> String {
-    if path.width() <= max_width {
-        return path.to_string();
-    }
-    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.is_empty() {
-        return path.to_string();
-    }
-
-    for n in (1..segments.len()).rev() {
-        let tail = segments[segments.len() - n..].join("/");
-        let candidate = format!("\u{2026}/{tail}");
-        if candidate.width() <= max_width {
-            return candidate;
-        }
-    }
-
-    let basename = *segments.last().unwrap();
-    let basename_w = basename.width();
-    if basename_w <= max_width {
-        return basename.to_string();
-    }
-    // Basename alone is too wide: keep the leading chars + `…`.
-    let kept = max_width.saturating_sub(1);
-    let mut s = crate::ui::text_utils::prefix_within_width(basename, kept).to_string();
-    s.push('\u{2026}');
-    s
 }
 
 /// Build a right-aligned title showing diff stats for the current scope.
@@ -1843,16 +1810,6 @@ pub(super) fn render_culled_run<'a, T>(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn should_fit_vs16_basename_within_path_budget() {
-        // given - each warning sign + VS16 is two cells
-        let path = format!("dir/{}", "\u{26a0}\u{fe0f}".repeat(40));
-        // when
-        let out = truncate_path_smart(&path, 20);
-        // then
-        assert!(out.width() <= 20, "{out:?} is {} cells", out.width());
-    }
-
     use super::*;
 
     #[test]

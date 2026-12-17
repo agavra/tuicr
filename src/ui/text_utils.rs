@@ -115,6 +115,59 @@ pub(super) fn truncate_or_pad_spans(
     }
 }
 
+/// Truncate `path` to fit within `max_width` cells by dropping leading path
+/// segments and prefixing with `…/`. Always keeps the basename intact; falls
+/// back to suffix-truncating the basename only when the basename alone is
+/// wider than `max_width`.
+pub(super) fn truncate_path_smart(path: &str, max_width: usize) -> String {
+    truncate_path_with_offset(path, max_width).0
+}
+
+/// Like `truncate_path_smart`, but also returns the character offset into
+/// `path` where the kept content starts in the original string, and the
+/// offset within the truncated string where that content begins.
+///
+/// This lets callers map match positions (character offsets in the full
+/// path) to positions in the truncated string: for a match at position `p`,
+/// if `p >= original_offset`, its position in the truncated string is
+/// `truncated_content_offset + (p - original_offset)`; otherwise it was
+/// truncated away.
+pub(super) fn truncate_path_with_offset(path: &str, max_width: usize) -> (String, usize, usize) {
+    if path.width() <= max_width {
+        return (path.to_string(), 0, 0);
+    }
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        return (path.to_string(), 0, 0);
+    }
+
+    // "…/tail" with n tail segments
+    for n in (1..segments.len()).rev() {
+        let tail = segments[segments.len() - n..].join("/");
+        let candidate = format!("\u{2026}/{tail}");
+        if candidate.width() <= max_width {
+            let dropped = segments[..segments.len() - n].join("/");
+            let original_offset = dropped.chars().count() + 1; // +1 for the "/"
+            return (candidate, original_offset, 2); // content starts after "…"
+        }
+    }
+
+    // Just basename
+    let basename = segments.last().unwrap();
+    let basename_byte_offset = path.rfind(basename).unwrap_or(path.len() - basename.len());
+    let original_offset = path[..basename_byte_offset].chars().count();
+
+    if basename.width() <= max_width {
+        return (basename.to_string(), original_offset, 0);
+    }
+
+    // Basename alone is too wide: keep leading chars + …
+    let kept = max_width.saturating_sub(1);
+    let mut s = prefix_within_width(basename, kept).to_string();
+    s.push('\u{2026}');
+    (s, original_offset, 0)
+}
+
 /// A compiled diff search shared by navigation and rendering.
 pub(crate) struct SearchPattern {
     regex: regex::Regex,
@@ -743,6 +796,44 @@ mod tests {
         // then
         assert_eq!(result, "éé...");
         assert!(unicode_width::UnicodeWidthStr::width(result.as_str()) <= 5);
+    }
+
+    #[test]
+    fn truncate_path_with_offset_maps_match_positions_through_truncation() {
+        // Path fits: no truncation, all offsets zero.
+        let (out, orig, content) = truncate_path_with_offset("src/lib.rs", 20);
+        assert_eq!((out.as_str(), orig, content), ("src/lib.rs", 0, 0));
+
+        // Leading directory dropped: "…/tree.rs". "src/app/" (7 chars + "/")
+        // is truncated away, so original_offset is 8 and the kept content
+        // starts at cell 2 (after "…/").
+        let (out, orig, content) = truncate_path_with_offset("src/app/tree.rs", 10);
+        assert_eq!((out.as_str(), orig, content), ("…/tree.rs", 8, 2));
+
+        // A match at original position 8 ('t' of tree.rs) lands on cell 2 of
+        // the truncated string; position 14 ('s') lands on cell 8.
+        let mapped = |p: usize| if p < 8 { None } else { Some(2 + (p - 8)) };
+        assert_eq!(mapped(8), Some(2));
+        assert_eq!(mapped(14), Some(8));
+
+        // A match in the dropped prefix (e.g. position 5 in "app") is
+        // truncated away.
+        assert_eq!(mapped(5), None);
+
+        // Basename alone too wide: kept leading chars + …, no directory
+        // prefix dropped, so original_offset is 0 and content starts at 0.
+        let (out, orig, content) = truncate_path_with_offset("averylongbasename.rs", 10);
+        assert_eq!((out.as_str(), orig, content), ("averylong…", 0, 0));
+    }
+
+    #[test]
+    fn should_fit_vs16_basename_within_path_budget() {
+        // given - each warning sign + VS16 is two cells
+        let path = format!("dir/{}", "\u{26a0}\u{fe0f}".repeat(40));
+        // when
+        let out = truncate_path_smart(&path, 20);
+        // then
+        assert!(out.width() <= 20, "{out:?} is {} cells", out.width());
     }
 
     #[test]
