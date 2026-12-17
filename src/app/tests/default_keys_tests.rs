@@ -487,15 +487,16 @@ fn picker_filter() -> Vec<Row> {
         bind([code(Enter)], A::SubmitInput),
         bind([code(Backspace)], A::DeleteChar),
         bind([ctrl('u')], A::ClearLine),
-        bind([ctrl('w')], A::DeleteWord),
-        bind([with(ALT, Backspace)], A::DeleteWord),
     ]
 }
 
 /// Letters are text in the filter, so only the arrows move the selection.
+/// `Ctrl-w` / `Alt-Backspace` delete a word (the draft lives at the end).
 fn file_picker_filter() -> Vec<Row> {
     let mut rows = picker_filter();
     rows.extend([
+        bind([ctrl('w')], A::DeleteWord),
+        bind([with(ALT, Backspace)], A::DeleteWord),
         bind([code(Down)], A::CursorDown(1)),
         bind([code(Up)], A::CursorUp(1)),
     ]);
