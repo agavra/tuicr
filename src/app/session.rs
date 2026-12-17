@@ -174,8 +174,7 @@ impl App {
     /// comments straight back. The path stays tracked as ephemeral so an
     /// empty file a later full reload re-creates is cleaned up on quit.
     pub(in crate::app) fn forget_deleted_session(&mut self, path: &Path) {
-        self.session.clear_comments(ClearScope::CommentsAndReviewed);
-        self.session.session_notes = None;
+        self.session.clear_for_deleted_review();
         self.session_path = None;
         self.session_file_state = None;
         self.persisted_session_snapshot = self.session.clone();

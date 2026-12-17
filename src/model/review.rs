@@ -458,6 +458,21 @@ impl ReviewSession {
         (cleared, unreviewed)
     }
 
+    /// Drop every comment and review mark, including forge-locked comments and
+    /// session notes. Used when the saved review was deleted: its in-memory
+    /// copy must not write anything back on the next save.
+    pub(crate) fn clear_for_deleted_review(&mut self) {
+        self.review_comments.clear();
+        for file in self.files.values_mut() {
+            file.file_comments.clear();
+            file.line_comments.clear();
+            file.reviewed = false;
+            file.reviewed_hunks.clear();
+        }
+        self.pr_description_reviewed = false;
+        self.session_notes = None;
+    }
+
     pub fn is_file_reviewed(&self, path: &PathBuf) -> bool {
         self.files.get(path).map(|r| r.reviewed).unwrap_or(false)
     }
@@ -629,6 +644,45 @@ mod tests {
         let file = session.files.get(&path).unwrap();
         assert_eq!(file.file_comments[0].content, "submitted file");
         assert_eq!(file.line_comments[&10][0].content, "pushed line");
+    }
+
+    #[test]
+    fn should_clear_locked_comments_and_marks_when_deleting_a_review() {
+        let mut session = test_session();
+        let path = PathBuf::from("src/main.rs");
+        session.add_file(path.clone(), FileStatus::Modified, SOME_HASH);
+        let mut pushed = Comment::new(
+            "pushed review".to_string(),
+            CommentType::from_id("note"),
+            None,
+        );
+        pushed.lifecycle_state = CommentLifecycleState::PushedDraft;
+        session.review_comments.push(pushed);
+        let mut submitted = Comment::new(
+            "submitted file".to_string(),
+            CommentType::from_id("note"),
+            None,
+        );
+        submitted.lifecycle_state = CommentLifecycleState::Submitted;
+        let file = session.get_file_mut(&path).unwrap();
+        file.add_file_comment(submitted);
+        let mut line = Comment::new(
+            "pending line".to_string(),
+            CommentType::from_id("note"),
+            Some(LineSide::New),
+        );
+        line.lifecycle_state = CommentLifecycleState::PushedDraft;
+        file.add_line_comment(10, line);
+        file.reviewed = true;
+        file.reviewed_hunks.insert("hunk".to_string());
+        session.pr_description_reviewed = true;
+        session.session_notes = Some("notes".to_string());
+
+        session.clear_for_deleted_review();
+
+        assert_eq!(session.comment_count(), 0);
+        assert!(!session.has_reviewed_state());
+        assert!(session.session_notes.is_none());
     }
 
     #[test]
