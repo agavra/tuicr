@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# A merged PR still takes a comment review (GitHub accepts it); approve and request-changes stay blocked.
+# #1091: a merged PR still takes a comment review (GitHub accepts it); approve and request-changes stay blocked.
 from e2e import Scenario, pr_comment, scenario
 
 
