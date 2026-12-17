@@ -910,7 +910,7 @@ fn should_save_the_outgoing_session_when_switching_local_targets() {
     stage_session(&mut app, working_tree_session(SessionDiffSource::Staged));
     app.sessions_tab_select().expect("resume staged");
     let outgoing_path = app.session_path.clone().expect("session path");
-    app.toggle_reviewed_for_file_idx(0, false);
+    mark_first_file_without_saving(&mut app);
     assert!(app.dirty);
 
     // when — another local target is opened
@@ -995,7 +995,7 @@ fn should_keep_the_dirty_review_open_when_the_outgoing_save_fails() {
     stage_session(&mut app, working_tree_session(SessionDiffSource::Staged));
     app.sessions_tab_select().expect("resume staged");
     let path = app.session_path.clone().expect("session path");
-    app.toggle_reviewed_for_file_idx(0, false);
+    mark_first_file_without_saving(&mut app);
     std::fs::write(&path, "not JSON").expect("corrupt");
 
     // when — another local target is confirmed
@@ -1019,7 +1019,7 @@ fn should_keep_the_outgoing_mark_when_resuming_the_open_session() {
     stage_session(&mut app, working_tree_session(SessionDiffSource::Staged));
     app.sessions_tab_select().expect("resume staged");
     let path = app.session_path.clone().expect("session path");
-    app.toggle_reviewed_for_file_idx(0, false);
+    mark_first_file_without_saving(&mut app);
 
     // when — the Sessions row for that same review is selected
     app.sessions_tab_select().expect("resume same");
@@ -1056,6 +1056,13 @@ fn should_return_focus_to_the_diff_when_a_local_switch_hides_the_focused_pane() 
     assert_eq!(app.focused_panel, FocusedPanel::Diff);
 }
 
+/// Leaves the mark unsaved, as after a failed autosave.
+fn mark_first_file_without_saving(app: &mut App) {
+    let path = app.diff_files[0].display_path().clone();
+    app.session.get_file_mut(&path).unwrap().reviewed = true;
+    app.dirty = true;
+}
+
 /// A dirty staged review (unsaved reviewed mark) with commits `bbb`, `aaa`
 /// available for the next resume; returns its session file path.
 fn dirty_staged_app() -> (App, PathBuf) {
@@ -1063,7 +1070,7 @@ fn dirty_staged_app() -> (App, PathBuf) {
     stage_session(&mut app, working_tree_session(SessionDiffSource::Staged));
     app.sessions_tab_select().expect("resume staged");
     let path = app.session_path.clone().expect("session path");
-    app.toggle_reviewed_for_file_idx(0, false);
+    mark_first_file_without_saving(&mut app);
     assert!(app.dirty);
     (app, path)
 }

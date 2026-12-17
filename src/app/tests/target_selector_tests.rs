@@ -2705,45 +2705,16 @@ fn should_quit_on_q_when_only_reviewed_files_dirty() {
     // when
     crate::handler::handle_command_action(&mut app, crate::input::Action::SubmitInput);
 
-    // then: `:q` discards the reviewed-only state and quits, no `:q!` needed
+    // then: `:q` saves the mark and quits, no `:q!` needed
     assert!(app.should_quit);
     assert!(!app.dirty);
+    assert!(saved_session(&app).files[&path].reviewed);
     assert!(
         !matches!(
             app.message.as_ref().map(|m| &m.message_type),
             Some(MessageType::Error)
         ),
         "should not surface a no-write error"
-    );
-}
-
-#[test]
-fn should_block_q_when_unsaved_comments_exist() {
-    // given: a session with an unsaved comment
-    let mut app = build_app();
-    let path = PathBuf::from("src/main.rs");
-    app.session.add_file(path.clone(), FileStatus::Modified, 0);
-    app.session
-        .get_file_mut(&path)
-        .unwrap()
-        .add_file_comment(crate::model::Comment::new(
-            "needs work".to_string(),
-            crate::model::CommentType::from_id("note"),
-            None,
-        ));
-    app.dirty = true;
-    assert!(app.session.has_comments());
-    app.command_buffer = "q".to_string();
-
-    // when
-    crate::handler::handle_command_action(&mut app, crate::input::Action::SubmitInput);
-
-    // then: the guard still requires `:q!`
-    assert!(!app.should_quit);
-    assert!(app.dirty);
-    assert_eq!(
-        app.message.as_ref().map(|m| m.message_type.clone()),
-        Some(MessageType::Error)
     );
 }
 
@@ -4914,35 +4885,37 @@ fn app_with_external_comment_on_disk() -> App {
     app
 }
 
+fn saved_session(app: &App) -> crate::model::ReviewSession {
+    let file = app.session_path.as_ref().expect("the session was saved");
+    crate::persistence::storage::load_session(file).unwrap()
+}
+
 #[test]
-fn should_not_discard_agent_comment_on_colon_q_before_poll() {
+fn should_keep_agent_comment_and_marks_on_colon_q_before_poll() {
     let mut app = app_with_external_comment_on_disk();
     app.command_buffer = "q".to_string();
 
     crate::handler::handle_command_action(&mut app, crate::input::Action::SubmitInput);
 
-    assert!(!app.should_quit);
-    assert!(app.session_path.as_ref().unwrap().exists());
-    assert!(app.session.has_comments(), "agent comment merged into view");
-    assert!(matches!(
-        app.message.as_ref().map(|m| &m.message_type),
-        Some(MessageType::Error)
-    ));
+    assert!(app.should_quit);
+    let saved = saved_session(&app);
+    assert!(saved.has_comments());
+    assert!(saved.has_reviewed_state());
 }
 
 #[test]
-fn should_not_discard_agent_comment_on_q_before_poll() {
+fn should_keep_agent_comment_and_marks_on_q_before_poll() {
     let mut app = app_with_external_comment_on_disk();
 
     crate::handler::handle_normal_action(&mut app, crate::input::Action::Quit);
 
-    assert!(!app.should_quit);
-    assert!(app.session_path.as_ref().unwrap().exists());
-    assert!(app.session.has_comments());
+    assert!(app.should_quit);
+    let saved = saved_session(&app);
+    assert!(saved.has_comments());
+    assert!(saved.has_reviewed_state());
 }
 
-#[test]
-fn should_not_discard_saved_comment_deleted_in_memory_on_q() {
+fn app_with_pending_clear() -> App {
     let mut app = build_app();
     let path = PathBuf::from("src/main.rs");
     app.session.add_file(path.clone(), FileStatus::Modified, 0);
@@ -4955,34 +4928,94 @@ fn should_not_discard_saved_comment_deleted_in_memory_on_q() {
             None,
         ));
     app.save_current_session_merging_external().unwrap();
-    app.session
-        .get_file_mut(&path)
-        .unwrap()
-        .file_comments
-        .clear();
-    app.dirty = true;
-
-    crate::handler::handle_normal_action(&mut app, crate::input::Action::Quit);
-
-    assert!(!app.should_quit);
-    assert!(app.session_path.as_ref().unwrap().exists());
+    app.clear_comments(crate::model::ClearScope::CommentsAndReviewed);
+    app
 }
 
 #[test]
-fn should_delete_reviewed_only_session_file_on_q() {
+fn should_refuse_to_quit_while_a_clear_of_saved_comments_is_pending() {
+    for action in [
+        crate::input::Action::Quit,
+        crate::input::Action::QuitIfSaved,
+    ] {
+        let mut app = app_with_pending_clear();
+
+        crate::handler::dispatch_action(&mut app, action.clone());
+
+        assert!(!app.should_quit, "{action:?}");
+        assert!(app.dirty, "{action:?}");
+        assert!(saved_session(&app).has_comments(), "{action:?}");
+        assert_eq!(
+            app.message.as_ref().map(|m| m.message_type.clone()),
+            Some(MessageType::Error)
+        );
+    }
+}
+
+#[test]
+fn should_quit_after_a_clear_is_saved() {
+    let mut app = app_with_pending_clear();
+    app.save_current_session_merging_external().unwrap();
+
+    crate::handler::dispatch_action(&mut app, crate::input::Action::QuitIfSaved);
+
+    assert!(app.should_quit);
+    assert!(!saved_session(&app).has_comments());
+}
+
+#[test]
+fn should_not_save_a_pending_clear_with_a_reviewed_mark() {
+    let mut app = app_with_pending_clear();
+    let path = PathBuf::from("src/main.rs");
+    app.session.get_file_mut(&path).unwrap().reviewed = true;
+
+    app.autosave_marks();
+
+    assert!(app.dirty);
+    let saved = saved_session(&app);
+    assert!(saved.has_comments());
+    assert!(!saved.files[&path].reviewed);
+}
+
+#[test]
+fn should_remove_session_file_on_q_when_every_mark_was_taken_off() {
     let mut app = build_app();
     let path = PathBuf::from("src/main.rs");
     app.session.add_file(path.clone(), FileStatus::Modified, 0);
-    app.save_current_session_merging_external().unwrap();
     app.session.get_file_mut(&path).unwrap().reviewed = true;
-    app.dirty = true;
+    app.save_current_session_merging_external().unwrap();
     let file = app.session_path.clone().unwrap();
-    assert!(file.exists());
+    app.session.get_file_mut(&path).unwrap().reviewed = false;
+    app.dirty = true;
 
     crate::handler::handle_normal_action(&mut app, crate::input::Action::Quit);
+    app.cleanup_empty_ephemeral_sessions().unwrap();
 
     assert!(app.should_quit);
     assert!(!file.exists());
+}
+
+#[test]
+fn should_not_quit_on_q_when_saving_marks_fails() {
+    let mut app = build_app();
+    let path = PathBuf::from("a.rs");
+    app.session.add_file(path.clone(), FileStatus::Modified, 0);
+    app.session.get_file_mut(&path).unwrap().reviewed = true;
+    app.dirty = true;
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("file");
+    std::fs::write(&blocker, "x").unwrap();
+    crate::persistence::storage::set_test_reviews_dir(Some(blocker.join("reviews")));
+
+    crate::handler::handle_normal_action(&mut app, crate::input::Action::Quit);
+    crate::persistence::storage::set_test_reviews_dir(None);
+
+    assert!(!app.should_quit);
+    assert!(app.dirty);
+    assert!(matches!(
+        app.message.as_ref().map(|m| &m.message_type),
+        Some(MessageType::Error)
+    ));
 }
 
 #[test]

@@ -40,7 +40,7 @@ whenever the terminal reports a resize.
 
 `Ctrl-c` also works in every mode: the first press shows "Press Ctrl+C again to
 exit" (and cancels a comment being typed), and a second press within 2 seconds
-quits at once, without the unsaved-changes warning `:q` gives.
+quits at once without saving, unlike `:q`.
 
 ## File picker
 
@@ -182,8 +182,8 @@ The title shows the selected comment's position and the total (`Comments · 17/3
 
 | Key | Action |
 |-----|--------|
-| `r` | Toggle file reviewed (on the PR description: mark it reviewed and collapse it to one row) |
-| `R` | Toggle hunk reviewed |
+| `r` | Toggle file reviewed, saved at once (on the PR description: mark it reviewed and collapse it to one row) |
+| `R` | Toggle hunk reviewed, saved at once |
 | `Space` | Expand / collapse the file under the cursor, independent of reviewed/generated status (diff panel; no effect in single-file view) |
 | `c` | Add line comment (on a file or hunk header it asks you to move to a diff line; use `C` for a file comment) |
 | `C` | Add file comment |
@@ -212,8 +212,8 @@ count, or a first `Ctrl+C`), so the key after it can't finish one.
 
 In PR review, `r` with the cursor anywhere on the PR description marks the
 description reviewed and collapses it to its `═══ ✓ PR #N title` row; `r` on that
-row expands it again. The mark is saved with the session like a file's reviewed
-mark (`:w`), carries over when the PR gets new commits, and `:clear` resets it.
+row expands it again. The mark is saved at once like a file's reviewed mark,
+carries over when the PR gets new commits, and `:clear` resets it.
 
 Files marked `linguist-generated` or `gitlab-generated` in `.gitattributes` start
 collapsed to their header, labelled `[generated]`. `Space` in the diff expands or
@@ -359,14 +359,14 @@ In command mode,
 | `:set generated!`, `:generated` | Toggle generated file collapse |
 | `:set minimal` / `:set nominimal` | Enable / disable minimal UI (no header, idle footer, or diff frame) |
 | `:set minimal!` | Toggle minimal UI |
-| `:clear` | Clear all comments and reviewed marks |
-| `:clearc` | Clear comments without clearing reviewed marks |
+| `:clear` | Clear all comments and reviewed marks (not saved until `:w` or the next comment change) |
+| `:clearc` | Clear comments without clearing reviewed marks (saved like `:clear`) |
 | `:help` (`:h`) | Open the help screen |
 | `:messages` | Open full details for the current error |
 | `:version` | Show tuicr version |
 | `:update` | Check for updates |
-| `:q` (`:quit`) | Quit (warns on unsaved comments; discards review-only state unless the saved session holds comments, e.g. added by `tuicr review add`) |
-| `:q!` (`:quit!`) | Force quit |
+| `:q` (`:quit`) | Save unsaved changes and quit (stays open and reports the error if the save fails; refuses while a `:clear` or `:clearc` that removes saved comments is unsaved) |
+| `:q!` (`:quit!`) | Quit without saving |
 | `:x` / `:wq` | Save and quit (prompts to copy if comments exist; see `copy_on_quit`) |
 | `ZZ` | Save and quit; when comments exist, copies the review to the clipboard without the prompt `:wq` shows (see `copy_on_quit`; stays open and reports the error if the save fails) |
 | `ZQ` | Quit without saving |

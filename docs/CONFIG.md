@@ -307,7 +307,7 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `clear-include`           | Clear the include filter                                           |                                 |
 | `clear-exclude`           | Clear the exclude filter                                           |                                 |
 | `quit`                    | Quit                                                               |                                 |
-| `quit-if-saved`           | Quit, refusing while comments are unsaved                          | `:q`, `:quit`                   |
+| `quit-if-saved`           | Save unsaved changes, then quit                                    | `:q`, `:quit`                   |
 | `force-quit`              | Quit without saving                                                | `:q!`, `:quit!`                 |
 | `write`                   | Save the session                                                   | `:w`, `:write`                  |
 | `write-quit`              | Save and quit, asking to copy the review if comments exist         | `:x`, `:wq`                     |

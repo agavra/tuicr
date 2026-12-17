@@ -184,39 +184,44 @@ impl App {
         self.rebuild_annotations();
     }
 
-    /// Discard this session's persisted state and quit.
-    ///
-    /// Used when the only unsaved change is reviewed-file markers (no
-    /// comments in memory): rather than forcing `:q!`, we drop the persisted
-    /// session so reopening starts clean, then quit. A file holding comments on
-    /// disk (added by `tuicr review add` since the last poll, or saved earlier
-    /// and deleted here) is kept: its external changes are merged and the quit
-    /// is refused, so `:w` or `:q!` stays an explicit choice.
-    pub fn discard_session_and_quit(&mut self) {
-        let path = self
-            .session_path
-            .clone()
-            .or_else(|| crate::persistence::storage::session_path(&self.session).ok());
-        if let Some(path) = path {
-            match crate::persistence::storage::delete_session_unless_commented(&path) {
-                Ok(false) if path.exists() => {
-                    if let Err(e) = self.reload_persisted_session(true) {
-                        self.set_warning(format!("Review reload failed: {e}"));
-                    }
-                    self.set_error(
-                        "Saved session has comments (:w to save, add ! to discard)".to_string(),
-                    );
-                    return;
-                }
-                _ => {}
-            }
-            self.ephemeral_session_paths.remove(&path);
-            if self.session_path.as_ref() == Some(&path) {
-                self.session_file_state = None;
-            }
+    /// Save the reviewed marks just changed. A file left without marks or
+    /// comments is removed by [`Self::cleanup_empty_ephemeral_sessions`].
+    /// A failed save reports the error and leaves the session dirty, so the
+    /// next save or quit retries. Marks stay unsaved while
+    /// [`Self::save_would_drop_comments`].
+    pub(in crate::app) fn autosave_marks(&mut self) {
+        if !self.dirty || self.save_would_drop_comments() {
+            return;
         }
-        self.dirty = false;
-        self.should_quit = true;
+        match self.save_current_session_merging_external() {
+            Ok(path) => {
+                self.ephemeral_session_paths.insert(path);
+            }
+            Err(e) => self.set_error(format!("Reviewed mark not saved: {e}")),
+        }
+    }
+
+    /// True while the session file holds a comment that is gone from this
+    /// review, as after `:clear`.
+    pub fn save_would_drop_comments(&self) -> bool {
+        let current = Self::collect_stored_comments(&self.session);
+        Self::collect_stored_comments(&self.persisted_session_snapshot)
+            .keys()
+            .any(|id| !current.contains_key(id))
+    }
+
+    /// Save unsaved changes and quit. Comments another process wrote to the
+    /// file since the last poll are merged in. A file left without marks or
+    /// comments is removed by [`Self::cleanup_empty_ephemeral_sessions`].
+    /// A failed save reports the error and stays open.
+    pub fn save_and_quit(&mut self) {
+        match self.save_current_session_merging_external() {
+            Ok(path) => {
+                self.ephemeral_session_paths.insert(path);
+                self.should_quit = true;
+            }
+            Err(e) => self.set_error(format!("Save failed: {e} (:q! to quit without saving)")),
+        }
     }
 
     pub fn save_current_session_merging_external(&mut self) -> Result<PathBuf> {

@@ -342,9 +342,15 @@ impl App {
         self.rebuild_annotations();
         self.diff_state.cursor_line = 0;
         self.ensure_cursor_visible();
+        self.autosave_marks();
     }
 
     pub fn toggle_reviewed_for_file_idx(&mut self, file_idx: usize, adjust_cursor: bool) {
+        self.toggle_file_mark(file_idx, adjust_cursor);
+        self.autosave_marks();
+    }
+
+    fn toggle_file_mark(&mut self, file_idx: usize, adjust_cursor: bool) {
         let Some(path) = self
             .diff_files
             .get(file_idx)
@@ -728,6 +734,7 @@ impl App {
         } else {
             self.set_message("Hunk marked unreviewed");
         }
+        self.autosave_marks();
     }
 
     /// Files in the review population: everything surviving the `i`/`e`

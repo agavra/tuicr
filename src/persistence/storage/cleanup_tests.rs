@@ -192,15 +192,13 @@ fn should_delete_empty_session_and_manifest_entry() {
 }
 
 #[test]
-fn should_delete_reviewed_only_session_unconditionally() {
+fn should_keep_reviewed_only_session_on_empty_delete() {
     let temp = tempdir().unwrap();
     let reviews_dir = temp.path().join("reviews");
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     let _configured = ConfiguredReviewsDir::new(&reviews_dir);
     let mut session = test_session(repo.clone());
-    // Mark the file reviewed: `delete_session_if_empty` would refuse this,
-    // but `delete_session` discards it anyway.
     session
         .get_file_mut(&PathBuf::from("src/main.rs"))
         .unwrap()
@@ -210,9 +208,6 @@ fn should_delete_reviewed_only_session_unconditionally() {
 
     assert!(!delete_session_if_empty(&path).unwrap());
     assert!(path.exists(), "reviewed session must survive empty-delete");
-
-    assert!(delete_session_unless_commented(&path).unwrap());
-    assert!(!path.exists(), "reviewed-only session should be discarded");
 }
 
 #[test]
@@ -221,7 +216,7 @@ fn should_report_false_when_deleting_missing_session() {
     let reviews_dir = temp.path().join("reviews");
     let _configured = ConfiguredReviewsDir::new(&reviews_dir);
     let missing = reviews_dir.join("does-not-exist.json");
-    assert!(!delete_session_unless_commented(&missing).unwrap());
+    assert!(!delete_session_if_empty(&missing).unwrap());
 }
 
 #[test]
@@ -386,7 +381,7 @@ fn should_not_delete_corrupt_session_through_tui_cleanup_path() {
 
 #[test]
 fn should_keep_session_when_automatic_cleanup_manifest_write_fails() {
-    for unless_commented in [false, true] {
+    for inactive_only in [false, true] {
         let temp = tempdir().unwrap();
         let reviews_dir = temp.path().join("reviews");
         let repo = temp.path().join("repo");
@@ -399,10 +394,10 @@ fn should_keep_session_when_automatic_cleanup_manifest_write_fails() {
         let index_before = fs::read(reviews_dir.join(MANIFEST_FILENAME)).unwrap();
         fs::create_dir(reviews_dir.join("index.json.tmp")).unwrap();
 
-        let result = if unless_commented {
-            delete_session_unless_commented(&path)
-        } else {
+        let result = if inactive_only {
             delete_session_if_empty_and_inactive_in_dir(&path, &reviews_dir)
+        } else {
+            delete_session_if_empty(&path)
         };
 
         assert!(matches!(result, Err(TuicrError::Io(_))));
