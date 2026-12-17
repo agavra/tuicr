@@ -31,7 +31,16 @@ Rebind any key under `[keys]` in the same file; see [Keys](CONFIG.md#keys).
 | `zt` | Scroll cursor to top of screen |
 | `zz` | Center cursor on screen |
 | `zb` | Scroll cursor to bottom of screen |
+| `H` / `L` | Move cursor to top / bottom of the diff viewport without scrolling it |
 | `Ctrl-l` | Clear and redraw the whole screen |
+
+`H` and `L` move the cursor within the visible diff viewport. With
+`scroll_offset`, the top and bottom jumps stay that many rows inside the
+viewport edge, like other cursor motions. The matching middle jump is the
+bindable `go-to-viewport-middle` action; it is unbound by default because `M`
+is already previous comment. To use `M` for it in the diff, add
+`"M" = "go-to-viewport-middle"` under `[keys.diff]` in `config.toml` (see
+[Keys](CONFIG.md#keys)).
 
 `Ctrl-l` works in every mode, including while typing a comment, a `:` command or
 a search. Use it when the terminal leaves stale text on screen, for example after

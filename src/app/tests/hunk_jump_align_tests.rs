@@ -232,3 +232,40 @@ fn file_jumps_follow_the_alignment_setting() {
         file_a_header.saturating_sub(10)
     );
 }
+
+#[test]
+fn viewport_jumps_skip_decoration_rows_between_files() {
+    let files = || {
+        vec![
+            make_file("a.rs", vec![make_hunk(1, 2)]),
+            make_file("b.rs", vec![make_hunk(1, 2)]),
+        ]
+    };
+    // Rows: 0 FileHeader a, 1 HunkHeader a, 2-3 lines a, 4 Spacing,
+    // 5 FileHeader b, 6 HunkHeader b, 7-8 lines b, 9 Spacing.
+    let mut app = build_app(files(), 0);
+    app.diff_state.viewport_height = 5;
+    app.diff_state.visible_line_count = 5;
+
+    // Bottom edge lands on the Spacing row: skip back to a's last line.
+    app.diff_state.cursor_line = 1;
+    app.go_to_viewport_bottom();
+    assert_eq!(app.diff_state.cursor_line, 3);
+    assert_eq!(app.diff_state.scroll_offset, 0);
+
+    // Top edge lands on the Spacing row: skip over b's FileHeader to its hunk.
+    app.diff_state.scroll_offset = 4;
+    app.diff_state.cursor_line = 7;
+    app.go_to_viewport_top();
+    assert_eq!(app.diff_state.cursor_line, 6);
+    assert_eq!(app.diff_state.scroll_offset, 4);
+    assert_eq!(app.diff_state.current_file_idx, 1);
+
+    // Middle lands on the Spacing row and skips forward the same way.
+    app.diff_state.viewport_height = 9;
+    app.diff_state.visible_line_count = 9;
+    app.diff_state.scroll_offset = 0;
+    app.go_to_viewport_middle();
+    assert_eq!(app.diff_state.cursor_line, 6);
+    assert_eq!(app.diff_state.scroll_offset, 0);
+}

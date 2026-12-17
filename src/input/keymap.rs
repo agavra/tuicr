@@ -170,6 +170,10 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     B::new(K::Normal, "z<*-z>", A::CenterCursor),
     B::new(K::Normal, "z<*-t>", A::CursorToTop),
     B::new(K::Normal, "z<*-b>", A::CursorToBottom),
+    // `H`/`L` jump within the diff viewport. `M` stays previous comment, so
+    // the middle jump is left for `[keys.diff]` to bind.
+    B::new(K::Diff, "<*-H>", A::GoToViewportTop),
+    B::new(K::Diff, "<*-L>", A::GoToViewportBottom),
     B::new(K::Normal, "<Tab>", A::ToggleFocus),
     B::new(K::Normal, "<*-S-Tab>", A::ToggleFocusReverse),
     B::new(K::Normal, "<CR>", A::Select),
@@ -889,14 +893,42 @@ mod tests {
 
     #[test]
     fn should_leave_shift_h_unbound_for_vim_motions() {
-        // Reviewed-file visibility is command-only (`:set reviewed!`). `H` is a
-        // vim motion, and this project deliberately does not spend new
-        // single-stroke keys, so nothing may claim it.
+        // Reviewed-file visibility is command-only (`:set reviewed!`). `H` is
+        // the diff's viewport-top motion and must stay free in the file tree.
         let keymap = defaults();
         assert_eq!(run(&keymap, K::FileTree, "H"), Resolution::Unbound);
         assert_eq!(
             run(&keymap, K::FileTree, "h"),
             Resolution::Run(A::ScrollLeft(4))
+        );
+    }
+
+    #[test]
+    fn should_bind_viewport_jumps_in_the_diff_without_clobbering_m() {
+        let keymap = defaults();
+        assert_eq!(
+            run(&keymap, K::Diff, "H"),
+            Resolution::Run(A::GoToViewportTop)
+        );
+        assert_eq!(
+            run(&keymap, K::Diff, "L"),
+            Resolution::Run(A::GoToViewportBottom)
+        );
+        assert_eq!(run(&keymap, K::Diff, "M"), Resolution::Run(A::PrevComment));
+        assert_eq!(run(&keymap, K::Diff, "m"), Resolution::Run(A::NextComment));
+
+        let (keymap, warnings) = Keymap::build(
+            DEFAULT_LEADER_KEY,
+            &[Binding::new(K::Diff, "M", A::GoToViewportMiddle)],
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            run(&keymap, K::Diff, "M"),
+            Resolution::Run(A::GoToViewportMiddle)
+        );
+        assert_eq!(
+            run(&keymap, K::FileTree, "M"),
+            Resolution::Run(A::PrevComment)
         );
     }
 

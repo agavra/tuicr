@@ -112,6 +112,85 @@ fn build_scroll_app(n: usize, viewport: usize, scroll_offset_config: usize) -> A
 }
 
 #[test]
+fn viewport_jumps_move_cursor_without_scrolling() {
+    let mut app = build_scroll_app(40, 20, 0);
+    app.diff_state.scroll_offset = 5;
+    app.diff_state.cursor_line = 20;
+
+    app.go_to_viewport_top();
+    assert_eq!(
+        (app.diff_state.cursor_line, app.diff_state.scroll_offset),
+        (5, 5)
+    );
+
+    app.go_to_viewport_middle();
+    assert_eq!(
+        (app.diff_state.cursor_line, app.diff_state.scroll_offset),
+        (15, 5)
+    );
+
+    app.go_to_viewport_bottom();
+    assert_eq!(
+        (app.diff_state.cursor_line, app.diff_state.scroll_offset),
+        (24, 5)
+    );
+}
+
+#[test]
+fn viewport_jumps_respect_scroll_offset_margin() {
+    let mut app = build_scroll_app(40, 20, 5);
+    app.diff_state.scroll_offset = 8;
+    app.diff_state.cursor_line = 20;
+
+    app.go_to_viewport_top();
+    assert_eq!(app.diff_state.cursor_line, 13);
+
+    app.go_to_viewport_middle();
+    assert_eq!(app.diff_state.cursor_line, 18);
+
+    app.go_to_viewport_bottom();
+    assert_eq!(app.diff_state.cursor_line, 22);
+    assert_eq!(app.diff_state.scroll_offset, 8);
+}
+
+#[test]
+fn viewport_jumps_follow_wrapped_rows() {
+    // Each of the first three diff lines wraps to two rows at width 20.
+    let contents: Vec<String> = (0..6).map(|_| "L".repeat(20)).collect();
+    let mut app = build_wrapping_scroll_app_with_contents(&contents, 5, 20);
+    let first_diff = app
+        .line_annotations
+        .iter()
+        .position(|a| matches!(a, AnnotatedLine::DiffLine { .. }))
+        .expect("a diff line annotation must exist");
+    for i in 0..3 {
+        assert_eq!(annotation_row_height(&app, first_diff + i), 2);
+    }
+    app.diff_state.scroll_offset = first_diff;
+    app.diff_state.cursor_line = first_diff + 5;
+
+    app.go_to_viewport_top();
+    assert_eq!(app.diff_state.cursor_line, first_diff);
+
+    app.go_to_viewport_middle();
+    assert_eq!(app.diff_state.cursor_line, first_diff + 1);
+
+    app.go_to_viewport_bottom();
+    assert_eq!(app.diff_state.cursor_line, first_diff + 2);
+    assert_eq!(app.diff_state.scroll_offset, first_diff);
+}
+
+#[test]
+fn viewport_bottom_clamps_to_last_cursor_line() {
+    let mut app = build_scroll_app(10, 20, 0);
+    app.diff_state.scroll_offset = 0;
+
+    app.go_to_viewport_bottom();
+
+    assert_eq!(app.diff_state.cursor_line, app.max_cursor_line());
+}
+
+#[test]
 fn zz_on_last_line_centers_cursor() {
     // 40 diff lines + 3 overhead = 43 total. max_cursor = 41. Viewport = 20.
     let mut app = build_scroll_app(40, 20, 5);
