@@ -1448,10 +1448,14 @@ fn should_warn_when_opening_closed_pr() {
     ));
     // when
     app.open_pr_with_backend(&summary, backend, None).unwrap();
-    // then — warning message surfaces the read-only state
+    // then — warning message surfaces the closed state and what is still allowed
     let msg = app.message.as_ref().expect("expected warning message");
     assert!(msg.content.contains("closed"), "got: {:?}", msg.content);
-    assert!(msg.content.contains("read-only"), "got: {:?}", msg.content);
+    assert!(
+        msg.content.contains(":submit comment"),
+        "got: {:?}",
+        msg.content
+    );
     // and the diff source reflects the closed state
     if let DiffSource::PullRequest(pr) = &app.diff_source {
         assert!(pr.is_read_only());

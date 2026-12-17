@@ -111,7 +111,9 @@ impl App {
         self.rebuild_pr_diff_view(!preserve_hunks);
 
         if let Some(reason) = read_only_reason {
-            self.set_warning(format!("This PR is {reason} — review is read-only"));
+            self.set_warning(format!(
+                "This PR is {reason} — only :submit comment is allowed"
+            ));
         } else if let Some(message) = since_last_review_message {
             self.set_message(message);
         }

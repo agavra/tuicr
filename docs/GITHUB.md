@@ -53,6 +53,9 @@ created in one request against the head commit you reviewed (in a commit subset,
 selected commit). Review-level comments become the
 review body. Comments on a commit message cannot be posted inline, so they go into the review body.
 
+A merged or closed pull request takes only a Comment review. Approve, Request changes and Draft
+are refused with a warning.
+
 ## Draft state
 
 `:ready` marks the open draft pull request ready for review (`gh pr ready`), and `:draft` converts

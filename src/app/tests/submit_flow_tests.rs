@@ -753,23 +753,58 @@ fn should_warn_when_submitting_without_pr_mode() {
 }
 
 #[test]
-fn should_warn_when_pr_is_closed_or_merged() {
-    // given a closed PR
-    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
-    if let DiffSource::PullRequest(pr) = &mut app.diff_source {
-        pr.closed = true;
+fn should_allow_only_comment_submit_when_pr_is_closed_or_merged() {
+    for (closed, merged) in [(true, false), (true, true)] {
+        for event in [
+            SubmitEvent::Approve,
+            SubmitEvent::RequestChanges,
+            SubmitEvent::Draft,
+        ] {
+            // given a closed or merged PR with a comment
+            let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+            if let DiffSource::PullRequest(pr) = &mut app.diff_source {
+                pr.closed = closed;
+                pr.merged = merged;
+            }
+            add_line_comment(
+                &mut app,
+                "src/lib.rs",
+                11,
+                line_comment(LineSide::New, Some(11), None),
+            );
+            // when a vote or a pending review is submitted
+            app.start_submit(event);
+            // then it is refused
+            assert_eq!(app.input_mode, InputMode::Normal, "{event:?}");
+            assert!(app.submit_state.is_none(), "{event:?}");
+            let msg = app.message.as_ref().expect("expected warning message");
+            assert!(
+                msg.content.contains("Cannot submit"),
+                "got: {:?}",
+                msg.content
+            );
+        }
+
+        // given the same PR
+        let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+        if let DiffSource::PullRequest(pr) = &mut app.diff_source {
+            pr.closed = closed;
+            pr.merged = merged;
+        }
+        add_line_comment(
+            &mut app,
+            "src/lib.rs",
+            11,
+            line_comment(LineSide::New, Some(11), None),
+        );
+        // when a comment review is submitted
+        app.start_submit(SubmitEvent::Comment);
+        // then it reaches the confirm modal
+        assert_eq!(app.input_mode, InputMode::SubmitConfirm);
+        let state = app.submit_state.as_ref().expect("submit state");
+        assert_eq!(state.mappable.len(), 1);
+        assert_eq!(state.event, SubmitEvent::Comment);
     }
-    add_line_comment(
-        &mut app,
-        "src/lib.rs",
-        11,
-        line_comment(LineSide::New, Some(11), None),
-    );
-    // when
-    app.start_submit(SubmitEvent::Comment);
-    // then
-    assert_eq!(app.input_mode, InputMode::Normal);
-    assert!(app.submit_state.is_none());
 }
 
 #[test]

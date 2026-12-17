@@ -519,6 +519,8 @@ Bare `:submit` opens the action picker:
 | `Enter` | Submit the selected event |
 | `Esc` | Cancel |
 
+A merged or closed PR takes only Comment. The other events show a warning and post nothing.
+
 When some local comments cannot be posted inline (their lines are not in the
 forge's diff), a resolver lists them first:
 
