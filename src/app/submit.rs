@@ -24,17 +24,22 @@ impl App {
         skip_confirm: bool,
     ) {
         use crate::forge::submit::{
-            CommentAnchor, InlineComment, ResolverAction, SubmitContext, UnmappableItem,
-            UnmappableReason, map_comment,
+            CommentAnchor, InlineComment, ResolverAction, SubmitContext, SubmitEvent,
+            UnmappableItem, UnmappableReason, map_comment,
         };
 
         let DiffSource::PullRequest(pr) = &self.diff_source else {
             self.set_warning(":submit only applies in PR mode");
             return;
         };
-        if pr.is_read_only() {
-            let reason = pr.read_only_reason().unwrap_or("read only");
-            self.set_warning(format!("Cannot submit: PR is {reason}"));
+        // A merged or closed PR takes only a Comment review; votes and drafts stay blocked.
+        if let Some(reason) = pr.read_only_reason()
+            && event != SubmitEvent::Comment
+        {
+            self.set_warning(format!(
+                "Cannot submit {}: PR is {reason}. Use :submit comment",
+                event.human_label()
+            ));
             return;
         }
         // When the inline commit selector shows a strict subset, comments

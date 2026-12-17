@@ -1107,7 +1107,9 @@ impl App {
             && pr.is_read_only()
         {
             let reason = pr.read_only_reason().unwrap_or("read only");
-            app.set_warning(format!("This PR is {reason} — review is read-only"));
+            app.set_warning(format!(
+                "This PR is {reason} — only :submit comment is allowed"
+            ));
         } else if let Some(message) = since_last_review_message {
             app.set_message(message);
         }
