@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2104,6 +2105,10 @@ impl ThemePickerState {
     }
 }
 
+/// Result of `FilePickerState::filtered_indices`: each surviving
+/// candidate's index plus its match positions, ranked best-first.
+type FilteredResults = Vec<(usize, Vec<usize>)>;
+
 /// `<leader>p` file picker state (`InputMode::FilePicker`).
 ///
 /// `candidates` pairs each listed file's absolute `diff_files` index with its
@@ -2120,6 +2125,10 @@ pub struct FilePickerState {
     pub file_before_draft: Option<usize>,
     /// Selection + scroll offset into the filtered view.
     pub list_state: ratatui::widgets::ListState,
+    /// Cached `(draft, filtered_indices)` results, recomputed only when
+    /// `draft` changes. `RefCell` allows caching from the `&self`
+    /// `filtered_indices` accessor; invalidated by every draft mutation.
+    filter_cache: RefCell<Option<(String, FilteredResults)>>,
 }
 
 impl FilePickerState {
@@ -2136,28 +2145,37 @@ impl FilePickerState {
     /// matcher (`SkimMatcherV2`); only matches survive, ranked best-first
     /// (ties broken by original index for a stable order).
     pub fn filtered_indices(&self) -> Vec<(usize, Vec<usize>)> {
-        let needle = self.draft.as_deref().unwrap_or_default().trim();
-        if needle.is_empty() {
-            return (0..self.candidates.len())
-                .map(|i| (i, Vec::new()))
-                .collect();
+        let needle = self.draft.as_deref().unwrap_or_default().trim().to_string();
+        // Return cached results when the draft hasn't changed.
+        if let Some((cached_needle, cached_results)) = self.filter_cache.borrow().as_ref()
+            && cached_needle == &needle
+        {
+            return cached_results.clone();
         }
-        let matcher = SkimMatcherV2::default();
-        let mut scored: Vec<(i64, usize, Vec<usize>)> = self
-            .candidates
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, (_, path))| {
-                matcher
-                    .fuzzy_indices(path, needle)
-                    .map(|(score, positions)| (score, idx, positions))
-            })
-            .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        scored
-            .into_iter()
-            .map(|(_, idx, positions)| (idx, positions))
-            .collect()
+        let results: Vec<(usize, Vec<usize>)> = if needle.is_empty() {
+            (0..self.candidates.len())
+                .map(|i| (i, Vec::new()))
+                .collect()
+        } else {
+            let matcher = SkimMatcherV2::default();
+            let mut scored: Vec<(i64, usize, Vec<usize>)> = self
+                .candidates
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, (_, path))| {
+                    matcher
+                        .fuzzy_indices(path, &needle)
+                        .map(|(score, positions)| (score, idx, positions))
+                })
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            scored
+                .into_iter()
+                .map(|(_, idx, positions)| (idx, positions))
+                .collect()
+        };
+        *self.filter_cache.borrow_mut() = Some((needle, results.clone()));
+        results
     }
 
     /// Index into the filtered view currently highlighted.

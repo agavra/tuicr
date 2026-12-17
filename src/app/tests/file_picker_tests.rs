@@ -261,6 +261,32 @@ fn file_picker_filter_delete_word_removes_previous_word() {
     assert_eq!(app.file_picker.draft.as_deref(), Some(""));
 }
 
+/// `filtered_indices()` caches its results per draft: repeated calls with
+/// the same draft return identical results without rescoring, and a draft
+/// change invalidates the cache.
+#[test]
+fn file_picker_filter_caches_results_per_draft() {
+    let mut app = app_with(PATHS);
+    app.enter_file_picker_mode();
+
+    type_filter(&mut app, "src");
+    let first = app.file_picker.filtered_indices().clone();
+
+    // Calling again with the same draft returns the cached results.
+    let again = app.file_picker.filtered_indices();
+    assert_eq!(first, again);
+
+    // Clearing the draft invalidates the cache and lists every candidate.
+    handle_file_picker_action(&mut app, Action::ClearLine);
+    let second = app.file_picker.filtered_indices();
+    assert_ne!(first, second);
+    assert_eq!(
+        second.len(),
+        app.file_picker.candidates.len(),
+        "empty draft lists all files"
+    );
+}
+
 /// Fuzzy matching ranks partial matches best-first by score, not by
 /// substring containment. Typing "sm" matches src/main.rs (s at 0, m
 /// at 4) and tests/smoke.rs (s at 4, m at 5), ranked best-first.
