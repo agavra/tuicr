@@ -177,10 +177,11 @@ impl App {
             // visually and at startup, since pristine still loads the whole
             // tree before render. `:focus` / `<leader>f` toggles back.
             app.is_single_file_view = true;
-            // Snap the viewport to the first file's start.
-            let start = app.calculate_file_scroll_offset(app.diff_state.current_file_idx);
-            app.diff_state.scroll_offset = start;
-            app.diff_state.cursor_line = start;
+            if app.diff_state.viewport_width == 0 && app.review_comments_render_height() > 0 {
+                app.pending_single_file_view_start = true;
+            } else {
+                app.snap_single_file_view_start();
+            }
 
             return Ok(app);
         }
@@ -664,6 +665,7 @@ impl App {
             compact_folders: false,
             is_pristine_mode: false,
             is_single_file_view: false,
+            pending_single_file_view_start: false,
             revealed_reviewed_file: None,
             revealed_reviewed_hunk: None,
             primed_walk_next: false,

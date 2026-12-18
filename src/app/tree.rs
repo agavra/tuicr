@@ -124,10 +124,19 @@ impl App {
         }
         // `calculate_file_scroll_offset` changes meaning across modes
         // (single-file stops at review-comments header, all-files
-        // accumulates), so re-snap the viewport to the current file.
-        let start = self.calculate_file_scroll_offset(self.diff_state.current_file_idx);
-        self.diff_state.scroll_offset = start;
-        self.diff_state.cursor_line = start;
+        // accumulates), so re-snap the viewport to the current file. Before
+        // the first render measures the viewport width, heights of rows above
+        // the file are still computed at width 0; defer the snap until
+        // `sync_viewport_width` runs.
+        if self.is_single_file_view
+            && self.diff_state.viewport_width == 0
+            && self.review_comments_render_height() > 0
+        {
+            self.pending_single_file_view_start = true;
+        } else {
+            self.pending_single_file_view_start = false;
+            self.snap_single_file_view_start();
+        }
         let status = if self.is_single_file_view {
             "single file"
         } else {

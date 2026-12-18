@@ -588,3 +588,26 @@ fn should_reuse_pr_info_rows_until_width_metadata_or_theme_changes() {
     app.session.pr_description_reviewed = false;
     assert!(pr_info_display_lines(&app).len() > 1, "expands again");
 }
+
+#[test]
+fn single_file_view_config_waits_for_measured_width_before_snapping_to_first_file() {
+    let mut app = build_pr_app();
+    app.pr_info.as_mut().expect("pr info").details.body = "description ".repeat(200);
+    app.diff_state.viewport_width = 0;
+    app.rebuild_annotations();
+
+    // Matches startup config: `single_file_view = true` is applied by
+    // `App::toggle_single_file_view()` before the first render has measured
+    // the viewport width. Wrapped PR-info height at width 0 is far larger
+    // than at the real width, so snapping early scrolls past the first file.
+    app.toggle_single_file_view();
+    app.sync_viewport_width(80);
+
+    let expected = app.calculate_file_scroll_offset(0);
+    assert_eq!(app.diff_state.cursor_line, expected);
+    assert_eq!(app.diff_state.scroll_offset, expected);
+    assert!(matches!(
+        app.line_annotations.get(expected),
+        Some(crate::app::AnnotatedLine::BinaryOrEmpty { file_idx: 0 })
+    ));
+}
