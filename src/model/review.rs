@@ -116,7 +116,9 @@ mod path_codec {
 pub struct FileReview {
     #[serde(with = "path_codec")]
     pub path: PathBuf,
-    pub reviewed: bool,
+    /// Derived from `reviewed_diffs`: a write from outside the crate would be
+    /// overwritten by the next reload or merge, so mark with `toggle_diff_reviewed`.
+    pub(crate) reviewed: bool,
     pub status: FileStatus,
     pub file_comments: Vec<Comment>,
     pub line_comments: HashMap<u32, Vec<Comment>>,
@@ -128,7 +130,7 @@ pub struct FileReview {
     /// so a mark made on one commit selection does not cover another one.
     /// `reviewed` still answers for the whole review's diff (`content_hash`).
     #[serde(default)]
-    pub reviewed_diffs: BTreeSet<u64>,
+    pub(crate) reviewed_diffs: BTreeSet<u64>,
 }
 
 /// `FileReview` as stored, read through `From` so a file saved before
@@ -184,6 +186,11 @@ impl FileReview {
             content_hash: Some(content_hash),
             reviewed_diffs: BTreeSet::new(),
         }
+    }
+
+    /// Whether the whole review's diff is marked.
+    pub fn is_reviewed(&self) -> bool {
+        self.reviewed
     }
 
     /// The set is the source of truth: loading moves a legacy `reviewed` flag into it.
