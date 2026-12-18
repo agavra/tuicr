@@ -331,7 +331,7 @@ fn push_comment_body(
     comment_idx: usize,
 ) {
     let body_width = width.saturating_sub(2).max(1);
-    for source_line in content.split('\n') {
+    for source_line in crate::emoji::render_shortcodes(content).split('\n') {
         let body = [Span::raw(source_line.to_string())];
         for mut row in wrap_spans(&body, body_width) {
             let mut spans = vec![Span::raw("  ")];

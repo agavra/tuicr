@@ -103,7 +103,11 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         help_popup::render_help(frame, app);
     }
 
-    // Comment input is now rendered inline in the diff view
+    // Comment input is rendered inline in the diff view; its completion
+    // popup floats over everything else.
+    if app.input_mode == InputMode::Comment {
+        comment_panel::render_comment_completion_popup(frame, app);
+    }
 
     if let Some(confirm) = active_confirm(app) {
         comment_panel::render_confirm_dialog(frame, app, confirm.prompt());

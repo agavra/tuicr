@@ -1902,7 +1902,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn pr_bg_spawn_suppressed() -> bool {
+pub(in crate::app) fn pr_bg_spawn_suppressed() -> bool {
     SUPPRESS_PR_BG_SPAWNS.with(std::cell::Cell::get)
 }
 
