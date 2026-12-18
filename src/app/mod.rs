@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,6 +31,8 @@ use crate::vcs::{
     ResolvedRevisionRange, RevisionDiffTarget, VcsBackend, VcsChangeStatus, VcsInfo, detect_vcs,
 };
 use crate::word_diff::ChangedRanges;
+use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 const VISIBLE_COMMIT_COUNT: usize = 10;
 const COMMIT_PAGE_SIZE: usize = 10;
@@ -2102,6 +2105,10 @@ impl ThemePickerState {
     }
 }
 
+/// Result of `FilePickerState::filtered_indices`: each surviving
+/// candidate's index plus its match positions, ranked best-first.
+type FilteredResults = Vec<(usize, Vec<usize>)>;
+
 /// `<leader>p` file picker state (`InputMode::FilePicker`).
 ///
 /// `candidates` pairs each listed file's absolute `diff_files` index with its
@@ -2118,25 +2125,73 @@ pub struct FilePickerState {
     pub file_before_draft: Option<usize>,
     /// Selection + scroll offset into the filtered view.
     pub list_state: ratatui::widgets::ListState,
+    /// Cached `(draft, filtered_indices)` results, recomputed only when
+    /// `draft` changes. `RefCell` allows caching from the `&self`
+    /// `filtered_indices` accessor; invalidated by every draft mutation.
+    filter_cache: RefCell<Option<(String, FilteredResults)>>,
 }
 
 impl FilePickerState {
-    /// Indices into `candidates` that survive the open draft
-    /// (case-insensitive substring match on the display path; an empty or
-    /// absent draft shows every candidate).
-    pub fn filtered_indices(&self) -> Vec<usize> {
-        let needle = self
-            .draft
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_lowercase();
-        self.candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, path))| needle.is_empty() || path.to_lowercase().contains(&needle))
-            .map(|(idx, _)| idx)
-            .collect()
+    /// Indices into `candidates` that survive the open draft, with match
+    /// positions.
+    ///
+    /// Returns `(candidate_index, match_positions)` pairs. `match_positions`
+    /// are character offsets into the candidate's display path that match the
+    /// draft, for highlighting.
+    ///
+    /// With an empty draft every candidate is listed in its original order
+    /// with empty match positions.
+    /// With a non-empty draft, each candidate is scored with nucleo-matcher
+    /// (smart case: uppercase in the draft matches case-sensitively, a
+    /// lowercase draft matches case-insensitively); only matches survive,
+    /// ranked best-first (ties broken by original index for a stable order).
+    pub fn filtered_indices(&self) -> Vec<(usize, Vec<usize>)> {
+        let needle = self.draft.as_deref().unwrap_or_default().trim().to_string();
+        // Return cached results when the draft hasn't changed.
+        if let Some((cached_needle, cached_results)) = self.filter_cache.borrow().as_ref()
+            && cached_needle == &needle
+        {
+            return cached_results.clone();
+        }
+        let results: Vec<(usize, Vec<usize>)> = if needle.is_empty() {
+            (0..self.candidates.len())
+                .map(|i| (i, Vec::new()))
+                .collect()
+        } else {
+            // Smart case via `CaseMatching::Smart`: case-sensitive once the
+            // draft contains an uppercase letter, case-insensitive otherwise.
+            // `Normalization::Smart` only normalizes when every character is
+            // already normalized, which is the common (ASCII) case for paths.
+            let atom = Atom::new(
+                &needle,
+                CaseMatching::Smart,
+                Normalization::Smart,
+                AtomKind::Fuzzy,
+                false,
+            );
+            let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+            let mut buf = Vec::new();
+            let mut scored: Vec<(u16, usize, Vec<usize>)> = self
+                .candidates
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, (_, path))| {
+                    let mut indices = Vec::new();
+                    atom.indices(Utf32Str::new(path, &mut buf), &mut matcher, &mut indices)
+                        .map(|score| {
+                            let positions = indices.into_iter().map(|p| p as usize).collect();
+                            (score, idx, positions)
+                        })
+                })
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            scored
+                .into_iter()
+                .map(|(_, idx, positions)| (idx, positions))
+                .collect()
+        };
+        *self.filter_cache.borrow_mut() = Some((needle, results.clone()));
+        results
     }
 
     /// Index into the filtered view currently highlighted.
@@ -2162,7 +2217,7 @@ impl FilePickerState {
     fn selected_candidate(&self) -> Option<&(usize, String)> {
         self.filtered_indices()
             .get(self.selected())
-            .and_then(|idx| self.candidates.get(*idx))
+            .and_then(|&(idx, _)| self.candidates.get(idx))
     }
 }
 

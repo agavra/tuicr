@@ -49,11 +49,14 @@ pub fn map_picker_filter_key(key: KeyEvent) -> Action {
 }
 
 /// The file picker's `/` filter: the theme picker's editor plus `↑`/`↓` to move
-/// the selection, since letters are text here.
+/// the selection, since letters are text here. `Ctrl-w` / `Alt-Backspace`
+/// delete a word (the draft lives at the end, so text is always at the end).
 pub fn map_file_picker_filter_key(key: KeyEvent) -> Action {
     match (key.code, key.modifiers) {
         (KeyCode::Down, KeyModifiers::NONE) => Action::CursorDown(1),
         (KeyCode::Up, KeyModifiers::NONE) => Action::CursorUp(1),
+        (KeyCode::Backspace, mods) if mods.contains(KeyModifiers::ALT) => Action::DeleteWord,
+        (KeyCode::Char('w'), KeyModifiers::CONTROL) => Action::DeleteWord,
         _ => map_picker_filter_key(key),
     }
 }

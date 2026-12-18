@@ -3,6 +3,7 @@
 //! current `FilePickerState`.
 
 use crate::ui::app_layout::centered_rect;
+use crate::ui::text_utils::truncate_path_with_offset;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout},
@@ -12,7 +13,6 @@ use ratatui::{
 };
 
 use crate::app::App;
-use crate::ui::diff_view::truncate_path_smart;
 use crate::ui::styles;
 
 /// Diff-area width below which the popup spans the whole diff.
@@ -81,20 +81,79 @@ pub fn render_file_picker(frame: &mut Frame, app: &mut App) {
         let path_width = usize::from(list_area.width).saturating_sub(2).max(1);
         let items: Vec<ListItem> = filtered
             .iter()
-            .map(|&candidate_idx| {
+            .map(|&(candidate_idx, ref positions)| {
                 let (file_idx, path) = &app.file_picker.candidates[candidate_idx];
                 let status = app
                     .diff_files
                     .get(*file_idx)
                     .map(|file| file.status.as_char())
                     .unwrap_or(' ');
-                ListItem::new(Line::from(vec![
-                    Span::styled(
-                        format!("{status} "),
-                        styles::file_status_style(theme, status),
-                    ),
-                    Span::raw(truncate_path_smart(path, path_width)),
-                ]))
+                let (truncated, original_offset, truncated_content_offset) =
+                    truncate_path_with_offset(path, path_width);
+
+                let mut all_spans: Vec<Span> = vec![Span::styled(
+                    format!("{status} "),
+                    styles::file_status_style(theme, status),
+                )];
+
+                if positions.is_empty() {
+                    // No draft: show path unmarked
+                    all_spans.push(Span::raw(truncated));
+                } else {
+                    // Map match positions from the full path to the truncated string
+                    let match_positions: Vec<usize> = positions
+                        .iter()
+                        .filter_map(|&p| {
+                            if p < original_offset {
+                                None
+                            } else {
+                                Some(truncated_content_offset + (p - original_offset))
+                            }
+                        })
+                        .collect();
+
+                    let mut buf = String::new();
+                    let mut in_match = false;
+                    let mut match_idx = 0;
+                    for (i, ch) in truncated.chars().enumerate() {
+                        let is_match =
+                            match_idx < match_positions.len() && match_positions[match_idx] == i;
+                        if is_match {
+                            match_idx += 1;
+                        }
+                        if is_match != in_match {
+                            if !buf.is_empty() {
+                                all_spans.push(Span::styled(
+                                    buf.clone(),
+                                    if in_match {
+                                        Style::default()
+                                            .fg(theme.fg_primary)
+                                            .add_modifier(Modifier::BOLD)
+                                    } else {
+                                        Style::default().fg(theme.fg_secondary)
+                                    },
+                                ));
+                                buf.clear();
+                            }
+                            in_match = is_match;
+                        }
+                        buf.push(ch);
+                    }
+                    if !buf.is_empty() {
+                        all_spans.push(Span::styled(
+                            buf.clone(),
+                            if in_match {
+                                Style::default()
+                                    .fg(theme.fg_primary)
+                                    .add_modifier(Modifier::BOLD)
+                            } else {
+                                Style::default().fg(theme.fg_secondary)
+                            },
+                        ));
+                    }
+                }
+
+                ListItem::new(Line::from(all_spans))
             })
             .collect();
         let list = List::new(items)

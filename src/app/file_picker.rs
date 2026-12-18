@@ -91,12 +91,14 @@ impl App {
     pub fn begin_file_picker_filter(&mut self) {
         self.file_picker.file_before_draft = self.file_picker.selected_file_idx();
         self.file_picker.draft = Some(String::new());
+        self.file_picker.filter_cache.borrow_mut().take();
     }
 
     pub fn file_picker_filter_insert_char(&mut self, ch: char) {
         if let Some(draft) = self.file_picker.draft.as_mut() {
             draft.push(ch);
             self.file_picker.select(0);
+            self.file_picker.filter_cache.borrow_mut().take();
         }
     }
 
@@ -104,6 +106,18 @@ impl App {
         if let Some(draft) = self.file_picker.draft.as_mut() {
             draft.pop();
             self.file_picker.select(0);
+            self.file_picker.filter_cache.borrow_mut().take();
+        }
+    }
+
+    /// `Ctrl-w` while the filter draft is open: delete the word before the
+    /// end of the draft (the draft has no cursor, so text is always at the
+    /// end). Resets the selection to the top match.
+    pub fn file_picker_filter_delete_word(&mut self) {
+        if let Some(draft) = self.file_picker.draft.as_mut() {
+            let _ = crate::text_edit::delete_word_before(draft, draft.len());
+            self.file_picker.select(0);
+            self.file_picker.filter_cache.borrow_mut().take();
         }
     }
 
@@ -111,6 +125,7 @@ impl App {
         if let Some(draft) = self.file_picker.draft.as_mut() {
             draft.clear();
             self.file_picker.select(0);
+            self.file_picker.filter_cache.borrow_mut().take();
         }
     }
 
@@ -119,12 +134,13 @@ impl App {
     /// stays open.
     pub fn cancel_file_picker_filter(&mut self) {
         self.file_picker.draft = None;
+        self.file_picker.filter_cache.borrow_mut().take();
         let previous = self.file_picker.file_before_draft.take();
         let position = self
             .file_picker
             .filtered_indices()
             .iter()
-            .position(|&idx| Some(self.file_picker.candidates[idx].0) == previous)
+            .position(|&(idx, _)| Some(self.file_picker.candidates[idx].0) == previous)
             .unwrap_or(0);
         self.file_picker.select(position);
     }

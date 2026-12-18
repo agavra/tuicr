@@ -178,7 +178,7 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
         // Leave a two-column minimum gap between the file name and the right
         // cluster; truncate the path (keeping the basename) to whatever fits.
         let avail = total_width.saturating_sub(brand_width + right_width + 2);
-        let label = crate::ui::diff_view::truncate_path_smart(&label, avail);
+        let label = crate::ui::text_utils::truncate_path_smart(&label, avail);
         let text = format!(" {label} ");
         let width = text.width();
         (

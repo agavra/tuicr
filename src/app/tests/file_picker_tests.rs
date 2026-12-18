@@ -127,7 +127,7 @@ fn listed(app: &App) -> Vec<String> {
     app.file_picker
         .filtered_indices()
         .into_iter()
-        .map(|idx| app.file_picker.candidates[idx].1.clone())
+        .map(|(idx, _)| app.file_picker.candidates[idx].1.clone())
         .collect()
 }
 
@@ -175,13 +175,133 @@ fn should_narrow_the_list_while_the_filter_is_typed() {
     let mut app = app_with(PATHS);
     app.enter_file_picker_mode();
 
-    type_filter(&mut app, "SRC/UI");
+    type_filter(&mut app, "src/ui");
 
     assert!(app.file_picker_filtering());
     assert_eq!(listed(&app), vec!["src/ui/file_list.rs"]);
     assert_eq!(
         app.file_picker.selected_file_idx(),
         Some(index_of(&app, "src/ui/file_list.rs"))
+    );
+}
+
+/// nucleo-matcher uses smart case: a pattern with uppercase letters matches
+/// case-sensitively, a lowercase pattern matches case-insensitively.
+#[test]
+fn file_picker_filter_is_case_sensitive_when_typed_uppercase() {
+    let mut app = app_with(PATHS);
+    app.enter_file_picker_mode();
+
+    // Uppercase SRC does not match lowercase paths.
+    type_filter(&mut app, "SRC");
+
+    assert!(app.file_picker_filtering());
+    assert!(listed(&app).is_empty());
+    assert_eq!(app.file_picker.selected_file_idx(), None);
+
+    // Lowercase src matches all paths under src/ case-insensitively.
+    app.file_picker_filter_clear_line();
+    type_filter(&mut app, "src");
+
+    let listed = listed(&app);
+    assert_eq!(
+        listed,
+        vec!["src/main.rs", "src/app/tree.rs", "src/ui/file_list.rs"]
+    );
+}
+
+/// `filtered_indices` returns character offsets into each matching path so
+/// the renderer can highlight matched segments.
+#[test]
+fn file_picker_filter_returns_match_positions() {
+    let mut app = app_with(&["src/main.rs", "README.md"]);
+    app.enter_file_picker_mode();
+
+    type_filter(&mut app, "main");
+
+    let filtered = app.file_picker.filtered_indices();
+    assert_eq!(filtered.len(), 1);
+    let (idx, positions) = &filtered[0];
+    assert_eq!(*idx, index_of(&app, "src/main.rs"));
+    // `main` matches at character offsets 4,5,6,7 in "src/main.rs"
+    assert_eq!(positions, &vec![4, 5, 6, 7]);
+}
+
+/// Match positions are reported for a long path that the renderer would
+/// truncate.
+#[test]
+fn file_picker_filter_match_positions_for_long_path() {
+    let long = "src/app/tree.rs";
+    let mut app = app_with(&[long, "README.md"]);
+    app.enter_file_picker_mode();
+
+    type_filter(&mut app, "tree");
+
+    let filtered = app.file_picker.filtered_indices();
+    assert_eq!(filtered.len(), 1);
+    let (idx, positions) = &filtered[0];
+    assert_eq!(*idx, index_of(&app, long));
+    // `tree` matches at character offsets 8,9,10,11 in "src/app/tree.rs"
+    assert_eq!(positions, &vec![8, 9, 10, 11]);
+}
+
+/// `Ctrl-w` deletes the previous word in the filter draft.
+#[test]
+fn file_picker_filter_delete_word_removes_previous_word() {
+    let mut app = app_with(PATHS);
+    app.enter_file_picker_mode();
+
+    type_filter(&mut app, "src main.rs");
+    handle_file_picker_action(&mut app, Action::DeleteWord);
+
+    assert_eq!(app.file_picker.draft.as_deref(), Some("src "));
+
+    // Deleting again removes the remaining word
+    handle_file_picker_action(&mut app, Action::DeleteWord);
+    assert_eq!(app.file_picker.draft.as_deref(), Some(""));
+}
+
+/// `filtered_indices()` caches its results per draft: repeated calls with
+/// the same draft return identical results without rescoring, and a draft
+/// change invalidates the cache.
+#[test]
+fn file_picker_filter_caches_results_per_draft() {
+    let mut app = app_with(PATHS);
+    app.enter_file_picker_mode();
+
+    type_filter(&mut app, "src");
+    let first = app.file_picker.filtered_indices().clone();
+
+    // Calling again with the same draft returns the cached results.
+    let again = app.file_picker.filtered_indices();
+    assert_eq!(first, again);
+
+    // Clearing the draft invalidates the cache and lists every candidate.
+    handle_file_picker_action(&mut app, Action::ClearLine);
+    let second = app.file_picker.filtered_indices();
+    assert_ne!(first, second);
+    assert_eq!(
+        second.len(),
+        app.file_picker.candidates.len(),
+        "empty draft lists all files"
+    );
+}
+
+/// Fuzzy matching ranks partial matches best-first by score, not by
+/// substring containment. nucleo-matcher ranks the contiguous "sm" in
+/// "tests/smoke.rs" higher than the gapped "s...m" in "src/main.rs".
+#[test]
+fn file_picker_filter_ranks_partial_fuzzy_match_first() {
+    let mut app = app_with(PATHS);
+    app.enter_file_picker_mode();
+
+    type_filter(&mut app, "sm");
+
+    let listed = listed(&app);
+    assert_eq!(listed, vec!["tests/smoke.rs", "src/main.rs"]);
+    assert_eq!(
+        app.file_picker.selected_file_idx(),
+        Some(index_of(&app, "tests/smoke.rs"))
     );
 }
 
