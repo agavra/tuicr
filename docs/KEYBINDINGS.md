@@ -53,7 +53,7 @@ files (`:set reviewed!`) apply. The diff's current file starts selected.
 |-----|--------|
 | `j` / `↓` | Select next file |
 | `k` / `↑` | Select previous file |
-| `/` | Open a fuzzy filter: as you type, paths are scored with fuzzy-matcher's matcher (case-insensitive unless you type uppercase) and ranked best-first; `↑` / `↓` move the selection, `Ctrl-w` deletes the previous word, `Enter` jumps to it and closes, `Esc` drops the filter and keeps the popup open |
+| `/` | Open a fuzzy filter: as you type, paths are scored with nucleo-matcher (case-insensitive unless you type uppercase) and ranked best-first; `↑` / `↓` move the selection, `Ctrl-w` deletes the previous word, `Enter` jumps to it and closes, `Esc` drops the filter and keeps the popup open |
 | `Enter` | Jump to the selected file, the same as `Enter` in the file tree (single-file view switches to it) |
 | `Esc` | Close without moving |
 

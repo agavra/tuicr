@@ -185,7 +185,7 @@ fn should_narrow_the_list_while_the_filter_is_typed() {
     );
 }
 
-/// fuzzy-matcher uses smart case: a pattern with uppercase letters matches
+/// nucleo-matcher uses smart case: a pattern with uppercase letters matches
 /// case-sensitively, a lowercase pattern matches case-insensitively.
 #[test]
 fn file_picker_filter_is_case_sensitive_when_typed_uppercase() {
@@ -288,8 +288,8 @@ fn file_picker_filter_caches_results_per_draft() {
 }
 
 /// Fuzzy matching ranks partial matches best-first by score, not by
-/// substring containment. Typing "sm" matches src/main.rs (s at 0, m
-/// at 4) and tests/smoke.rs (s at 4, m at 5), ranked best-first.
+/// substring containment. nucleo-matcher ranks the contiguous "sm" in
+/// "tests/smoke.rs" higher than the gapped "s...m" in "src/main.rs".
 #[test]
 fn file_picker_filter_ranks_partial_fuzzy_match_first() {
     let mut app = app_with(PATHS);
@@ -298,10 +298,10 @@ fn file_picker_filter_ranks_partial_fuzzy_match_first() {
     type_filter(&mut app, "sm");
 
     let listed = listed(&app);
-    assert_eq!(listed, vec!["src/main.rs", "tests/smoke.rs"]);
+    assert_eq!(listed, vec!["tests/smoke.rs", "src/main.rs"]);
     assert_eq!(
         app.file_picker.selected_file_idx(),
-        Some(index_of(&app, "src/main.rs"))
+        Some(index_of(&app, "tests/smoke.rs"))
     );
 }
 

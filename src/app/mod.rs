@@ -31,7 +31,8 @@ use crate::vcs::{
     ResolvedRevisionRange, RevisionDiffTarget, VcsBackend, VcsChangeStatus, VcsInfo, detect_vcs,
 };
 use crate::word_diff::ChangedRanges;
-use fuzzy_matcher::{FuzzyMatcher, skim::SkimMatcherV2};
+use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 const VISIBLE_COMMIT_COUNT: usize = 10;
 const COMMIT_PAGE_SIZE: usize = 10;
@@ -2141,9 +2142,10 @@ impl FilePickerState {
     ///
     /// With an empty draft every candidate is listed in its original order
     /// with empty match positions.
-    /// With a non-empty draft, each candidate is scored with fuzzy-matcher's
-    /// matcher (`SkimMatcherV2`); only matches survive, ranked best-first
-    /// (ties broken by original index for a stable order).
+    /// With a non-empty draft, each candidate is scored with nucleo-matcher
+    /// (smart case: uppercase in the draft matches case-sensitively, a
+    /// lowercase draft matches case-insensitively); only matches survive,
+    /// ranked best-first (ties broken by original index for a stable order).
     pub fn filtered_indices(&self) -> Vec<(usize, Vec<usize>)> {
         let needle = self.draft.as_deref().unwrap_or_default().trim().to_string();
         // Return cached results when the draft hasn't changed.
@@ -2157,15 +2159,30 @@ impl FilePickerState {
                 .map(|i| (i, Vec::new()))
                 .collect()
         } else {
-            let matcher = SkimMatcherV2::default();
-            let mut scored: Vec<(i64, usize, Vec<usize>)> = self
+            // Smart case via `CaseMatching::Smart`: case-sensitive once the
+            // draft contains an uppercase letter, case-insensitive otherwise.
+            // `Normalization::Smart` only normalizes when every character is
+            // already normalized, which is the common (ASCII) case for paths.
+            let atom = Atom::new(
+                &needle,
+                CaseMatching::Smart,
+                Normalization::Smart,
+                AtomKind::Fuzzy,
+                false,
+            );
+            let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+            let mut buf = Vec::new();
+            let mut scored: Vec<(u16, usize, Vec<usize>)> = self
                 .candidates
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, (_, path))| {
-                    matcher
-                        .fuzzy_indices(path, &needle)
-                        .map(|(score, positions)| (score, idx, positions))
+                    let mut indices = Vec::new();
+                    atom.indices(Utf32Str::new(path, &mut buf), &mut matcher, &mut indices)
+                        .map(|score| {
+                            let positions = indices.into_iter().map(|p| p as usize).collect();
+                            (score, idx, positions)
+                        })
                 })
                 .collect();
             scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
