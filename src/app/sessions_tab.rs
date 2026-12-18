@@ -145,6 +145,7 @@ mod tests {
             updated_at: Utc::now(),
             comment_count: 0,
             reviewed_count: 0,
+            has_review_marks: false,
             file_count: 1,
             anchor: "main".to_string(),
             active: false,

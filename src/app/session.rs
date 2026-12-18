@@ -459,6 +459,24 @@ impl App {
         })
     }
 
+    fn merge_external_marks<T: Ord + Clone>(
+        current: &mut std::collections::BTreeSet<T>,
+        base: Option<&std::collections::BTreeSet<T>>,
+        latest: &std::collections::BTreeSet<T>,
+    ) -> usize {
+        let empty = std::collections::BTreeSet::new();
+        let base = base.unwrap_or(&empty);
+        let removed = base
+            .difference(latest)
+            .filter(|key| current.remove(*key))
+            .count();
+        let added = latest
+            .difference(base)
+            .filter(|key| current.insert((*key).clone()))
+            .count();
+        removed + added
+    }
+
     pub(in crate::app) fn merge_external_session_changes(
         current: &mut ReviewSession,
         base: &ReviewSession,
@@ -473,8 +491,10 @@ impl App {
                 continue;
             }
 
+            // Files saved before content hashes have no hash to derive the flag from below.
             let base_reviewed = base.files.get(path).map(|review| review.reviewed);
             if let Some(current_review) = current.files.get_mut(path)
+                && current_review.content_hash.is_none()
                 && Some(current_review.reviewed) == base_reviewed
                 && current_review.reviewed != latest_review.reviewed
             {
@@ -485,6 +505,7 @@ impl App {
             // other session's mark instead of comparing against a missing one.
             if base_reviewed.is_none()
                 && let Some(current_review) = current.files.get_mut(path)
+                && current_review.content_hash.is_none()
                 && !current_review.reviewed
                 && latest_review.reviewed
             {
@@ -493,21 +514,18 @@ impl App {
             }
 
             if let Some(current_review) = current.files.get_mut(path) {
-                let empty = std::collections::BTreeSet::new();
-                let base_hunks = base
-                    .files
-                    .get(path)
-                    .map_or(&empty, |review| &review.reviewed_hunks);
-                for key in base_hunks.difference(&latest_review.reviewed_hunks) {
-                    if current_review.reviewed_hunks.remove(key) {
-                        changed += 1;
-                    }
-                }
-                for key in latest_review.reviewed_hunks.difference(base_hunks) {
-                    if current_review.reviewed_hunks.insert(key.clone()) {
-                        changed += 1;
-                    }
-                }
+                let base_review = base.files.get(path);
+                changed += Self::merge_external_marks(
+                    &mut current_review.reviewed_hunks,
+                    base_review.map(|review| &review.reviewed_hunks),
+                    &latest_review.reviewed_hunks,
+                );
+                changed += Self::merge_external_marks(
+                    &mut current_review.reviewed_diffs,
+                    base_review.map(|review| &review.reviewed_diffs),
+                    &latest_review.reviewed_diffs,
+                );
+                current_review.derive_reviewed_from_diffs();
             }
         }
 
@@ -1002,7 +1020,8 @@ impl App {
         (
             path,
             FileReview {
-                reviewed: unchanged_file && previous_review.reviewed,
+                reviewed: previous_review.is_diff_reviewed(file.content_hash),
+                reviewed_diffs: previous_review.reviewed_diffs.clone(),
                 reviewed_hunks,
                 file_comments,
                 line_comments,

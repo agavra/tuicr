@@ -276,7 +276,7 @@ fn should_select_first_visible_file_when_hiding_reviewed_files_at_startup() {
         .files
         .get_mut(&PathBuf::from("src/lib.rs"))
         .expect("registered file")
-        .reviewed = true;
+        .mark_reviewed();
     app.rebuild_annotations();
 
     app.init_show_reviewed(false);

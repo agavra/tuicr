@@ -174,3 +174,160 @@ fn should_merge_an_external_hunk_mark_and_keep_a_local_one() {
 
     assert_eq!(main_hunks(&current), vec!["external", "local"]);
 }
+
+#[test]
+fn should_merge_external_per_diff_marks_without_losing_local_ones() {
+    let path = PathBuf::from("src/main.rs");
+    let base = test_session();
+    let mut current = base.clone();
+    let mut latest = base.clone();
+    current.get_file_mut(&path).unwrap().toggle_diff_reviewed(1);
+    latest.get_file_mut(&path).unwrap().toggle_diff_reviewed(2);
+
+    let changed = App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert_eq!(changed, 1);
+    let marks: Vec<_> = current.files[&path]
+        .reviewed_diffs
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(marks, vec![1, 2]);
+}
+
+/// Another writer reloaded a newer diff (unmarked) of a file marked here:
+/// the whole-review flag must keep following this session's own diff.
+#[test]
+fn should_keep_the_whole_review_flag_in_step_with_per_diff_marks_after_merge() {
+    let path = PathBuf::from("src/main.rs");
+    let mut base = test_session();
+    base.get_file_mut(&path)
+        .unwrap()
+        .toggle_diff_reviewed(SOME_HASH);
+    let mut current = base.clone();
+    let mut latest = base.clone();
+    latest.add_file(path.clone(), FileStatus::Modified, SOME_HASH + 1);
+    assert!(!latest.is_file_reviewed(&path));
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(current.is_file_reviewed(&path));
+}
+
+/// The other writer marked its own, newer diff: that mark must not cover this
+/// session's diff.
+#[test]
+fn should_not_adopt_a_whole_review_flag_made_on_another_diff() {
+    let path = PathBuf::from("src/main.rs");
+    let base = test_session();
+    let mut current = base.clone();
+    let mut latest = base.clone();
+    latest.add_file(path.clone(), FileStatus::Modified, SOME_HASH + 1);
+    latest
+        .get_file_mut(&path)
+        .unwrap()
+        .toggle_diff_reviewed(SOME_HASH + 1);
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(!current.is_file_reviewed(&path));
+    assert!(current.files[&path].is_diff_reviewed(SOME_HASH + 1));
+}
+
+/// `test_session` with `src/main.rs` reviewed, as read from a file saved
+/// before `reviewed_diffs` existed.
+fn legacy_reviewed_session() -> ReviewSession {
+    let mut session = test_session();
+    session
+        .get_file_mut(&PathBuf::from("src/main.rs"))
+        .unwrap()
+        .reviewed = true;
+    let mut json = serde_json::to_value(&session).unwrap();
+    for file in json["files"].as_object_mut().unwrap().values_mut() {
+        file.as_object_mut().unwrap().remove("reviewed_diffs");
+    }
+    serde_json::from_value(json).unwrap()
+}
+
+/// #1028 review: a session saved before per-diff marks only holds the
+/// whole-review flag; a mark made on one commit must not drop it on save,
+/// which merges the session with the file on disk.
+#[test]
+fn should_keep_a_legacy_whole_review_mark_after_a_narrowed_mark_and_a_save() {
+    let path = PathBuf::from("src/main.rs");
+    let base = legacy_reviewed_session();
+    let mut current = base.clone();
+    let latest = base.clone();
+    current
+        .get_file_mut(&path)
+        .unwrap()
+        .toggle_diff_reviewed(SOME_HASH + 1);
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(current.is_file_reviewed(&path));
+    assert!(current.files[&path].is_diff_reviewed(SOME_HASH + 1));
+}
+
+/// #1028 review: the legacy mark must also survive a per-diff mark that
+/// arrives through an external edit, not only through `r`.
+#[test]
+fn should_keep_a_legacy_whole_review_mark_after_an_external_narrowed_mark() {
+    let path = PathBuf::from("src/main.rs");
+    let base = legacy_reviewed_session();
+    let mut current = base.clone();
+    let mut latest = base.clone();
+    latest
+        .files
+        .get_mut(&path)
+        .unwrap()
+        .reviewed_diffs
+        .insert(SOME_HASH + 1);
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(current.is_file_reviewed(&path));
+}
+
+/// `test_session` as read from a file saved before content hashes existed,
+/// which leaves `reviewed` nothing to be derived from.
+fn hashless_session(reviewed: bool) -> ReviewSession {
+    let mut json = serde_json::to_value(test_session()).unwrap();
+    for file in json["files"].as_object_mut().unwrap().values_mut() {
+        let file = file.as_object_mut().unwrap();
+        file.insert("reviewed".to_string(), reviewed.into());
+        file.remove("content_hash");
+        file.remove("reviewed_diffs");
+    }
+    serde_json::from_value(json).unwrap()
+}
+
+#[test]
+fn should_apply_an_external_clear_to_a_file_saved_without_a_content_hash() {
+    let path = PathBuf::from("src/main.rs");
+    let base = hashless_session(true);
+    let mut current = base.clone();
+    let mut latest = base.clone();
+    latest.clear_comments(ClearScope::CommentsAndReviewed);
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(!current.is_file_reviewed(&path));
+}
+
+#[test]
+fn should_adopt_an_external_mark_on_a_file_saved_without_a_content_hash() {
+    let path = PathBuf::from("src/main.rs");
+    let base = ReviewSession::new(
+        PathBuf::from("/repo"),
+        "abc1234".to_string(),
+        Some("main".to_string()),
+        SessionDiffSource::WorkingTree,
+    );
+    let mut current = hashless_session(false);
+    let latest = hashless_session(true);
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(current.is_file_reviewed(&path));
+}
