@@ -1073,7 +1073,7 @@ fn should_return_focus_to_the_diff_when_a_local_switch_hides_the_focused_pane() 
 /// Leaves the mark unsaved, as after a failed autosave.
 fn mark_first_file_without_saving(app: &mut App) {
     let path = app.diff_files[0].display_path().clone();
-    app.session.get_file_mut(&path).unwrap().reviewed = true;
+    app.session.get_file_mut(&path).unwrap().mark_reviewed();
     app.dirty = true;
 }
 

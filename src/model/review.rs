@@ -159,7 +159,9 @@ impl From<StoredFileReview> for FileReview {
         }
         Self {
             path: stored.path,
-            reviewed: stored.reviewed,
+            reviewed: stored
+                .content_hash
+                .map_or(stored.reviewed, |h| reviewed_diffs.contains(&h)),
             status: stored.status,
             file_comments: stored.file_comments,
             line_comments: stored.line_comments,
@@ -184,18 +186,14 @@ impl FileReview {
         }
     }
 
-    /// Sessions saved before `reviewed_diffs` existed only carry `reviewed`.
+    /// The set is the source of truth: loading moves a legacy `reviewed` flag into it.
     pub fn is_diff_reviewed(&self, content_hash: u64) -> bool {
         self.reviewed_diffs.contains(&content_hash)
-            || (self.reviewed && self.content_hash == Some(content_hash))
     }
 
-    /// The other side of a merge flagged `reviewed` against its own
-    /// `content_hash`; only sessions predating `reviewed_diffs` rely on the flag.
+    /// A merge brings in the other side's set, which `reviewed` must follow.
     pub fn derive_reviewed_from_diffs(&mut self) {
-        if let Some(content_hash) = self.content_hash
-            && !self.reviewed_diffs.is_empty()
-        {
+        if let Some(content_hash) = self.content_hash {
             self.reviewed = self.reviewed_diffs.contains(&content_hash);
         }
     }
@@ -211,6 +209,17 @@ impl FileReview {
             self.reviewed = reviewed;
         }
         reviewed
+    }
+
+    /// Tests mark the whole review's diff as `r` does, keeping `reviewed` and the set in step.
+    #[cfg(test)]
+    pub(crate) fn mark_reviewed(&mut self) {
+        let content_hash = self
+            .content_hash
+            .expect("a registered file has a content hash");
+        if !self.is_diff_reviewed(content_hash) {
+            self.toggle_diff_reviewed(content_hash);
+        }
     }
 
     pub fn comment_count(&self) -> usize {
@@ -358,8 +367,7 @@ impl ReviewSession {
         if let Some(review) = self.files.get_mut(&path) {
             let invalidated = Self::file_review_is_invalidated(review, content_hash);
             review.content_hash = Some(content_hash);
-            review.reviewed =
-                review.reviewed_diffs.contains(&content_hash) || (review.reviewed && !invalidated);
+            review.reviewed = review.reviewed_diffs.contains(&content_hash);
             return invalidated;
         }
         self.files
@@ -887,14 +895,16 @@ mod tests {
         session.add_file(path_a.clone(), FileStatus::Modified, SOME_HASH);
         session.add_file(path_b.clone(), FileStatus::Added, SOME_HASH);
 
-        session.get_file_mut(&path_a).unwrap().reviewed = true;
-        session.get_file_mut(&path_b).unwrap().reviewed = true;
+        session.get_file_mut(&path_a).unwrap().mark_reviewed();
+        session.get_file_mut(&path_b).unwrap().mark_reviewed();
 
         let (cleared, unreviewed) = session.clear_comments(ClearScope::CommentsAndReviewed);
         assert_eq!(cleared, 0);
         assert_eq!(unreviewed, 2);
         assert!(!session.is_file_reviewed(&path_a));
         assert!(!session.is_file_reviewed(&path_b));
+        assert!(!session.files[&path_a].is_diff_reviewed(SOME_HASH));
+        assert!(!session.files[&path_b].is_diff_reviewed(SOME_HASH));
     }
 
     #[test]
@@ -905,7 +915,7 @@ mod tests {
         session.add_file(reviewed.clone(), FileStatus::Modified, SOME_HASH);
         session.add_file(pending.clone(), FileStatus::Modified, SOME_HASH);
 
-        session.get_file_mut(&reviewed).unwrap().reviewed = true;
+        session.get_file_mut(&reviewed).unwrap().mark_reviewed();
 
         let (_, unreviewed) = session.clear_comments(ClearScope::CommentsAndReviewed);
         assert_eq!(unreviewed, 1);
@@ -917,7 +927,7 @@ mod tests {
         let path = PathBuf::from("src/lib.rs");
         session.add_file(path.clone(), FileStatus::Modified, SOME_HASH);
         let file = session.get_file_mut(&path).unwrap();
-        file.reviewed = true;
+        file.mark_reviewed();
         file.add_file_comment(Comment::new(
             "comment".to_string(),
             CommentType::from_id("note"),
@@ -933,6 +943,8 @@ mod tests {
         let (cleared, unreviewed) = session.clear_comments(ClearScope::CommentsAndReviewed);
         assert_eq!(cleared, 2);
         assert_eq!(unreviewed, 1);
+        assert!(!session.is_file_reviewed(&path));
+        session.add_file(path.clone(), FileStatus::Modified, SOME_HASH);
         assert!(!session.is_file_reviewed(&path));
     }
 
@@ -962,7 +974,7 @@ mod tests {
         let path = PathBuf::from("src/lib.rs");
         session.add_file(path.clone(), FileStatus::Modified, SOME_HASH);
         let file = session.get_file_mut(&path).unwrap();
-        file.reviewed = true;
+        file.mark_reviewed();
         file.add_file_comment(Comment::new(
             "comment".to_string(),
             CommentType::from_id("note"),
@@ -1028,16 +1040,37 @@ mod tests {
 
     #[test]
     fn should_read_a_legacy_reviewed_flag_as_a_mark_on_its_hash() {
-        let mut session = test_session();
-        let path = PathBuf::from("legacy.rs");
-        session.add_file(path.clone(), FileStatus::Modified, 100);
-        let review = session.get_file_mut(&path).unwrap();
-        review.reviewed = true;
+        let json = r#"{
+            "path": "legacy.rs",
+            "reviewed": true,
+            "status": "modified",
+            "file_comments": [],
+            "line_comments": {},
+            "content_hash": 100
+        }"#;
+        let mut review: FileReview = serde_json::from_str(json).unwrap();
 
         assert!(review.is_diff_reviewed(100));
         assert!(!review.is_diff_reviewed(200));
         assert!(!review.toggle_diff_reviewed(100));
         assert!(!review.reviewed);
+        assert!(review.reviewed_diffs.is_empty());
+    }
+
+    #[test]
+    fn should_load_a_file_whose_marks_hold_its_hash_as_reviewed() {
+        let json = r#"{
+            "path": "out_of_step.rs",
+            "reviewed": false,
+            "status": "modified",
+            "file_comments": [],
+            "line_comments": {},
+            "content_hash": 100,
+            "reviewed_diffs": [100]
+        }"#;
+        let review: FileReview = serde_json::from_str(json).unwrap();
+
+        assert!(review.reviewed);
     }
 
     #[test]
@@ -1062,7 +1095,7 @@ mod tests {
         let mut session = test_session();
         let path = PathBuf::from("stable.rs");
         session.add_file(path.clone(), FileStatus::Modified, 100);
-        session.get_file_mut(&path).unwrap().reviewed = true;
+        session.get_file_mut(&path).unwrap().mark_reviewed();
 
         let invalidated = session.add_file(path.clone(), FileStatus::Modified, 100);
         assert!(!invalidated);
@@ -1074,7 +1107,7 @@ mod tests {
         let mut session = test_session();
         let path = PathBuf::from("changed.rs");
         session.add_file(path.clone(), FileStatus::Modified, 100);
-        session.get_file_mut(&path).unwrap().reviewed = true;
+        session.get_file_mut(&path).unwrap().mark_reviewed();
 
         let invalidated = session.add_file(path.clone(), FileStatus::Modified, 200);
         assert!(invalidated);

@@ -603,7 +603,7 @@ mod tests {
                     vec![make_file("src/main.rs", vec![make_hunk(1, 20)])]
                 });
                 let mut review = FileReview::new(path.clone(), FileStatus::Modified, 0);
-                review.reviewed = true;
+                review.mark_reviewed();
                 let comments: Vec<_> = (0..3)
                     .map(|_| {
                         Comment::new_with_range(
@@ -1063,7 +1063,9 @@ mod tests {
                         .files
                         .get_mut(&path)
                         .expect("registered review file");
-                    review.reviewed = file_reviewed;
+                    if file_reviewed {
+                        review.mark_reviewed();
+                    }
                     review.reviewed_hunks.insert(hunk_key.clone());
                 }
                 app.rebuild_annotations();
@@ -1118,7 +1120,7 @@ mod tests {
                 .files
                 .get_mut(&path)
                 .expect("registered review file");
-            review.reviewed = true;
+            review.mark_reviewed();
             review.reviewed_hunks.insert(hunk_key.clone());
         }
         app.is_single_file_view = true;

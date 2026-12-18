@@ -325,7 +325,7 @@ fn should_stage_both_paths_of_reviewed_rename() {
     app.session
         .get_file_mut(&PathBuf::from("new.txt"))
         .unwrap()
-        .reviewed = true;
+        .mark_reviewed();
 
     app.stage_reviewed_files();
 
@@ -364,7 +364,7 @@ fn should_keep_wrap_preference_when_staging_empties_the_diff() {
     app.session
         .get_file_mut(&PathBuf::from("new.txt"))
         .unwrap()
-        .reviewed = true;
+        .mark_reviewed();
 
     app.stage_reviewed_files();
 
@@ -391,7 +391,7 @@ fn should_stage_only_destination_of_reviewed_copy() {
     app.session
         .get_file_mut(&PathBuf::from("new.txt"))
         .unwrap()
-        .reviewed = true;
+        .mark_reviewed();
 
     app.stage_reviewed_files();
 
@@ -732,7 +732,7 @@ fn should_preserve_dirty_state_and_external_comment_during_manual_reload() {
         .files
         .get_mut(initial_b.display_path())
         .expect("file should be registered")
-        .reviewed = true;
+        .mark_reviewed();
     app.dirty = true;
     let mut external =
         crate::persistence::storage::load_session(&path).expect("persisted session should load");
@@ -823,7 +823,7 @@ fn should_surface_persistence_failure_after_staging() {
         .files
         .get_mut(initial.display_path())
         .expect("file should be registered")
-        .reviewed = true;
+        .mark_reviewed();
     app.save_current_session_merging_external()
         .expect("initial session should save");
     reviews.fail_writes();
@@ -1247,7 +1247,7 @@ fn should_refresh_symbolic_revision_range_in_place() {
     app.session
         .get_file_mut(old.display_path())
         .expect("old file registered")
-        .reviewed = true;
+        .mark_reviewed();
     app.session.review_comments.push(crate::model::Comment::new(
         "keep me".to_string(),
         crate::model::CommentType::from_id("note"),

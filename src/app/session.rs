@@ -491,8 +491,10 @@ impl App {
                 continue;
             }
 
+            // Files saved before content hashes have no hash to derive the flag from below.
             let base_reviewed = base.files.get(path).map(|review| review.reviewed);
             if let Some(current_review) = current.files.get_mut(path)
+                && current_review.content_hash.is_none()
                 && Some(current_review.reviewed) == base_reviewed
                 && current_review.reviewed != latest_review.reviewed
             {
@@ -503,6 +505,7 @@ impl App {
             // other session's mark instead of comparing against a missing one.
             if base_reviewed.is_none()
                 && let Some(current_review) = current.files.get_mut(path)
+                && current_review.content_hash.is_none()
                 && !current_review.reviewed
                 && latest_review.reviewed
             {

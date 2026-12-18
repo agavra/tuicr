@@ -833,11 +833,11 @@ fn should_not_count_reviewed_session_files_outside_the_diff() {
     app.session
         .get_file_mut(&std::path::PathBuf::from("gone.rs"))
         .unwrap()
-        .reviewed = true;
+        .mark_reviewed();
     app.session
         .get_file_mut(&std::path::PathBuf::from("src/main.rs"))
         .unwrap()
-        .reviewed = true;
+        .mark_reviewed();
 
     assert_eq!(app.reviewed_count(), 1);
     assert_eq!(app.file_count(), 1);

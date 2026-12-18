@@ -412,7 +412,7 @@ mod tests {
             None,
         ));
         let path = PathBuf::from("src/main.rs");
-        session.files.get_mut(&path).unwrap().reviewed = true;
+        session.files.get_mut(&path).unwrap().mark_reviewed();
         let session_ref = store.save_review(&session).unwrap();
 
         let (cleared, unreviewed) = store
@@ -437,7 +437,7 @@ mod tests {
             None,
         ));
         let path = PathBuf::from("src/main.rs");
-        session.files.get_mut(&path).unwrap().reviewed = true;
+        session.files.get_mut(&path).unwrap().mark_reviewed();
         let session_ref = store.save_review(&session).unwrap();
 
         let (cleared, unreviewed) = store
@@ -449,6 +449,7 @@ mod tests {
         let loaded = store.get_review(&session_ref).unwrap();
         assert!(loaded.review_comments.is_empty());
         assert!(!loaded.files.get(&path).unwrap().reviewed);
+        assert!(!loaded.files.get(&path).unwrap().is_diff_reviewed(0));
     }
 
     #[test]

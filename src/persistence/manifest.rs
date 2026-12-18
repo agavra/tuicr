@@ -608,7 +608,7 @@ mod tests {
         session
             .get_file_mut(&PathBuf::from("src/a.rs"))
             .unwrap()
-            .reviewed = true;
+            .mark_reviewed();
 
         let relative = PathBuf::from("local/abcd/foo/bar/main/worktree.json");
         let entry = entry_from_session(&session, relative.clone(), "main".to_string());

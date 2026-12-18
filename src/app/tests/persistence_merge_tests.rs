@@ -288,3 +288,46 @@ fn should_keep_a_legacy_whole_review_mark_after_an_external_narrowed_mark() {
 
     assert!(current.is_file_reviewed(&path));
 }
+
+/// `test_session` as read from a file saved before content hashes existed,
+/// which leaves `reviewed` nothing to be derived from.
+fn hashless_session(reviewed: bool) -> ReviewSession {
+    let mut json = serde_json::to_value(test_session()).unwrap();
+    for file in json["files"].as_object_mut().unwrap().values_mut() {
+        let file = file.as_object_mut().unwrap();
+        file.insert("reviewed".to_string(), reviewed.into());
+        file.remove("content_hash");
+        file.remove("reviewed_diffs");
+    }
+    serde_json::from_value(json).unwrap()
+}
+
+#[test]
+fn should_apply_an_external_clear_to_a_file_saved_without_a_content_hash() {
+    let path = PathBuf::from("src/main.rs");
+    let base = hashless_session(true);
+    let mut current = base.clone();
+    let mut latest = base.clone();
+    latest.clear_comments(ClearScope::CommentsAndReviewed);
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(!current.is_file_reviewed(&path));
+}
+
+#[test]
+fn should_adopt_an_external_mark_on_a_file_saved_without_a_content_hash() {
+    let path = PathBuf::from("src/main.rs");
+    let base = ReviewSession::new(
+        PathBuf::from("/repo"),
+        "abc1234".to_string(),
+        Some("main".to_string()),
+        SessionDiffSource::WorkingTree,
+    );
+    let mut current = hashless_session(false);
+    let latest = hashless_session(true);
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(current.is_file_reviewed(&path));
+}
