@@ -4690,6 +4690,103 @@ fn should_list_local_commits_after_entering_pr_mode() {
     );
 }
 
+/// The selector's tab strip row as text, drawn with the selector open on
+/// the Local tab.
+fn local_tab_strip(app: &mut App) -> String {
+    assert_eq!(app.input_mode, InputMode::CommitSelect);
+    assert_eq!(app.target_tab, TargetTab::Local);
+    let backend = ratatui::backend::TestBackend::new(120, 24);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| crate::ui::render(frame, app))
+        .expect("draw frame");
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area.width)
+        .map(|x| buffer[(x, 0)].symbol().to_string())
+        .collect()
+}
+
+/// A checkout app on `local-work` that has opened PR #42 (head `feat`).
+fn app_in_pr_mode_on_local_branch() -> (App, tempfile::TempDir, TestReviewsDir) {
+    let reviews = TestReviewsDir::new();
+    let dir = tempfile::tempdir().expect("failed to create test repo dir");
+    let commits = vec![CommitInfo {
+        id: "c1".to_string(),
+        short_id: "c1".to_string(),
+        branch_name: None,
+        summary: "first".to_string(),
+        body: None,
+        author: "a".to_string(),
+        time: chrono::Utc::now(),
+    }];
+    let mut app = build_app_rooted(dir.path().to_path_buf(), commits, None);
+    app.vcs_info.branch_name = Some("local-work".to_string());
+    let backend = Box::new(FakeForgeBackend::open_pr_details(
+        test_pr_details(42, "first"),
+        crate::forge::github::gh::tests_fixture::SIMPLE_PATCH.to_string(),
+    ));
+    app.open_pr_with_backend(&sample_pr(42, "first"), backend, None)
+        .unwrap();
+    (app, dir, reviews)
+}
+
+#[test]
+fn should_show_checkout_vcs_on_local_tab_in_local_mode() {
+    // given a local-mode app on `main`
+    let mut app = build_app_full(Vec::new(), None);
+    app.enter_target_selector(TargetTab::Sessions).unwrap();
+    app.target_tab = TargetTab::Local;
+
+    // when the Local tab is drawn
+    let strip = local_tab_strip(&mut app);
+
+    // then its chip names the checkout
+    assert_eq!(app.local_vcs_info().unwrap().vcs_type, VcsType::Git);
+    assert!(strip.contains(" git:main "), "strip: {strip:?}");
+}
+
+/// PR mode swaps `vcs_info` for the PR's virtual `file:` info; the Local tab
+/// describes the parked checkout instead.
+#[test]
+fn should_show_parked_checkout_vcs_on_local_tab_in_pr_mode() {
+    // given a PR opened from a checkout on `local-work`
+    let (mut app, _dir, _reviews) = app_in_pr_mode_on_local_branch();
+    assert_eq!(app.vcs_info.vcs_type, VcsType::File);
+    app.enter_target_selector(TargetTab::Local).unwrap();
+
+    // when the Local tab is drawn
+    let strip = local_tab_strip(&mut app);
+
+    // then its chip names the checkout, not the PR head
+    let info = app.local_vcs_info().unwrap();
+    assert_eq!(info.vcs_type, VcsType::Git);
+    assert_eq!(info.branch_name.as_deref(), Some("local-work"));
+    assert!(strip.contains(" git:local-work "), "strip: {strip:?}");
+    assert!(!strip.contains("file:"), "strip: {strip:?}");
+}
+
+/// With no checkout parked (`tuicr pr` outside a local checkout) the chip is
+/// empty rather than describing the PR's virtual backend.
+#[test]
+fn should_show_no_vcs_chip_on_local_tab_in_pr_mode_without_checkout() {
+    // given a PR app with nothing parked and no checkout to reopen
+    let (mut app, _dir, _reviews) = app_in_pr_mode_on_local_branch();
+    app.parked_vcs = None;
+    app.local_repo_root = None;
+
+    // when the selector is opened (on Sessions: there are no local targets)
+    // and switched to the Local tab
+    app.enter_target_selector(TargetTab::Sessions).unwrap();
+    app.target_tab = TargetTab::Local;
+    assert!(app.local_vcs_info().is_none());
+    let strip = local_tab_strip(&mut app);
+
+    // then no VCS chip is drawn
+    assert!(!strip.contains("file:"), "strip: {strip:?}");
+    assert!(!strip.contains("git:"), "strip: {strip:?}");
+    assert!(strip.contains("Sessions"), "strip: {strip:?}");
+}
+
 /// A local load that finds nothing leaves the PR on screen with its own
 /// backend; one that succeeds leaves PR mode with the checkout's backend.
 #[test]
