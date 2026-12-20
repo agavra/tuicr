@@ -456,7 +456,8 @@ impl App {
         let base_sha = current.base_sha.clone();
         let forge_options = self.forge_backend_options;
         std::thread::spawn(move || {
-            let backend = create_forge_backend(&repository, local_checkout, forge_options);
+            let backend =
+                crate::forge::create_forge_backend(&repository, local_checkout, forge_options);
             let details = crate::forge::traits::PullRequestDetails {
                 repository: repository.clone(),
                 number: pr_number,
@@ -617,7 +618,8 @@ impl App {
         let pr_number = current.key.number;
         let forge_options = self.forge_backend_options;
         std::thread::spawn(move || {
-            let backend = create_forge_backend(&repository, local_checkout, forge_options);
+            let backend =
+                crate::forge::create_forge_backend(&repository, local_checkout, forge_options);
             let target =
                 PullRequestTarget::with_repository(repository, pr_number, pr_number.to_string());
             let outcome = fetch_pr_data(backend.as_ref(), target).map_err(|e| e.to_string());
@@ -697,7 +699,7 @@ impl App {
         if head_changed {
             let details_for_threads = opened.details.clone();
             let opened = self.opened_pr_with_new_head_session(opened)?;
-            let backend = create_forge_backend(
+            let backend = crate::forge::create_forge_backend(
                 &request.repository,
                 local_checkout.clone(),
                 self.forge_backend_options,
@@ -865,7 +867,7 @@ impl App {
             .forge_backend
             .as_deref()
             .and_then(|backend| backend.local_checkout_path());
-        let backend = create_forge_backend(
+        let backend = crate::forge::create_forge_backend(
             &current.key.repository,
             local_checkout.clone(),
             self.forge_backend_options,
@@ -993,7 +995,7 @@ impl App {
                 let runner = SystemGhRunner;
                 resolve_canonical_repository(&origin, override_repo.as_ref(), &runner)
             };
-            let backend = create_forge_backend(&canonical, None, forge_options);
+            let backend = crate::forge::create_forge_backend(&canonical, None, forge_options);
             query.repository = canonical.clone();
             let result = backend
                 .list_pull_requests(query)
@@ -1016,7 +1018,8 @@ impl App {
         let forge_options = self.forge_backend_options;
         let query = self.pr_list_query(repository, scope, already_loaded);
         std::thread::spawn(move || {
-            let backend = create_forge_backend(&query.repository, None, forge_options);
+            let backend =
+                crate::forge::create_forge_backend(&query.repository, None, forge_options);
             let result = backend
                 .list_pull_requests(query)
                 .map(|page| (page.pull_requests, page.has_more))
@@ -1197,7 +1200,8 @@ impl App {
         let local_checkout = self.local_checkout_for(repository);
         let forge_options = self.forge_backend_options;
         std::thread::spawn(move || {
-            let backend = create_forge_backend(&summary_repo, local_checkout, forge_options);
+            let backend =
+                crate::forge::create_forge_backend(&summary_repo, local_checkout, forge_options);
             let target =
                 PullRequestTarget::with_repository(summary_repo, pr_number, pr_number.to_string());
             let outcome = fetch_pr_data(backend.as_ref(), target).map_err(|e| e.to_string());
@@ -1285,7 +1289,7 @@ impl App {
         )?;
         self.seed_configured_visibility(&mut opened.session);
         let opened = Self::opened_pr_with_persisted_session(opened)?;
-        let backend = create_forge_backend(
+        let backend = crate::forge::create_forge_backend(
             &request.repository,
             local_checkout.clone(),
             self.forge_backend_options,
@@ -1326,7 +1330,8 @@ impl App {
         let forge_options = self.forge_backend_options;
 
         std::thread::spawn(move || {
-            let backend = create_forge_backend(&repository, local_checkout, forge_options);
+            let backend =
+                crate::forge::create_forge_backend(&repository, local_checkout, forge_options);
             let threads = backend
                 .list_review_threads(&details_clone)
                 .map_err(|e| e.to_string());
@@ -1583,7 +1588,11 @@ impl App {
 
         let forge_options = self.forge_backend_options;
         std::thread::spawn(move || {
-            let backend = create_forge_backend(&details.repository, local_checkout, forge_options);
+            let backend = crate::forge::create_forge_backend(
+                &details.repository,
+                local_checkout,
+                forge_options,
+            );
             let result = backend
                 .delete_draft_comment(&details, &comment_id)
                 .map_err(|e| e.to_string());
@@ -1706,7 +1715,11 @@ impl App {
 
         let forge_options = self.forge_backend_options;
         std::thread::spawn(move || {
-            let backend = create_forge_backend(&details.repository, local_checkout, forge_options);
+            let backend = crate::forge::create_forge_backend(
+                &details.repository,
+                local_checkout,
+                forge_options,
+            );
             let result = backend
                 .set_draft_state(&details, draft)
                 .map_err(|e| e.to_string());

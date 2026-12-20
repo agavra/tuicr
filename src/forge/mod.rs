@@ -25,13 +25,24 @@ use std::path::{Path, PathBuf};
 use git2::Repository;
 
 use crate::error::{Result, TuicrError};
-use crate::forge::azure::az::parse_azure_remote_url;
-use crate::forge::bitbucket::bkt::parse_bitbucket_remote_url;
-use crate::forge::gerrit::api::parse_gerrit_remote_url;
-use crate::forge::gitea::tea::parse_gitea_remote_url;
-use crate::forge::github::gh::parse_github_remote_url;
-use crate::forge::gitlab::glab::{parse_gitlab_remote_url, parse_gitlab_remote_url_by_hostname};
-use crate::forge::traits::ForgeRepository;
+use crate::forge::azure::AzureDevOpsBackend;
+use crate::forge::azure::az::{parse_azure_remote_url, parse_pull_request_target_azure};
+use crate::forge::bitbucket::BitbucketBktBackend;
+use crate::forge::bitbucket::bkt::{
+    parse_bitbucket_remote_url, parse_pull_request_target_bitbucket,
+};
+use crate::forge::gerrit::GerritBackend;
+use crate::forge::gerrit::api::{parse_gerrit_remote_url, parse_pull_request_target_gerrit};
+use crate::forge::gitea::GiteaTeaBackend;
+use crate::forge::gitea::tea::{parse_gitea_remote_url, parse_pull_request_target_gitea};
+use crate::forge::github::gh::{
+    GitHubGhBackend, parse_github_remote_url, parse_pull_request_target,
+};
+use crate::forge::gitlab::GitLabGlabBackend;
+use crate::forge::gitlab::glab::{
+    parse_gitlab_remote_url, parse_gitlab_remote_url_by_hostname, parse_pull_request_target_gitlab,
+};
+use crate::forge::traits::{ForgeBackend, ForgeKind, ForgeRepository, PullRequestTarget};
 use crate::vcs::VcsBackend;
 
 /// Run two independent forge requests at the same time and return both
@@ -442,6 +453,91 @@ pub fn local_checkout_for_repo(root: &Path, target_repo: &ForgeRepository) -> Op
         .iter()
         .any(|url| parse_any_remote_url(url).as_ref() == Some(target_repo))
         .then(|| root.to_path_buf())
+}
+
+/// Parse a `tuicr pr` target with every forge's parser, first match wins.
+///
+/// Bitbucket first: its URL shape (`/pull-requests/<n>`) is distinct, and the
+/// GitHub parser would otherwise claim the host. Gitea next: its `/pulls/<n>`
+/// URL differs from GitHub's singular `/pull/<n>`, but only the Gitea parser
+/// knows which self-hosted hosts are Gitea, and it must see a host-qualified
+/// `host/owner/repo#N` before GitHub's parser claims it. GitHub then handles
+/// numeric / `owner/repo#N` / GitHub URLs, GitLab handles
+/// `/-/merge_requests/<n>`, and the Azure (`/pullrequest/<n>`) and Gerrit
+/// (`/c/<project>/+/<n>`) URL shapes fall through last.
+pub fn parse_any_pull_request_target(target: &str) -> Result<PullRequestTarget> {
+    parse_pull_request_target_bitbucket(target)
+        .or_else(|_| parse_pull_request_target_gitea(target))
+        .or_else(|_| parse_pull_request_target(target))
+        .or_else(|_| parse_pull_request_target_gitlab(target))
+        .or_else(|_| parse_pull_request_target_azure(target))
+        .or_else(|_| parse_pull_request_target_gerrit(target))
+}
+
+/// Settings every forge backend is created with, taken from the config.
+///
+/// Backends are built in many places, mostly inside background threads, so
+/// this travels as one `Copy` value rather than as loose arguments. A backend
+/// uses the fields that apply to it and ignores the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForgeBackendOptions {
+    /// Whether pull-request CI checks are fetched and rendered.
+    pub show_pr_checks: bool,
+    /// Whether pull-request conversation comments are fetched and rendered.
+    pub show_pr_comments: bool,
+    /// `per_page` for GitLab's merge request diff (`[forge]
+    /// gitlab_diff_page_size`).
+    pub gitlab_diff_page_size: usize,
+}
+
+impl Default for ForgeBackendOptions {
+    fn default() -> Self {
+        Self {
+            show_pr_checks: false,
+            show_pr_comments: true,
+            gitlab_diff_page_size: crate::config::DEFAULT_GITLAB_DIFF_PAGE_SIZE,
+        }
+    }
+}
+
+/// Create a forge backend for the given repository.
+/// Routes to the GitHub backend (via `gh`), the GitLab backend (via `glab`),
+/// the Gitea backend (via `tea`), the Bitbucket Cloud backend (via `bkt`),
+/// the Azure DevOps backend (via `az`), or the Gerrit backend (REST, no CLI)
+/// based on `repo.kind`.
+pub fn create_forge_backend(
+    repo: &ForgeRepository,
+    local_checkout: Option<PathBuf>,
+    options: ForgeBackendOptions,
+) -> Box<dyn ForgeBackend + Sync> {
+    match repo.kind {
+        ForgeKind::GitHub => Box::new(
+            GitHubGhBackend::new(Some(repo.clone()))
+                .with_local_checkout(local_checkout)
+                .with_pr_checks(options.show_pr_checks)
+                .with_pr_comments(options.show_pr_comments),
+        ),
+        ForgeKind::GitLab => Box::new(
+            GitLabGlabBackend::new(Some(repo.clone()))
+                .with_local_checkout(local_checkout)
+                .with_diff_page_size(options.gitlab_diff_page_size),
+        ),
+        ForgeKind::Gitea => Box::new(
+            GiteaTeaBackend::new(Some(repo.clone()))
+                .with_local_checkout(local_checkout)
+                .with_pr_checks(options.show_pr_checks)
+                .with_pr_comments(options.show_pr_comments),
+        ),
+        ForgeKind::Bitbucket => Box::new(
+            BitbucketBktBackend::new(Some(repo.clone())).with_local_checkout(local_checkout),
+        ),
+        ForgeKind::AzureDevOps => Box::new(
+            AzureDevOpsBackend::new(Some(repo.clone())).with_local_checkout(local_checkout),
+        ),
+        ForgeKind::Gerrit => {
+            Box::new(GerritBackend::new(Some(repo.clone())).with_local_checkout(local_checkout))
+        }
+    }
 }
 
 /// Serializes tests that point `GIT_SSH_COMMAND` at a stub transport.
@@ -916,5 +1012,83 @@ mod tests {
         let names: Vec<String> = remotes(&dir).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["origin", "up"]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The `(kind, host, number)` `parse_any_pull_request_target` resolves
+    /// `target` to.
+    fn parsed_pr(target: &str) -> (ForgeKind, String, u64) {
+        let parsed = parse_any_pull_request_target(target).expect(target);
+        let repo = parsed.repository.expect(target);
+        (repo.kind, repo.host, parsed.number)
+    }
+
+    #[test]
+    fn parse_any_pull_request_target_routes_bitbucket_pull_requests_url() {
+        assert_eq!(
+            parsed_pr("https://bitbucket.org/ws/repo/pull-requests/3"),
+            (ForgeKind::Bitbucket, "bitbucket.org".to_string(), 3)
+        );
+    }
+
+    // GitLab's parser also accepts `owner/repo#N` and `host/owner/repo#N`, so
+    // the Gitea and GitHub parsers must run before it (ordering pins).
+    #[test]
+    fn parse_any_pull_request_target_routes_gitea_targets_before_gitlab() {
+        assert_eq!(
+            parsed_pr("gitea.example.com/owner/repo#5"),
+            (ForgeKind::Gitea, "gitea.example.com".to_string(), 5)
+        );
+        assert_eq!(
+            parsed_pr("https://codeberg.org/owner/repo/pulls/9"),
+            (ForgeKind::Gitea, "codeberg.org".to_string(), 9)
+        );
+    }
+
+    #[test]
+    fn parse_any_pull_request_target_routes_github_targets_before_gitlab() {
+        assert_eq!(
+            parsed_pr("owner/repo#2"),
+            (ForgeKind::GitHub, "github.com".to_string(), 2)
+        );
+        assert_eq!(
+            parsed_pr("https://github.com/owner/repo/pull/1"),
+            (ForgeKind::GitHub, "github.com".to_string(), 1)
+        );
+    }
+
+    #[test]
+    fn parse_any_pull_request_target_bare_number_has_no_repository() {
+        let parsed = parse_any_pull_request_target("125").unwrap();
+        assert_eq!(parsed.number, 125);
+        assert_eq!(parsed.repository, None);
+    }
+
+    #[test]
+    fn parse_any_pull_request_target_routes_gitlab_merge_request() {
+        assert_eq!(
+            parsed_pr("https://gitlab.com/group/project/-/merge_requests/4"),
+            (ForgeKind::GitLab, "gitlab.com".to_string(), 4)
+        );
+    }
+
+    #[test]
+    fn parse_any_pull_request_target_routes_azure_pull_request() {
+        assert_eq!(
+            parsed_pr("https://dev.azure.com/org/project/_git/repo/pullrequest/7"),
+            (ForgeKind::AzureDevOps, "dev.azure.com".to_string(), 7)
+        );
+    }
+
+    #[test]
+    fn parse_any_pull_request_target_routes_gerrit_change() {
+        assert_eq!(
+            parsed_pr("https://gerrit.example.com/c/platform/base/+/42"),
+            (ForgeKind::Gerrit, "gerrit.example.com".to_string(), 42)
+        );
+    }
+
+    #[test]
+    fn parse_any_pull_request_target_rejects_unrecognized_target() {
+        assert!(parse_any_pull_request_target("not a target").is_err());
     }
 }
