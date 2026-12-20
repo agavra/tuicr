@@ -1,4 +1,5 @@
 use super::*;
+use crate::forge::traits::ForgeKind;
 use crate::ui::text_utils::SearchPattern;
 use std::borrow::Cow;
 
@@ -263,11 +264,14 @@ impl App {
         let Some(thread) = self.forge_review_threads.get(thread_idx) else {
             return false;
         };
-        needle.is_match(&format!("github {}", thread.path))
-            || thread
-                .comments
-                .iter()
-                .any(|comment| needle.is_match(&comment.body))
+        needle.is_match(&format!(
+            "{} {}",
+            self.forge_kind().map_or("forge", ForgeKind::badge_label),
+            thread.path
+        )) || thread
+            .comments
+            .iter()
+            .any(|comment| needle.is_match(&comment.body))
     }
 
     pub fn clear_search_highlight(&mut self) {
@@ -340,7 +344,11 @@ impl App {
             AnnotatedLine::RemoteReviewSummaryLine { summary_idx } => {
                 let summary = self.forge_review_summaries.get(*summary_idx)?;
                 let author = summary.author.as_deref().unwrap_or("unknown");
-                Some(Cow::Owned(format!("github @{author} {}", summary.body)))
+                Some(Cow::Owned(format!(
+                    "{} @{author} {}",
+                    self.forge_kind().map_or("forge", ForgeKind::badge_label),
+                    summary.body
+                )))
             }
             AnnotatedLine::FileHeader { file_idx } => {
                 let file = self.diff_files.get(*file_idx)?;

@@ -316,3 +316,112 @@ fn should_clamp_counter_to_one_when_cursor_is_above_the_first_match() {
 
     assert_eq!(app.search_match_position(), Some((1, 2)));
 }
+
+fn forge_app(repository: crate::forge::traits::ForgeRepository) -> App {
+    use crate::forge::remote_comments::{
+        RemoteCommentSide, RemoteReviewComment, RemoteReviewState, RemoteReviewSummary,
+        RemoteReviewThread,
+    };
+    use crate::forge::traits::PrSessionKey;
+    let mut app = app_with(vec![file("a.rs", &["plain line", "tail"])]);
+    app.diff_source = DiffSource::PullRequest(Box::new(PullRequestDiffSource {
+        key: PrSessionKey::new(repository, 1, "head"),
+        base_sha: "base".into(),
+        title: String::new(),
+        url: String::new(),
+        head_ref_name: String::new(),
+        base_ref_name: String::new(),
+        state: "OPEN".into(),
+        closed: false,
+        merged: false,
+    }));
+    app.forge_review_threads = vec![RemoteReviewThread {
+        id: "T1".into(),
+        path: "a.rs".into(),
+        line: Some(1),
+        side: RemoteCommentSide::Right,
+        is_resolved: false,
+        is_outdated: false,
+        comments: vec![RemoteReviewComment {
+            id: "C1".into(),
+            author: Some("alice".into()),
+            body: "thread body".into(),
+            url: "https://example.com/c1".into(),
+            ..Default::default()
+        }],
+    }];
+    app.forge_review_summaries = vec![RemoteReviewSummary {
+        id: "R1".into(),
+        author: Some("bob".into()),
+        body: "Overall LGTM".into(),
+        state: RemoteReviewState::Commented,
+        created_at: None,
+        url: "https://example.com/r1".into(),
+    }];
+    app.rebuild_annotations();
+    app
+}
+
+fn matched_annotations(app: &App) -> Vec<&'static str> {
+    app.search_matches
+        .iter()
+        .filter_map(|&idx| match app.line_annotations.get(idx)? {
+            AnnotatedLine::RemoteThreadLine { .. } => Some("thread"),
+            AnnotatedLine::RemoteReviewSummaryLine { .. } => Some("summary"),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn should_match_remote_thread_and_review_summary_by_the_gitlab_badge() {
+    let mut app = forge_app(crate::forge::traits::ForgeRepository::gitlab(
+        "gitlab.com",
+        "octo",
+        "demo",
+    ));
+
+    assert!(search(&mut app, "gitlab a\\.rs"));
+    let kinds = matched_annotations(&app);
+    assert!(kinds.contains(&"thread"), "{kinds:?}");
+    assert!(!kinds.contains(&"summary"), "{kinds:?}");
+
+    assert!(search(&mut app, "gitlab @bob"));
+    let kinds = matched_annotations(&app);
+    assert!(
+        !kinds.is_empty() && kinds.iter().all(|kind| *kind == "summary"),
+        "{kinds:?}"
+    );
+}
+
+#[test]
+fn should_not_match_a_gitlab_remote_thread_or_review_summary_by_the_github_badge() {
+    let mut app = forge_app(crate::forge::traits::ForgeRepository::gitlab(
+        "gitlab.com",
+        "octo",
+        "demo",
+    ));
+
+    assert!(!search(&mut app, "github a\\.rs"));
+    assert!(!search(&mut app, "github @bob"));
+    assert!(app.search_matches.is_empty());
+}
+
+#[test]
+fn should_match_remote_thread_and_review_summary_by_the_github_badge_on_github() {
+    let mut app = forge_app(crate::forge::traits::ForgeRepository::github(
+        "github.com",
+        "octo",
+        "demo",
+    ));
+
+    assert!(search(&mut app, "github a\\.rs"));
+    assert!(matched_annotations(&app).contains(&"thread"));
+    assert!(search(&mut app, "github @bob"));
+    let kinds = matched_annotations(&app);
+    assert!(
+        !kinds.is_empty() && kinds.iter().all(|kind| *kind == "summary"),
+        "{kinds:?}"
+    );
+    assert!(!search(&mut app, "gitlab a\\.rs"));
+}
