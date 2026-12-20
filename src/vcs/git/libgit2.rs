@@ -127,6 +127,18 @@ impl VcsBackend for Libgit2Backend {
         true
     }
 
+    fn resolve_revision_draft_paths(&self, paths: &[String]) -> Result<Vec<PathBuf>> {
+        super::drafts::resolve_paths(&self.info.root_path, paths)
+    }
+
+    fn load_revision_draft_diff(
+        &self,
+        paths: &[PathBuf],
+        highlighter: &SyntaxHighlighter,
+    ) -> Result<Vec<DiffFile>> {
+        super::drafts::load_diff(&self.info.root_path, paths, highlighter)
+    }
+
     fn supports_sparse_checkout(&self) -> bool {
         false
     }

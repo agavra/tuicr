@@ -3,13 +3,19 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::error::Result;
+use crate::error::{Result, TuicrError};
 use crate::model::{DiffFile, DiffLine, FileStatus};
 use crate::syntax::SyntaxHighlighter;
 
 /// Extensions whose whitespace is ignored by the built-in auto table.
 pub(crate) const AUTO_IGNORE_WHITESPACE_EXTENSIONS: &[&str] =
     &["json", "js", "jsx", "mjs", "cjs", "ts", "tsx", "rs"];
+
+/// The error for `-r … --file` on a backend without revision drafts
+/// ([`VcsBackend::supports_revision_drafts`] is `false`).
+pub(crate) fn revision_drafts_unsupported() -> TuicrError {
+    TuicrError::InvalidInput("--file with --revisions requires a Git checkout".into())
+}
 
 /// Information about the VCS type
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,8 +352,33 @@ pub trait VcsBackend: Send {
 
     /// Whether `-r … --file` drafts (uncommitted files layered on a revision
     /// range) are supported. Only Git implements them today.
+    ///
+    /// Startup checks this before resolving the revision range, so an
+    /// unsupported backend reports [`revision_drafts_unsupported`] ahead of
+    /// any revision or draft path error. Backends returning `true` must
+    /// implement [`Self::resolve_revision_draft_paths`] and
+    /// [`Self::load_revision_draft_diff`].
     fn supports_revision_drafts(&self) -> bool {
         false
+    }
+
+    /// Resolve `-r … --file` draft paths, given as typed on the command line
+    /// (relative to the invocation directory), to deduplicated
+    /// checkout-relative paths for diff rendering, session anchors and
+    /// reloads. Rejects paths outside the checkout and non-regular files.
+    fn resolve_revision_draft_paths(&self, _paths: &[String]) -> Result<Vec<PathBuf>> {
+        Err(revision_drafts_unsupported())
+    }
+
+    /// Load the `-r … --file` drafts previously returned by
+    /// [`Self::resolve_revision_draft_paths`] as added-file diffs, re-checking
+    /// that each is still an untracked regular file inside the checkout.
+    fn load_revision_draft_diff(
+        &self,
+        _paths: &[PathBuf],
+        _highlighter: &SyntaxHighlighter,
+    ) -> Result<Vec<DiffFile>> {
+        Err(revision_drafts_unsupported())
     }
 
     /// Get the working tree diff (staged + unstaged changes)
@@ -467,6 +498,25 @@ pub trait VcsBackend: Send {
             "Staging not supported for this VCS".into(),
         ))
     }
+}
+
+/// Asserts that `backend` keeps the default `-r … --file` draft behaviour:
+/// no support, and both draft entry points fail with
+/// [`revision_drafts_unsupported`].
+#[cfg(test)]
+pub(crate) fn assert_revision_drafts_unsupported(backend: &dyn VcsBackend) {
+    let expected = revision_drafts_unsupported().to_string();
+    assert!(!backend.supports_revision_drafts());
+    let err = backend
+        .resolve_revision_draft_paths(&["notes.md".to_owned()])
+        .unwrap_err();
+    assert!(matches!(err, TuicrError::InvalidInput(_)), "{err:?}");
+    assert_eq!(err.to_string(), expected);
+    let err = backend
+        .load_revision_draft_diff(&[PathBuf::from("notes.md")], &SyntaxHighlighter::default())
+        .unwrap_err();
+    assert!(matches!(err, TuicrError::InvalidInput(_)), "{err:?}");
+    assert_eq!(err.to_string(), expected);
 }
 
 #[cfg(test)]

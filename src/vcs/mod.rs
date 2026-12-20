@@ -30,6 +30,7 @@ pub use git::{GitBackend, GitBackendPreference};
 pub use hg::HgBackend;
 pub use jj::JjBackend;
 pub use pr_noop::PrNoopVcs;
+pub(crate) use traits::revision_drafts_unsupported;
 pub use traits::{
     ChangeKind, CommitInfo, DiffWhitespaceMode, ResolvedRevisionRange, RevisionDiffTarget,
     VcsBackend, VcsChangeStatus, VcsDiffOptions, VcsInfo, WhitespaceAutoPolicy, WorkingCopyModel,

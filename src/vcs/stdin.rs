@@ -451,7 +451,7 @@ index 0000000..333
         let backend = StdinBackend::new(SAMPLE.to_string()).unwrap();
 
         assert_eq!(backend.working_copy_model(), WorkingCopyModel::Snapshot);
-        assert!(!backend.supports_revision_drafts());
+        crate::vcs::traits::assert_revision_drafts_unsupported(&backend);
     }
 
     #[test]

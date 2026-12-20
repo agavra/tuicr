@@ -444,7 +444,7 @@ mod tests {
 
         for backend in [single, directory, pristine] {
             assert_eq!(backend.working_copy_model(), WorkingCopyModel::Snapshot);
-            assert!(!backend.supports_revision_drafts());
+            crate::vcs::traits::assert_revision_drafts_unsupported(&backend);
         }
     }
 

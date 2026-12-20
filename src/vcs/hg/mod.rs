@@ -804,7 +804,7 @@ mod tests {
         let backend = discover_in(temp.path()).expect("Failed to discover hg repo");
 
         assert_eq!(backend.working_copy_model(), WorkingCopyModel::WorkingCopy);
-        assert!(!backend.supports_revision_drafts());
+        crate::vcs::traits::assert_revision_drafts_unsupported(&backend);
     }
 
     #[test]

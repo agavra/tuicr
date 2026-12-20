@@ -1251,7 +1251,7 @@ impl App {
 
         self.diff_files = Self::append_revision_drafts(
             Ok(diff_files),
-            &self.vcs_info.root_path,
+            self.vcs.as_ref(),
             self.revision_draft_paths(),
             self.theme.syntax_highlighter(),
         )?;

@@ -209,9 +209,7 @@ impl App {
         //   4. neither: commit selection UI
         if let Some(revisions) = options.revisions {
             if !draft_paths.is_empty() && !vcs.supports_revision_drafts() {
-                return Err(TuicrError::InvalidInput(
-                    "--file with --revisions requires a Git checkout".into(),
-                ));
+                return Err(crate::vcs::revision_drafts_unsupported());
             }
             let revision_range = crate::profile::time_with(
                 "startup.resolve_revision_range",
@@ -324,12 +322,14 @@ impl App {
                 return Ok(app);
             }
 
+            let draft_paths = if draft_paths.is_empty() {
+                Vec::new()
+            } else {
+                vcs.resolve_revision_draft_paths(draft_paths)?
+            };
             let revision_review = RevisionReview {
                 range: revision_range,
-                draft_paths: crate::vcs::git::drafts::resolve_paths(
-                    &vcs_info.root_path,
-                    draft_paths,
-                )?,
+                draft_paths,
                 spec: Some(revisions.to_string()),
             };
             let diff_files = Self::fetch_diff_files_with_revision_review(
