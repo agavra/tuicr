@@ -365,6 +365,24 @@ impl VcsBackend for GitBackend {
         }
     }
 
+    fn resolve_revision_draft_paths(&self, paths: &[String]) -> Result<Vec<PathBuf>> {
+        match self {
+            Self::Libgit2(backend) => backend.resolve_revision_draft_paths(paths),
+            Self::Cli(backend) => backend.resolve_revision_draft_paths(paths),
+        }
+    }
+
+    fn load_revision_draft_diff(
+        &self,
+        paths: &[PathBuf],
+        highlighter: &SyntaxHighlighter,
+    ) -> Result<Vec<DiffFile>> {
+        match self {
+            Self::Libgit2(backend) => backend.load_revision_draft_diff(paths, highlighter),
+            Self::Cli(backend) => backend.load_revision_draft_diff(paths, highlighter),
+        }
+    }
+
     fn supports_sparse_checkout(&self) -> bool {
         match self {
             Self::Libgit2(backend) => backend.supports_sparse_checkout(),
@@ -686,6 +704,57 @@ mod tests {
             };
             assert_eq!(model, WorkingCopyModel::StagingIndex, "{preference:?}");
             assert!(drafts, "{preference:?}");
+        }
+    }
+
+    #[test]
+    fn should_resolve_and_load_revision_drafts_for_both_git_backends() {
+        let temp_dir = tempdir().expect("failed to create temp dir");
+        let root = temp_dir.path();
+        setup_standard_repo(root);
+        fs::write(root.join("notes.md"), "draft text\n").expect("failed to write draft");
+        let draft = root.join("notes.md").to_str().unwrap().to_owned();
+        let tracked = root.join("src/file.txt");
+        let highlighter = SyntaxHighlighter::default();
+
+        for preference in [GitBackendPreference::Libgit2, GitBackendPreference::Cli] {
+            let backend = GitBackend::discover_from(root, preference, VcsDiffOptions::default())
+                .expect("failed to discover backend");
+            assert!(
+                matches!(
+                    (preference, &backend),
+                    (GitBackendPreference::Libgit2, GitBackend::Libgit2(_))
+                        | (GitBackendPreference::Cli, GitBackend::Cli(_))
+                ),
+                "unexpected backend variant for {preference:?}"
+            );
+
+            let paths = backend
+                .resolve_revision_draft_paths(&[draft.clone(), draft.clone()])
+                .expect("failed to resolve drafts");
+            assert_eq!(paths, [PathBuf::from("notes.md")], "{preference:?}");
+
+            let files = backend
+                .load_revision_draft_diff(&paths, &highlighter)
+                .expect("failed to load drafts");
+            assert_eq!(files.len(), 1, "{preference:?}");
+            assert_eq!(files[0].display_path(), &paths[0], "{preference:?}");
+            assert_eq!(files[0].status, FileStatus::Added, "{preference:?}");
+            assert_eq!(files[0].hunks[0].lines[0].content, "draft text");
+
+            let err = backend
+                .load_revision_draft_diff(&[PathBuf::from("src/file.txt")], &highlighter)
+                .expect_err("a tracked file is not a draft");
+            assert!(
+                err.to_string().contains("expected an untracked file"),
+                "{preference:?}: {err}"
+            );
+            assert!(
+                backend
+                    .resolve_revision_draft_paths(&[tracked.to_str().unwrap().to_owned()])
+                    .is_ok(),
+                "{preference:?}: resolve validates location only"
+            );
         }
     }
 

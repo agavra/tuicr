@@ -102,7 +102,7 @@ mod tests {
         let vcs = PrNoopVcs::new(info());
 
         assert_eq!(vcs.working_copy_model(), WorkingCopyModel::Snapshot);
-        assert!(!vcs.supports_revision_drafts());
+        crate::vcs::traits::assert_revision_drafts_unsupported(&vcs);
     }
 
     #[test]

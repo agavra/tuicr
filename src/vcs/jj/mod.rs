@@ -817,7 +817,7 @@ mod tests {
             backend.working_copy_model(),
             WorkingCopyModel::WorkingCopyCommit
         );
-        assert!(!backend.supports_revision_drafts());
+        crate::vcs::traits::assert_revision_drafts_unsupported(&backend);
     }
 
     #[test]

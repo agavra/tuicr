@@ -951,7 +951,7 @@ impl App {
 
     pub(in crate::app) fn append_revision_drafts(
         diff: Result<Vec<DiffFile>>,
-        root: &Path,
+        vcs: &dyn VcsBackend,
         draft_paths: &[PathBuf],
         highlighter: &SyntaxHighlighter,
     ) -> Result<Vec<DiffFile>> {
@@ -962,7 +962,7 @@ impl App {
             Err(TuicrError::NoChanges) => Vec::new(),
             other => other?,
         };
-        let drafts = crate::vcs::git::drafts::load_diff(root, draft_paths, highlighter)?;
+        let drafts = vcs.load_revision_draft_diff(draft_paths, highlighter)?;
         for draft in &drafts {
             let path = draft.display_path();
             if files.iter().any(|file| {
@@ -997,7 +997,7 @@ impl App {
         if let Some(review) = review
             && matches!(source, DiffSource::CommitRange(_))
         {
-            Self::append_revision_drafts(diff, root, &review.draft_paths, highlighter)
+            Self::append_revision_drafts(diff, vcs, &review.draft_paths, highlighter)
         } else {
             diff
         }
