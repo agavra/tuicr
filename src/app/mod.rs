@@ -11,6 +11,7 @@ use crate::comment_vim::CommentVimEditor;
 use crate::config::{CommentTypeConfig, ExportConfig, GeneratedConfig};
 use crate::editor::{EditorLaunch, EditorTarget};
 use crate::error::{Result, TuicrError};
+pub use crate::forge::ForgeBackendOptions;
 use crate::forge::context::{ContextProvider, ForgeContextProvider, VcsContextProvider};
 use crate::forge::selector::PullRequestsTab;
 use crate::forge::traits::{ForgeBackend, ForgeRepository};
@@ -41,89 +42,6 @@ const ACTIVE_SESSION_HEARTBEAT: Duration = Duration::from_secs(30);
 pub const STAGED_SELECTION_ID: &str = "__tuicr_staged__";
 pub const UNSTAGED_SELECTION_ID: &str = "__tuicr_unstaged__";
 pub const GAP_EXPAND_BATCH: usize = 20;
-
-/// Settings every forge backend is created with, taken from the config.
-///
-/// Backends are built in many places, mostly inside background threads, so
-/// this travels as one `Copy` value rather than as loose arguments. A backend
-/// uses the fields that apply to it and ignores the rest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ForgeBackendOptions {
-    /// Whether pull-request CI checks are fetched and rendered.
-    pub show_pr_checks: bool,
-    /// Whether pull-request conversation comments are fetched and rendered.
-    pub show_pr_comments: bool,
-    /// `per_page` for GitLab's merge request diff (`[forge]
-    /// gitlab_diff_page_size`).
-    pub gitlab_diff_page_size: usize,
-}
-
-impl Default for ForgeBackendOptions {
-    fn default() -> Self {
-        Self {
-            show_pr_checks: false,
-            show_pr_comments: true,
-            gitlab_diff_page_size: crate::config::DEFAULT_GITLAB_DIFF_PAGE_SIZE,
-        }
-    }
-}
-
-/// Create a forge backend for the given repository.
-/// Routes to the GitHub backend (via `gh`), the GitLab backend (via `glab`),
-/// the Gitea backend (via `tea`), the Bitbucket Cloud backend (via `bkt`),
-/// the Azure DevOps backend (via `az`), or the Gerrit backend (REST, no CLI)
-/// based on `repo.kind`.
-fn create_forge_backend(
-    repo: &ForgeRepository,
-    local_checkout: Option<PathBuf>,
-    options: ForgeBackendOptions,
-) -> Box<dyn ForgeBackend + Sync> {
-    use crate::forge::traits::ForgeKind;
-    match repo.kind {
-        ForgeKind::GitHub => {
-            use crate::forge::github::gh::GitHubGhBackend;
-            Box::new(
-                GitHubGhBackend::new(Some(repo.clone()))
-                    .with_local_checkout(local_checkout)
-                    .with_pr_checks(options.show_pr_checks)
-                    .with_pr_comments(options.show_pr_comments),
-            )
-        }
-        ForgeKind::GitLab => {
-            use crate::forge::gitlab::GitLabGlabBackend;
-            Box::new(
-                GitLabGlabBackend::new(Some(repo.clone()))
-                    .with_local_checkout(local_checkout)
-                    .with_diff_page_size(options.gitlab_diff_page_size),
-            )
-        }
-        ForgeKind::Gitea => {
-            use crate::forge::gitea::GiteaTeaBackend;
-            Box::new(
-                GiteaTeaBackend::new(Some(repo.clone()))
-                    .with_local_checkout(local_checkout)
-                    .with_pr_checks(options.show_pr_checks)
-                    .with_pr_comments(options.show_pr_comments),
-            )
-        }
-        ForgeKind::Bitbucket => {
-            use crate::forge::bitbucket::BitbucketBktBackend;
-            Box::new(
-                BitbucketBktBackend::new(Some(repo.clone())).with_local_checkout(local_checkout),
-            )
-        }
-        ForgeKind::AzureDevOps => {
-            use crate::forge::azure::AzureDevOpsBackend;
-            Box::new(
-                AzureDevOpsBackend::new(Some(repo.clone())).with_local_checkout(local_checkout),
-            )
-        }
-        ForgeKind::Gerrit => {
-            use crate::forge::gerrit::GerritBackend;
-            Box::new(GerritBackend::new(Some(repo.clone())).with_local_checkout(local_checkout))
-        }
-    }
-}
 
 fn char_slice(s: &str, lo_char: usize, hi_char: Option<usize>) -> &str {
     let mut indices = s.char_indices();

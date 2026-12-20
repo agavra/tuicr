@@ -410,7 +410,8 @@ impl App {
         let forge_options = self.forge_backend_options;
 
         std::thread::spawn(move || {
-            let backend = create_forge_backend(&repository, local_checkout, forge_options);
+            let backend =
+                crate::forge::create_forge_backend(&repository, local_checkout, forge_options);
             // Need PR details for repo/owner routing; refetch lightly via
             // the same target the user opened with.
             let target = PullRequestTarget::with_repository(
