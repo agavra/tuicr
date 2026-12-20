@@ -117,32 +117,31 @@ impl App {
             return Ok(app);
         }
 
-        // --all-files mode: enumerate every tracked file via `git ls-files`
-        // and render in context-only mode for whole-repo annotation. Git-only
-        // for MVP; non-git invocation surfaces as `NotARepository`.
+        // --all-files mode: enumerate every tracked file under the launch
+        // directory through the backend and render in context-only mode for
+        // whole-repo annotation. A directory with no backend that can list
+        // tracked files surfaces as `NotARepository`.
         if options.all_files {
             let cwd = std::env::current_dir()
                 .map_err(|_| TuicrError::NotARepository)?
                 .canonicalize()
                 .map_err(|_| TuicrError::NotARepository)?;
-            let paths = crate::vcs::pristine::collect_tracked_paths(&cwd)?;
-
-            let mut joined = Vec::new();
-            for path in &paths {
-                joined.extend_from_slice(path.as_os_str().as_encoded_bytes());
-                joined.push(b'\n');
-            }
-            let path_hash = crate::hash::fnv1a_64(&joined);
-            let head_or_none = crate::vcs::pristine::head_short_sha(&cwd);
-            let base_commit = format!("pristine:{head_or_none}:{path_hash:016x}");
+            let (paths, base_commit) = pristine_paths_and_session_key(
+                &cwd,
+                options.git_backend_preference,
+                crate::vcs::VcsDiffOptions {
+                    whitespace_mode: options.diff_whitespace_mode.clone(),
+                    include_untracked: options.include_untracked,
+                },
+            )?;
 
             let vcs = Box::new(FileBackend::new_pristine(paths, cwd.clone())?);
             let mut vcs_info = vcs.info().clone();
             vcs_info.head_commit = base_commit;
             let highlighter = theme.syntax_highlighter();
             let diff_files = vcs.get_working_tree_diff(highlighter)?;
-            // `git ls-files` already honors `.gitignore`, but `.tuicrignore`
-            // is tuicr-specific and not known to git. Run the same post-VCS
+            // The backend's tracked set already honors its own ignore rules,
+            // but `.tuicrignore` is tuicr-specific. Run the same post-VCS
             // filter every other mode uses so users can elide tracked-but-
             // boring files (lockfiles, generated docs) from the review surface.
             let diff_files = Self::filter_ignored_diff_files(&cwd, diff_files);
@@ -1114,4 +1113,29 @@ pub(in crate::app) fn checkout_root_for_launch_dir(
     crate::vcs::detect_vcs_in(dir, options.git_backend_preference, options.diff_options())
         .ok()
         .map(|vcs| vcs.info().root_path.clone())
+}
+
+/// `--all-files` paths under `cwd` and their `pristine:{head}:{path_hash}`
+/// session key. `path_hash` is FNV-1a over each absolute path followed by a
+/// newline, so a launch from a subdirectory keys its own session. A backend
+/// without the capability keeps the `NotARepository` exit path.
+pub(in crate::app) fn pristine_paths_and_session_key(
+    cwd: &std::path::Path,
+    git_backend_preference: GitBackendPreference,
+    diff_options: crate::vcs::VcsDiffOptions,
+) -> Result<(Vec<PathBuf>, String)> {
+    let vcs = crate::vcs::detect_tracked_paths_vcs(cwd, git_backend_preference, diff_options)?;
+    let paths = vcs.list_tracked_paths(cwd).map_err(|error| match error {
+        TuicrError::UnsupportedOperation(_) => TuicrError::NotARepository,
+        other => other,
+    })?;
+
+    let mut joined = Vec::new();
+    for path in &paths {
+        joined.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        joined.push(b'\n');
+    }
+    let path_hash = crate::hash::fnv1a_64(&joined);
+    let head_or_none = vcs.short_head_id();
+    Ok((paths, format!("pristine:{head_or_none}:{path_hash:016x}")))
 }

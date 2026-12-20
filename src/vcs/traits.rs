@@ -17,6 +17,10 @@ pub(crate) fn revision_drafts_unsupported() -> TuicrError {
     TuicrError::InvalidInput("--file with --revisions requires a Git checkout".into())
 }
 
+/// [`VcsBackend::short_head_id`] when there is no checked-out revision. Keeps
+/// the `pristine:{head}:{path_hash}` session key well-formed in an empty repo.
+pub(crate) const NO_HEAD_ID: &str = "none";
+
 /// Information about the VCS type
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VcsType {
@@ -360,6 +364,27 @@ pub trait VcsBackend: Send {
     /// [`Self::load_revision_draft_diff`].
     fn supports_revision_drafts(&self) -> bool {
         false
+    }
+
+    /// Every tracked file under `cwd` for `--all-files` review, as sorted
+    /// absolute paths. The list holds only files that exist on disk and are
+    /// not symlinks. It is scoped to `cwd`, the launch directory, not the
+    /// repository root. Only Git implements this today.
+    ///
+    /// Errors: [`TuicrError::NotARepository`] when the backend cannot list the
+    /// tracked set, [`TuicrError::NoChanges`] when no tracked file remains, and
+    /// [`TuicrError::UnsupportedOperation`] by default.
+    fn list_tracked_paths(&self, _cwd: &Path) -> Result<Vec<PathBuf>> {
+        Err(TuicrError::UnsupportedOperation(
+            "--all-files not supported for this VCS".into(),
+        ))
+    }
+
+    /// Short id of the checked-out revision, part of the `--all-files`
+    /// session key. Returns `"none"` when there is no checked-out revision
+    /// (for example an unborn branch) or the backend cannot tell.
+    fn short_head_id(&self) -> String {
+        NO_HEAD_ID.to_string()
     }
 
     /// Resolve `-r … --file` draft paths, given as typed on the command line

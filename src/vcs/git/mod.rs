@@ -9,6 +9,7 @@ pub(crate) mod raw;
 mod rename_tests;
 pub mod repository;
 pub mod staging;
+pub(crate) mod tracked;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -362,6 +363,20 @@ impl VcsBackend for GitBackend {
         match self {
             Self::Libgit2(backend) => backend.supports_revision_drafts(),
             Self::Cli(backend) => backend.supports_revision_drafts(),
+        }
+    }
+
+    fn list_tracked_paths(&self, cwd: &Path) -> Result<Vec<PathBuf>> {
+        match self {
+            Self::Libgit2(backend) => backend.list_tracked_paths(cwd),
+            Self::Cli(backend) => backend.list_tracked_paths(cwd),
+        }
+    }
+
+    fn short_head_id(&self) -> String {
+        match self {
+            Self::Libgit2(backend) => backend.short_head_id(),
+            Self::Cli(backend) => backend.short_head_id(),
         }
     }
 
@@ -1166,6 +1181,137 @@ mod tests {
                 }
                 fs::write(root.join("src/file.txt"), "tracked edit\n").unwrap();
             }
+        }
+    }
+
+    /// Discover `cwd` as the requested Git variant, asserting the variant so
+    /// the `--all-files` tests below cover libgit2 and the CLI explicitly.
+    fn discover_variant(cwd: &Path, preference: GitBackendPreference) -> GitBackend {
+        let backend = GitBackend::discover_with(cwd, preference, VcsDiffOptions::default(), false)
+            .expect("failed to discover backend");
+        match preference {
+            GitBackendPreference::Libgit2 => assert!(matches!(backend, GitBackend::Libgit2(_))),
+            GitBackendPreference::Cli => assert!(matches!(backend, GitBackend::Cli(_))),
+        }
+        backend
+    }
+
+    /// `--all-files` lists tracked files only, scoped to the launch
+    /// directory, as sorted absolute paths: the exact `git ls-files` set.
+    #[test]
+    fn should_list_tracked_paths_under_cwd_with_libgit2_and_cli_backends() {
+        let temp_dir = tempdir().expect("failed to create temp dir");
+        let root = temp_dir.path().canonicalize().expect("canonical root");
+        setup_standard_repo(&root);
+        fs::write(root.join("README.md"), "readme\n").expect("failed to write readme");
+        fs::write(root.join("src/a.txt"), "a\n").expect("failed to write a.txt");
+        run_git_command(&root, &["add", "README.md", "src/a.txt"]).expect("failed to add");
+        run_git_command(&root, &["commit", "-m", "more"]).expect("failed to commit");
+        fs::write(root.join("untracked.txt"), "u\n").expect("failed to write untracked");
+        fs::write(root.join("src/untracked.txt"), "u\n").expect("failed to write untracked");
+        let src = root.join("src");
+
+        for preference in [GitBackendPreference::Libgit2, GitBackendPreference::Cli] {
+            let backend = discover_variant(&root, preference);
+            assert_eq!(
+                backend.list_tracked_paths(&root).expect("root listing"),
+                vec![
+                    root.join("README.md"),
+                    root.join("src/a.txt"),
+                    root.join("src/file.txt"),
+                ],
+                "{preference:?} from the root"
+            );
+
+            let backend = discover_variant(&src, preference);
+            assert_eq!(
+                backend
+                    .list_tracked_paths(&src)
+                    .expect("subdirectory listing"),
+                vec![src.join("a.txt"), src.join("file.txt")],
+                "{preference:?} from a subdirectory"
+            );
+            assert_eq!(
+                backend
+                    .list_tracked_paths(&src)
+                    .expect("subdirectory listing"),
+                tracked::collect_tracked_paths(&src).expect("git ls-files listing"),
+                "{preference:?} matches the legacy helper"
+            );
+        }
+    }
+
+    /// The short id is `git rev-parse --short HEAD`, the same from any
+    /// directory in the checkout.
+    #[test]
+    fn should_report_short_head_id_with_libgit2_and_cli_backends() {
+        let temp_dir = tempdir().expect("failed to create temp dir");
+        let root = temp_dir.path().canonicalize().expect("canonical root");
+        setup_standard_repo(&root);
+        let expected = run_git_command(&root, &["rev-parse", "--short", "HEAD"])
+            .expect("failed to read short HEAD")
+            .trim()
+            .to_string();
+        assert!(!expected.is_empty());
+
+        for preference in [GitBackendPreference::Libgit2, GitBackendPreference::Cli] {
+            for cwd in [root.clone(), root.join("src")] {
+                let backend = discover_variant(&cwd, preference);
+                assert_eq!(
+                    backend.short_head_id(),
+                    expected,
+                    "{preference:?} in {cwd:?}"
+                );
+                assert_eq!(
+                    backend.short_head_id(),
+                    tracked::head_short_sha(&cwd),
+                    "{preference:?} matches the legacy helper"
+                );
+            }
+        }
+    }
+
+    /// Before the first commit, staged files are tracked and the head id is
+    /// the `"none"` sentinel, so the session key stays well-formed.
+    #[test]
+    fn should_list_staged_paths_and_none_head_id_on_an_unborn_branch_with_both_backends() {
+        let temp_dir = tempdir().expect("failed to create temp dir");
+        let root = temp_dir.path().canonicalize().expect("canonical root");
+        run_git_command(&root, &["init"]).expect("failed to init repo");
+        fs::write(root.join("staged.txt"), "s\n").expect("failed to write file");
+        run_git_command(&root, &["add", "staged.txt"]).expect("failed to add file");
+
+        for preference in [GitBackendPreference::Libgit2, GitBackendPreference::Cli] {
+            let backend = discover_variant(&root, preference);
+            assert_eq!(
+                backend.list_tracked_paths(&root).expect("listing"),
+                vec![root.join("staged.txt")],
+                "{preference:?}"
+            );
+            assert_eq!(backend.short_head_id(), "none", "{preference:?}");
+        }
+    }
+
+    /// A tracked subdirectory with no tracked files keeps the `NoChanges`
+    /// error, so startup reports "no changes" rather than "not a repository".
+    #[test]
+    fn should_report_no_changes_for_a_cwd_without_tracked_files_with_both_backends() {
+        let temp_dir = tempdir().expect("failed to create temp dir");
+        let root = temp_dir.path().canonicalize().expect("canonical root");
+        setup_standard_repo(&root);
+        let empty = root.join("empty");
+        fs::create_dir(&empty).expect("failed to create dir");
+        fs::write(empty.join("untracked.txt"), "u\n").expect("failed to write file");
+
+        for preference in [GitBackendPreference::Libgit2, GitBackendPreference::Cli] {
+            let backend = discover_variant(&empty, preference);
+            assert!(
+                matches!(
+                    backend.list_tracked_paths(&empty),
+                    Err(TuicrError::NoChanges)
+                ),
+                "{preference:?}"
+            );
         }
     }
 

@@ -787,6 +787,22 @@ mod tests {
         Some(temp_dir)
     }
 
+    /// `--all-files` stays Git-only: jj keeps the trait defaults, and a
+    /// colocated repository reaches Git through `detect_tracked_paths_vcs`.
+    #[test]
+    fn should_not_list_tracked_paths_for_all_files() {
+        let Some(temp) = setup_test_repo() else {
+            eprintln!("Skipping test: jj command not available");
+            return;
+        };
+        let backend = discover_in(temp.path()).expect("discover jj");
+        assert!(matches!(
+            backend.list_tracked_paths(temp.path()),
+            Err(TuicrError::UnsupportedOperation(_))
+        ));
+        assert_eq!(backend.short_head_id(), "none");
+    }
+
     #[test]
     fn empty_description_uses_jj_wording() {
         assert_eq!(

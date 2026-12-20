@@ -272,7 +272,8 @@ pub enum SessionDiffSource {
     /// persisted `base_commit` is a stable hash of the canonical target path.
     File,
     /// Whole-repo annotation surface. Every tracked file is shown in
-    /// context-only rendering, sourced from `git ls-files`. The persisted
+    /// context-only rendering, sourced from the backend's tracked set
+    /// (`VcsBackend::list_tracked_paths`). The persisted
     /// `base_commit` for these sessions starts with `"pristine:"` so the
     /// reload path can match by prefix instead of exact HEAD.
     Pristine,

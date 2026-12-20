@@ -22,7 +22,7 @@ use crate::vcs::{enhance_with_full_file_highlight, slice_context_lines};
 /// `.gitignore`, `.tuicrignore`, the user's global git excludes, hidden
 /// entries, and symlink boundaries. Binary and unreadable files are
 /// skipped silently. Pristine mode skips the walker and accepts a
-/// pre-enumerated path list (typically from `git ls-files`).
+/// pre-enumerated path list (from [`VcsBackend::list_tracked_paths`]).
 pub struct FileBackend {
     info: VcsInfo,
     /// Absolute paths of every file the user can review, paired with the
@@ -118,8 +118,8 @@ impl FileBackend {
     /// point).
     ///
     /// Skips the `ignore::WalkBuilder` step entirely: the caller has
-    /// already decided what should be included (typically from
-    /// `git ls-files`). Each path is `stat`-ed for its size, binary files
+    /// already decided what should be included (from
+    /// [`VcsBackend::list_tracked_paths`]). Each path is `stat`-ed for its size, binary files
     /// are dropped via [`is_probably_binary`], and the remaining set is
     /// stored sorted. The session keying happens upstream, so this
     /// constructor only handles the backend state.
