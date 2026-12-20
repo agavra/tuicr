@@ -208,7 +208,7 @@ impl App {
         //   3. -w only: working tree directly (skip commit selector)
         //   4. neither: commit selection UI
         if let Some(revisions) = options.revisions {
-            if !draft_paths.is_empty() && vcs_info.vcs_type != VcsType::Git {
+            if !draft_paths.is_empty() && !vcs.supports_revision_drafts() {
                 return Err(TuicrError::InvalidInput(
                     "--file with --revisions requires a Git checkout".into(),
                 ));
@@ -287,7 +287,7 @@ impl App {
                     highlighter,
                     options.path_filter,
                 )?;
-                let rows = Self::worktree_row_status(vcs_info.vcs_type, worktree_status);
+                let rows = Self::worktree_row_status(vcs.working_copy_model(), worktree_status);
                 let mut all_commits = Vec::new();
                 if rows.staged {
                     all_commits.push(Self::staged_commit_entry());
@@ -425,7 +425,7 @@ impl App {
             // Rows come from `worktree_row_status`, which keeps both for Git
             // even when a side is empty. The default source below still
             // follows the real status.
-            let rows = Self::worktree_row_status(vcs_info.vcs_type, change_status);
+            let rows = Self::worktree_row_status(vcs.working_copy_model(), change_status);
             let mut commit_list = commits.clone();
             if rows.staged {
                 commit_list.insert(0, Self::staged_commit_entry());
@@ -1024,12 +1024,11 @@ impl App {
     ) -> Result<Self> {
         let pr_source = PullRequestDiffSource::from_details(&opened.details);
         let diff_source = DiffSource::PullRequest(Box::new(pr_source));
-        let vcs_info = VcsInfo {
-            root_path: opened.session.repo_path.clone(),
-            head_commit: opened.details.head_sha.clone(),
-            branch_name: Some(opened.details.head_ref_name.clone()),
-            vcs_type: VcsType::File,
-        };
+        let vcs_info = PrNoopVcs::placeholder_info(
+            opened.session.repo_path.clone(),
+            opened.details.head_sha.clone(),
+            opened.details.head_ref_name.clone(),
+        );
         // PrNoopVcs acts as a no-op VCS placeholder; PR context expansion
         // routes through the forge backend, not the VCS box.
         let vcs: Box<dyn VcsBackend> = Box::new(PrNoopVcs::new(vcs_info.clone()));

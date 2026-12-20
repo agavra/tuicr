@@ -112,25 +112,19 @@ impl App {
     /// Which of the "Staged changes" and "Unstaged changes" rows a commit
     /// list should carry, given the tree's real `status`.
     ///
-    /// Git always carries both, so the two rows sit at fixed offsets whatever
-    /// the tree holds: a side emptying never shifts the commits below it, and
-    /// picking an empty side opens an empty review that says so. Other
-    /// backends keep a row only while its side has changes. Jujutsu has no
-    /// staging index, and Mercurial has nothing to stage.
+    /// A staging index (Git) always carries both, so the two rows sit at
+    /// fixed offsets whatever the tree holds: a side emptying never shifts the
+    /// commits below it, and picking an empty side opens an empty review that
+    /// says so. Every other [`WorkingCopyModel`] keeps a row only while its
+    /// side has changes (`WorkingCopyModel::worktree_rows`).
     ///
     /// This decides rows only. Callers that pick a default diff source or
     /// report "nothing to review" read the real status instead.
     pub(in crate::app) fn worktree_row_status(
-        vcs_type: VcsType,
+        model: WorkingCopyModel,
         status: VcsChangeStatus,
     ) -> VcsChangeStatus {
-        match vcs_type {
-            VcsType::Git => VcsChangeStatus {
-                staged: true,
-                unstaged: true,
-            },
-            _ => status,
-        }
+        model.worktree_rows(status)
     }
 
     /// Where the selector cursor starts: on the first row that has something
@@ -374,10 +368,10 @@ impl App {
         highlighter: &SyntaxHighlighter,
         path_filter: Option<&str>,
     ) -> Result<VcsChangeStatus> {
-        // Jujutsu has no staging index: its working copy is represented by `@`.
+        // A working-copy commit (Jujutsu `@`) is already a commit row.
         // Probing the generic unstaged fallback would classify `jj diff` as
         // "Unstaged changes" and duplicate the `@` row in the selector.
-        if vcs.info().vcs_type == VcsType::Jujutsu {
+        if !vcs.working_copy_model().probes_change_status() {
             return Ok(VcsChangeStatus {
                 staged: false,
                 unstaged: false,
@@ -532,7 +526,9 @@ impl App {
     ) -> Result<bool> {
         let diff_files = match fetched {
             Ok(diff_files) => diff_files,
-            Err(TuicrError::NoChanges) if allow_empty && self.vcs_info.vcs_type == VcsType::Git => {
+            Err(TuicrError::NoChanges)
+                if allow_empty && self.vcs.working_copy_model().opens_empty_side() =>
+            {
                 Vec::new()
             }
             Err(TuicrError::NoChanges) => {
@@ -1475,13 +1471,13 @@ impl App {
             return DiffWatchTick::Idle;
         };
         // `PullRequest` has its own reload path (`reload_pull_request`).
-        // `is_pristine_mode` (`--all-files`) and `VcsType::File` (`--file`)
-        // both back onto `FileBackend`, which the worker cannot reopen: it
-        // resolves a backend via `detect_vcs`, which only ever discovers a
-        // real git/jj/hg repository at the process cwd.
+        // `is_pristine_mode` (`--all-files`) and snapshot backends (`--file`,
+        // piped diffs) cannot be reopened by the worker: it resolves a backend
+        // via `detect_vcs`, which only ever discovers a real repository at the
+        // process cwd (`WorkingCopyModel::supports_diff_watch`).
         if matches!(self.diff_source, DiffSource::PullRequest(_))
             || self.is_pristine_mode
-            || self.vcs_info.vcs_type == VcsType::File
+            || !self.vcs.working_copy_model().supports_diff_watch()
         {
             return DiffWatchTick::Idle;
         }
@@ -1745,7 +1741,7 @@ impl App {
         change_status: Option<VcsChangeStatus>,
     ) -> bool {
         let fetched = fetched.filter(|_| Self::pane_tracks_history(&self.diff_source));
-        let vcs_type = self.vcs_info.vcs_type;
+        let model = self.vcs.working_copy_model();
         let real_status =
             change_status.filter(|_| Self::pane_tracks_working_tree(&self.diff_source));
         // Recorded before the rows are widened: the renderer dims an empty
@@ -1756,7 +1752,7 @@ impl App {
             self.worktree_status = Some(status);
             changed
         });
-        let change_status = real_status.map(|status| Self::worktree_row_status(vcs_type, status));
+        let change_status = real_status.map(|status| Self::worktree_row_status(model, status));
         let Some(rebuilt) = self.rebuilt_commit_pane(fetched, change_status) else {
             return status_changed;
         };
@@ -2133,6 +2129,7 @@ fn diff_files_fingerprint(files: &[DiffFile], staged_markers: bool) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vcs::traits::VcsType;
 
     fn make_file(
         path: &str,

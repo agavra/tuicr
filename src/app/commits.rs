@@ -221,7 +221,7 @@ impl App {
         // Check if there might be more commits
         self.has_more_commit = commits.len() >= VISIBLE_COMMIT_COUNT;
         self.commit_list = commits;
-        let rows = Self::worktree_row_status(self.vcs_info.vcs_type, change_status);
+        let rows = Self::worktree_row_status(self.vcs.working_copy_model(), change_status);
         if rows.staged {
             self.commit_list.insert(0, Self::staged_commit_entry());
         }
@@ -569,7 +569,7 @@ impl App {
                     self.path_filter.as_deref(),
                 )?;
                 self.worktree_status = Some(change_status);
-                let rows = Self::worktree_row_status(self.vcs_info.vcs_type, change_status);
+                let rows = Self::worktree_row_status(self.vcs.working_copy_model(), change_status);
                 if rows.staged {
                     commits.push(Self::staged_commit_entry());
                 }

@@ -234,6 +234,71 @@ pub struct VcsChangeStatus {
     pub unstaged: bool,
 }
 
+/// How a backend's uncommitted work is shaped, which decides the
+/// working-tree rows the review target selector offers and how they behave.
+///
+/// Core reads this through [`VcsBackend::working_copy_model`] instead of
+/// branching on [`VcsType`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkingCopyModel {
+    /// Separate staged and unstaged sides (Git's index). Both rows are always
+    /// shown, so the rows below them never shift, and picking an empty side
+    /// opens an empty review that says so.
+    StagingIndex,
+    /// The working copy is itself a commit (Jujutsu's `@`), already listed
+    /// among the commits. No staged/unstaged probe runs, so it never shows up
+    /// a second time as "Unstaged changes".
+    WorkingCopyCommit,
+    /// One unstaged side with no index (Mercurial). Its row is shown only
+    /// while it has changes.
+    WorkingCopy,
+    /// No live working copy behind the review: a fixed file set (`--file`,
+    /// `--all-files`), a piped patch, or the PR-mode placeholder. There is no
+    /// HEAD commit to name, and the diff-watch worker cannot reopen it with
+    /// `detect_vcs`. Rows behave as in [`WorkingCopyModel::WorkingCopy`].
+    Snapshot,
+}
+
+impl WorkingCopyModel {
+    /// Which of the "Staged changes" and "Unstaged changes" rows a commit list
+    /// carries, given the tree's real `status`. A staging index always carries
+    /// both; every other model keeps a row only while its side has changes.
+    pub fn worktree_rows(self, status: VcsChangeStatus) -> VcsChangeStatus {
+        match self {
+            Self::StagingIndex => VcsChangeStatus {
+                staged: true,
+                unstaged: true,
+            },
+            Self::WorkingCopyCommit | Self::WorkingCopy | Self::Snapshot => status,
+        }
+    }
+
+    /// Whether picking a working-tree side with no changes opens an empty
+    /// review rather than reporting "no changes". True exactly when the rows
+    /// are always shown ([`WorkingCopyModel::StagingIndex`]).
+    pub fn opens_empty_side(self) -> bool {
+        matches!(self, Self::StagingIndex)
+    }
+
+    /// Whether the staged/unstaged probe applies. A working-copy commit is
+    /// already a commit row; probing would duplicate it as "Unstaged changes".
+    pub fn probes_change_status(self) -> bool {
+        !matches!(self, Self::WorkingCopyCommit)
+    }
+
+    /// Whether `VcsInfo::head_commit` names a real commit. Snapshots store a
+    /// synthetic session key there instead.
+    pub fn has_head_commit(self) -> bool {
+        !matches!(self, Self::Snapshot)
+    }
+
+    /// Whether the diff-watch worker can reopen this backend from the
+    /// repository root to poll for changes.
+    pub fn supports_diff_watch(self) -> bool {
+        !matches!(self, Self::Snapshot)
+    }
+}
+
 /// Which side of the working tree to enumerate for the cheap path probes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
@@ -267,6 +332,21 @@ pub trait VcsBackend: Send {
     /// Non-Git VCS implementations keep the default `false`; Git backends
     /// override this based on the selected implementation.
     fn supports_sparse_checkout(&self) -> bool {
+        false
+    }
+
+    /// How this backend's uncommitted work is shaped ([`WorkingCopyModel`]).
+    ///
+    /// Defaults to [`WorkingCopyModel::WorkingCopy`]: one unstaged side, row
+    /// shown only with changes. Git, Jujutsu and the synthetic backends
+    /// override it.
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        WorkingCopyModel::WorkingCopy
+    }
+
+    /// Whether `-r … --file` drafts (uncommitted files layered on a revision
+    /// range) are supported. Only Git implements them today.
+    fn supports_revision_drafts(&self) -> bool {
         false
     }
 
@@ -411,5 +491,51 @@ mod tests {
     #[test]
     fn vcs_type_display_file() {
         assert_eq!(format!("{}", VcsType::File), "file");
+    }
+
+    #[test]
+    fn should_widen_worktree_rows_only_for_a_staging_index() {
+        let clean = VcsChangeStatus::default();
+        let unstaged = VcsChangeStatus {
+            staged: false,
+            unstaged: true,
+        };
+        let both = VcsChangeStatus {
+            staged: true,
+            unstaged: true,
+        };
+        assert_eq!(WorkingCopyModel::StagingIndex.worktree_rows(clean), both);
+        assert_eq!(WorkingCopyModel::StagingIndex.worktree_rows(unstaged), both);
+        for model in [
+            WorkingCopyModel::WorkingCopyCommit,
+            WorkingCopyModel::WorkingCopy,
+            WorkingCopyModel::Snapshot,
+        ] {
+            assert_eq!(model.worktree_rows(clean), clean, "{model:?}");
+            assert_eq!(model.worktree_rows(unstaged), unstaged, "{model:?}");
+        }
+    }
+
+    #[test]
+    fn should_answer_each_capability_per_working_copy_model() {
+        // (model, opens_empty_side, probes_change_status, has_head_commit, supports_diff_watch)
+        let table = [
+            (WorkingCopyModel::StagingIndex, true, true, true, true),
+            (
+                WorkingCopyModel::WorkingCopyCommit,
+                false,
+                false,
+                true,
+                true,
+            ),
+            (WorkingCopyModel::WorkingCopy, false, true, true, true),
+            (WorkingCopyModel::Snapshot, false, true, false, false),
+        ];
+        for (model, empty_side, probes, head, watch) in table {
+            assert_eq!(model.opens_empty_side(), empty_side, "{model:?}");
+            assert_eq!(model.probes_change_status(), probes, "{model:?}");
+            assert_eq!(model.has_head_commit(), head, "{model:?}");
+            assert_eq!(model.supports_diff_watch(), watch, "{model:?}");
+        }
     }
 }

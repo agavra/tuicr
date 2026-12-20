@@ -7,7 +7,7 @@ use crate::error::{Result, TuicrError};
 use crate::model::{DiffFile, DiffHunk, DiffLine, FileStatus, LineOrigin};
 use crate::syntax::SyntaxHighlighter;
 
-use super::traits::{VcsBackend, VcsInfo, VcsType};
+use super::traits::{VcsBackend, VcsInfo, VcsType, WorkingCopyModel};
 use crate::vcs::{enhance_with_full_file_highlight, slice_context_lines};
 
 /// A backend for reviewing files outside of a VCS repository (`--file`)
@@ -324,6 +324,10 @@ impl VcsBackend for FileBackend {
         &self.info
     }
 
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        WorkingCopyModel::Snapshot
+    }
+
     fn get_working_tree_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
         let diff_files: Vec<DiffFile> = self
             .files
@@ -425,6 +429,23 @@ mod tests {
 
     fn highlighter() -> SyntaxHighlighter {
         SyntaxHighlighter::default()
+    }
+
+    #[test]
+    fn should_report_a_snapshot_in_every_file_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        fs::write(&path, "hello\n").unwrap();
+
+        let single = FileBackend::new(path.to_str().unwrap()).unwrap();
+        let directory = FileBackend::new(dir.path().to_str().unwrap()).unwrap();
+        let pristine =
+            FileBackend::new_pristine(vec![path.clone()], dir.path().to_path_buf()).unwrap();
+
+        for backend in [single, directory, pristine] {
+            assert_eq!(backend.working_copy_model(), WorkingCopyModel::Snapshot);
+            assert!(!backend.supports_revision_drafts());
+        }
     }
 
     #[test]

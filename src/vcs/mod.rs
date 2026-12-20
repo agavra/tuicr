@@ -32,7 +32,7 @@ pub use jj::JjBackend;
 pub use pr_noop::PrNoopVcs;
 pub use traits::{
     ChangeKind, CommitInfo, DiffWhitespaceMode, ResolvedRevisionRange, RevisionDiffTarget,
-    VcsBackend, VcsChangeStatus, VcsDiffOptions, VcsInfo, WhitespaceAutoPolicy,
+    VcsBackend, VcsChangeStatus, VcsDiffOptions, VcsInfo, WhitespaceAutoPolicy, WorkingCopyModel,
 };
 
 use std::collections::HashMap;

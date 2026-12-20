@@ -42,12 +42,11 @@ impl App {
         let read_only_reason = pr_source.read_only_reason();
         let virtual_root = session.repo_path.clone();
 
-        let pr_vcs_info = VcsInfo {
-            root_path: virtual_root.clone(),
-            head_commit: details.head_sha.clone(),
-            branch_name: Some(details.head_ref_name.clone()),
-            vcs_type: VcsType::File,
-        };
+        let pr_vcs_info = PrNoopVcs::placeholder_info(
+            virtual_root.clone(),
+            details.head_sha.clone(),
+            details.head_ref_name.clone(),
+        );
         let local_info = std::mem::replace(&mut self.vcs_info, pr_vcs_info);
         let local_vcs = std::mem::replace(
             &mut self.vcs,

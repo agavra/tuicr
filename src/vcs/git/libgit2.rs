@@ -8,7 +8,8 @@ use crate::syntax::SyntaxHighlighter;
 
 use super::{context, diff, repository, staging};
 use crate::vcs::traits::{
-    ChangeKind, CommitInfo, DiffWhitespaceMode, ResolvedRevisionRange, VcsBackend, VcsInfo, VcsType,
+    ChangeKind, CommitInfo, DiffWhitespaceMode, ResolvedRevisionRange, VcsBackend, VcsInfo,
+    VcsType, WorkingCopyModel,
 };
 
 /// Git backend implementation using the git2/libgit2 library.
@@ -116,6 +117,14 @@ impl Libgit2Backend {
 impl VcsBackend for Libgit2Backend {
     fn info(&self) -> &VcsInfo {
         &self.info
+    }
+
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        WorkingCopyModel::StagingIndex
+    }
+
+    fn supports_revision_drafts(&self) -> bool {
+        true
     }
 
     fn supports_sparse_checkout(&self) -> bool {

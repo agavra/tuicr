@@ -9,13 +9,13 @@
 //! `ForgeContextProvider` for the operations that matter (context
 //! expansion); they never call into the VCS backend.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::{Result, TuicrError};
 use crate::model::{DiffFile, DiffLine, FileStatus};
 use crate::syntax::SyntaxHighlighter;
 
-use super::traits::{VcsBackend, VcsInfo};
+use super::traits::{VcsBackend, VcsInfo, VcsType, WorkingCopyModel};
 
 pub struct PrNoopVcs {
     info: VcsInfo,
@@ -25,11 +25,31 @@ impl PrNoopVcs {
     pub fn new(info: VcsInfo) -> Self {
         Self { info }
     }
+
+    /// The `VcsInfo` a PR review runs under: the forge's virtual `root_path`,
+    /// the PR head sha and head branch, and the synthetic
+    /// [`VcsType::File`] type (no local SCM behind it).
+    pub fn placeholder_info(
+        root_path: PathBuf,
+        head_commit: String,
+        branch_name: String,
+    ) -> VcsInfo {
+        VcsInfo {
+            root_path,
+            head_commit,
+            branch_name: Some(branch_name),
+            vcs_type: VcsType::File,
+        }
+    }
 }
 
 impl VcsBackend for PrNoopVcs {
     fn info(&self) -> &VcsInfo {
         &self.info
+    }
+
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        WorkingCopyModel::Snapshot
     }
 
     fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
@@ -67,8 +87,6 @@ impl VcsBackend for PrNoopVcs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vcs::traits::VcsType;
-    use std::path::PathBuf;
 
     fn info() -> VcsInfo {
         VcsInfo {
@@ -77,6 +95,28 @@ mod tests {
             branch_name: Some("main".to_string()),
             vcs_type: VcsType::File,
         }
+    }
+
+    #[test]
+    fn should_report_a_snapshot_without_drafts() {
+        let vcs = PrNoopVcs::new(info());
+
+        assert_eq!(vcs.working_copy_model(), WorkingCopyModel::Snapshot);
+        assert!(!vcs.supports_revision_drafts());
+    }
+
+    #[test]
+    fn should_build_placeholder_info_from_the_pr_head() {
+        let info = PrNoopVcs::placeholder_info(
+            PathBuf::from("forge:github.com/a/b"),
+            "abc".to_string(),
+            "main".to_string(),
+        );
+
+        assert_eq!(info.root_path, PathBuf::from("forge:github.com/a/b"));
+        assert_eq!(info.head_commit, "abc");
+        assert_eq!(info.branch_name.as_deref(), Some("main"));
+        assert_eq!(info.vcs_type, VcsType::File);
     }
 
     #[test]

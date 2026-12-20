@@ -14,7 +14,7 @@ use crate::vcs::diff_parser;
 use crate::vcs::git::raw::{FileMetadata, pair_metadata_with_patch};
 use crate::vcs::traits::{
     CommitInfo, DiffWhitespaceMode, ResolvedRevisionRange, RevisionDiffTarget, VcsBackend, VcsInfo,
-    VcsType,
+    VcsType, WorkingCopyModel,
 };
 use crate::vcs::whitespace::{WhitespaceComparison, materialize_diff};
 use crate::vcs::{
@@ -235,6 +235,10 @@ fn parse_jj_diff_metadata(output: &str) -> Result<Vec<FileMetadata>> {
 impl VcsBackend for JjBackend {
     fn info(&self) -> &VcsInfo {
         &self.info
+    }
+
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        WorkingCopyModel::WorkingCopyCommit
     }
 
     fn get_working_tree_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
@@ -798,6 +802,22 @@ mod tests {
             summary_and_body("\nBody"),
             (String::new(), Some("Body".to_string()))
         );
+    }
+
+    #[test]
+    fn should_report_a_working_copy_commit_without_drafts() {
+        let Some(temp) = setup_test_repo() else {
+            eprintln!("Skipping test: jj command not available");
+            return;
+        };
+
+        let backend = discover_in(temp.path()).expect("Failed to discover jj repo");
+
+        assert_eq!(
+            backend.working_copy_model(),
+            WorkingCopyModel::WorkingCopyCommit
+        );
+        assert!(!backend.supports_revision_drafts());
     }
 
     #[test]

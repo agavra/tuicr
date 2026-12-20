@@ -56,6 +56,11 @@ impl VcsBackend for RecordingVcs {
         &self.info
     }
 
+    /// Stands in for a Git checkout (`VcsType::Git` in its info).
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        WorkingCopyModel::StagingIndex
+    }
+
     /// Non-empty: a `-w` review of a fully staged tree still has a diff.
     fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
         self.calls.lock().unwrap().working_tree += 1;

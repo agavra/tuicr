@@ -20,7 +20,7 @@ use crate::syntax::SyntaxHighlighter;
 
 use super::traits::{
     ChangeKind, CommitInfo, ResolvedRevisionRange, VcsBackend, VcsChangeStatus, VcsDiffOptions,
-    VcsInfo,
+    VcsInfo, WorkingCopyModel,
 };
 use cli::GitCliBackend;
 pub use libgit2::Libgit2Backend;
@@ -351,6 +351,20 @@ impl VcsBackend for GitBackend {
         }
     }
 
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        match self {
+            Self::Libgit2(backend) => backend.working_copy_model(),
+            Self::Cli(backend) => backend.working_copy_model(),
+        }
+    }
+
+    fn supports_revision_drafts(&self) -> bool {
+        match self {
+            Self::Libgit2(backend) => backend.supports_revision_drafts(),
+            Self::Cli(backend) => backend.supports_revision_drafts(),
+        }
+    }
+
     fn supports_sparse_checkout(&self) -> bool {
         match self {
             Self::Libgit2(backend) => backend.supports_sparse_checkout(),
@@ -643,6 +657,35 @@ mod tests {
                 );
             }
             GitBackend::Libgit2(_) => panic!("sparse-index repo should use Git CLI backend"),
+        }
+    }
+
+    #[test]
+    fn should_report_a_staging_index_and_drafts_for_both_git_backends() {
+        let temp_dir = tempdir().expect("failed to create temp dir");
+        let root = temp_dir.path();
+        setup_standard_repo(root);
+
+        for preference in [GitBackendPreference::Libgit2, GitBackendPreference::Cli] {
+            let backend = GitBackend::discover_from(root, preference, VcsDiffOptions::default())
+                .expect("failed to discover backend");
+            assert_eq!(
+                backend.working_copy_model(),
+                WorkingCopyModel::StagingIndex,
+                "{preference:?}"
+            );
+            assert!(backend.supports_revision_drafts(), "{preference:?}");
+            let (model, drafts) = match (preference, &backend) {
+                (GitBackendPreference::Libgit2, GitBackend::Libgit2(inner)) => {
+                    (inner.working_copy_model(), inner.supports_revision_drafts())
+                }
+                (GitBackendPreference::Cli, GitBackend::Cli(inner)) => {
+                    (inner.working_copy_model(), inner.supports_revision_drafts())
+                }
+                _ => panic!("unexpected backend variant for {preference:?}"),
+            };
+            assert_eq!(model, WorkingCopyModel::StagingIndex, "{preference:?}");
+            assert!(drafts, "{preference:?}");
         }
     }
 
