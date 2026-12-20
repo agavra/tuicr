@@ -517,15 +517,7 @@ pub fn format_remote_review_summary_lines(
 }
 
 fn forge_badge_label(kind: Option<ForgeKind>) -> &'static str {
-    match kind {
-        Some(ForgeKind::GitHub) => "github",
-        Some(ForgeKind::GitLab) => "gitlab",
-        Some(ForgeKind::Gitea) => "gitea/forgejo",
-        Some(ForgeKind::Bitbucket) => "bitbucket",
-        Some(ForgeKind::AzureDevOps) => "azure",
-        Some(ForgeKind::Gerrit) => "gerrit",
-        None => "forge",
-    }
+    kind.map_or("forge", ForgeKind::badge_label)
 }
 
 /// Render `content` as markdown-highlighted, pre-wrapped lines. Colors come

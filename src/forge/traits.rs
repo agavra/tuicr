@@ -37,6 +37,19 @@ impl ForgeKind {
         }
     }
 
+    /// Lowercase badge shown on remote threads and review summaries
+    /// (`[gitlab @dave]`); diff search matches against the same text.
+    pub fn badge_label(self) -> &'static str {
+        match self {
+            ForgeKind::GitHub => "github",
+            ForgeKind::GitLab => "gitlab",
+            ForgeKind::Gitea => "gitea/forgejo",
+            ForgeKind::Bitbucket => "bitbucket",
+            ForgeKind::AzureDevOps => "azure",
+            ForgeKind::Gerrit => "gerrit",
+        }
+    }
+
     /// PR list scopes this forge can query, in the order `r` steps through
     /// them in the selector's Pull Requests tab. `Open` always comes first.
     pub fn pr_list_scopes(self) -> &'static [PullRequestListScope] {
@@ -878,6 +891,21 @@ pub trait ForgeBackend {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn badge_label_is_the_lowercase_forge_badge_for_every_kind() {
+        use super::ForgeKind;
+        for (kind, label) in [
+            (ForgeKind::GitHub, "github"),
+            (ForgeKind::GitLab, "gitlab"),
+            (ForgeKind::Gitea, "gitea/forgejo"),
+            (ForgeKind::Bitbucket, "bitbucket"),
+            (ForgeKind::AzureDevOps, "azure"),
+            (ForgeKind::Gerrit, "gerrit"),
+        ] {
+            assert_eq!(kind.badge_label(), label, "{kind:?}");
+        }
+    }
+
     #[test]
     fn should_leave_error_unchanged_when_nothing_was_posted() {
         let err = SubmitReceipts::default().into_error(TuicrError::Forge("x".to_string()));
