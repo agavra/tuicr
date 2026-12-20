@@ -127,13 +127,15 @@ fn render_top_bar(frame: &mut Frame, app: &App, area: Rect) {
             let width = content.chars().count();
             (Span::styled(content, strip_style), width)
         }
-        TargetTab::Local => {
-            let vcs_type = &app.vcs_info.vcs_type;
-            let branch = app.vcs_info.branch_name.as_deref().unwrap_or("detached");
-            let content = format!(" {vcs_type}:{branch} ");
-            let width = content.width();
-            (Span::styled(content, strip_style), width)
-        }
+        TargetTab::Local => match app.local_vcs_info() {
+            Some(info) => {
+                let branch = info.branch_name.as_deref().unwrap_or("detached");
+                let content = format!(" {}:{branch} ", info.vcs_type);
+                let width = content.width();
+                (Span::styled(content, strip_style), width)
+            }
+            None => (Span::styled(String::new(), strip_style), 0),
+        },
     };
 
     let total_width = area.width as usize;

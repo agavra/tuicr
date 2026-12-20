@@ -131,6 +131,18 @@ impl App {
         Ok(())
     }
 
+    /// The local checkout's VCS info, for UI that describes local targets.
+    /// In PR mode `vcs_info` is the PR's virtual `file:` info, so this reads
+    /// the parked checkout instead; `None` when no checkout is parked (e.g.
+    /// `tuicr pr` before any local action reopened it).
+    pub fn local_vcs_info(&self) -> Option<&VcsInfo> {
+        if matches!(self.diff_source, DiffSource::PullRequest(_)) {
+            self.parked_vcs.as_ref().map(|(_, info)| info)
+        } else {
+            Some(&self.vcs_info)
+        }
+    }
+
     /// While a PR is open, swap the checkout's backend in so a local target can
     /// be listed or loaded. Reopens it from the launch directory when tuicr
     /// started on `tuicr pr`. Returns whether it swapped; pair with
