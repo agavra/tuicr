@@ -43,7 +43,7 @@ F12. **Local slugs and `forge:` paths read `origin` and owners faithfully.** Ger
 
 Backend-specific:
 
-G1. **Gerrit's patch endpoint cannot be paired positionally with its file list**: `/revisions/{id}/patch` follows git's rename-aware diff order, `/files/` is path-sorted (renames would mis-zip; AGENTS.md gotcha 1 forbids reading paths from patch text). The backend builds diffs from a local clone via `git diff base..head` after fetching `refs/changes/NN/CCCC/P` (writes `FETCH_HEAD` only, moves no ref).
+G1. **Gerrit's patch endpoint cannot be paired positionally with its file list**: `/revisions/{id}/patch` follows git's rename-aware diff order, `/files/` is path-sorted (renames would mis-zip; AGENTS.md gotcha 2 forbids reading paths from patch text). The backend builds diffs from a local clone via `git diff base..head` after fetching `refs/changes/NN/CCCC/P` (writes `FETCH_HEAD` only, moves no ref).
 G2. **Gerrit has no reserved hostname**: `parse_gerrit_remote_url` gates on SSH port `29418`, a `GERRIT_URL` naming the host, or a hostname containing "gerrit"; it must sit ahead of the GitHub catch-all and behind every other host-gated parser.
 G3. **A Gerrit project is a path**: `ForgeRepository::gerrit` packs the parent path into `owner` and the last segment into `name`, falling back to the *host* as owner for single-segment projects (an empty owner makes slug `ge:/repo/pr/1`, which `parse_pr` rejects). `gerrit_project()` is the only way back.
 G4. **Gerrit's review-requested toggle uses `attention:self -owner:self`, not `reviewer:self`** (which also matches changes already voted on and handed back). The one deliberate divergence from shared semantics; needs Gerrit 3.3+ for that toggle alone.
