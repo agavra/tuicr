@@ -277,15 +277,18 @@ impl App {
             self.set_warning("Invalid visual selection");
             return;
         };
-        let info = if self.forge_kind() == Some(crate::forge::traits::ForgeKind::GitLab) {
-            let above = range.end - range.start;
-            if above > 100 {
-                self.set_warning("GitLab suggestions can cover at most 100 lines above the anchor");
-                return;
-            }
-            format!("suggestion:-{above}+0")
-        } else {
-            "suggestion".to_string()
+        let info = match self.forge_kind() {
+            Some(kind) => match kind.suggestion_fence_info(range.end - range.start) {
+                Ok(info) => info,
+                Err(max) => {
+                    self.set_warning(format!(
+                        "{} suggestions can cover at most {max} lines above the anchor",
+                        kind.display_name()
+                    ));
+                    return;
+                }
+            },
+            None => "suggestion".to_string(),
         };
         // Require one hunk with a new-side source line on every selected code
         // row. A side-by-side row for a deleted line is empty on the new pane

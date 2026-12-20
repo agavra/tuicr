@@ -627,6 +627,41 @@ fn visual_suggestion_uses_gitlab_offsets_relative_to_range_end() {
 }
 
 #[test]
+fn visual_suggestion_rejects_more_than_100_lines_above_the_anchor_on_gitlab() {
+    use crate::forge::traits::{ForgeRepository, PrSessionKey};
+    for (lines, accepted) in [(101u32, true), (102, false)] {
+        let body: String = (1..=lines).map(|n| format!(" line{n}\n")).collect();
+        let mut app = suggestion_app_from_patch(&format!("@@ -1,{lines} +1,{lines} @@\n{body}"));
+        app.diff_source = DiffSource::PullRequest(Box::new(PullRequestDiffSource {
+            key: PrSessionKey::new(
+                ForgeRepository::gitlab("gitlab.com", "owner", "repo"),
+                1,
+                "head",
+            ),
+            base_sha: "base".into(),
+            title: String::new(),
+            url: String::new(),
+            head_ref_name: String::new(),
+            base_ref_name: String::new(),
+            state: "OPEN".into(),
+            closed: false,
+            merged: false,
+        }));
+        app.enter_suggestion_from_visual();
+        if accepted {
+            assert_eq!(app.input_mode, InputMode::Comment, "{lines} lines");
+            assert!(app.comment_buffer.starts_with("\n```suggestion:-100+0\n"));
+        } else {
+            assert_ne!(app.input_mode, InputMode::Comment, "{lines} lines");
+            assert_eq!(
+                app.message.as_ref().map(|message| message.content.as_str()),
+                Some("GitLab suggestions can cover at most 100 lines above the anchor")
+            );
+        }
+    }
+}
+
+#[test]
 fn visual_suggestion_rejects_deleted_line_gaps_inside_a_unified_hunk() {
     let mut app = suggestion_app_from_patch("@@ -1,3 +1,2 @@\n before\n-deleted\n after\n");
     let indices: Vec<_> = app

@@ -11,7 +11,7 @@
 
 use serde::Deserialize;
 
-use crate::forge::github::gh::GhCommandRunner;
+use crate::forge::github::gh::{GhCommandRunner, SystemGhRunner};
 use crate::forge::traits::{ForgeKind, ForgeRepository};
 
 /// Resolve `origin` to its canonical (parent) repository. Order:
@@ -49,6 +49,34 @@ pub fn pr_target_repository(
             _ => origin.clone(),
         })
     })
+}
+
+/// `pr_target_repository` with the system `gh` runner, so callers outside
+/// `src/forge/` never name a concrete forge runner.
+pub fn pr_target_repository_default(
+    target_repo: Option<&ForgeRepository>,
+    override_repo: Option<&ForgeRepository>,
+    origin: Option<&ForgeRepository>,
+) -> Option<ForgeRepository> {
+    pr_target_repository(target_repo, override_repo, origin, &SystemGhRunner)
+}
+
+/// Repository the PR list queries: `override_repo` if set, else the canonical
+/// repository of `origin` (its fork parent on GitHub, `origin` itself on every
+/// other forge). Uses the system `gh` runner for the parent lookup.
+pub fn list_repository(
+    origin: ForgeRepository,
+    override_repo: Option<ForgeRepository>,
+) -> ForgeRepository {
+    list_repository_with(origin, override_repo, &SystemGhRunner)
+}
+
+fn list_repository_with(
+    origin: ForgeRepository,
+    override_repo: Option<ForgeRepository>,
+    runner: &dyn GhCommandRunner,
+) -> ForgeRepository {
+    pr_target_repository(None, override_repo.as_ref(), Some(&origin), runner).unwrap_or(origin)
 }
 
 #[derive(Deserialize)]
@@ -265,6 +293,64 @@ mod tests {
         let runner = FakeRunner::with_ok(r#"{"parent":{"full_name":"no-slash"}}"#);
         // when
         let resolved = resolve_canonical_repository(&fork(), None, &runner);
+        // then
+        assert_eq!(resolved, fork());
+    }
+
+    #[test]
+    fn should_list_override_or_origin_off_github_without_calling_gh() {
+        for kind in [
+            ForgeKind::GitLab,
+            ForgeKind::Gitea,
+            ForgeKind::Bitbucket,
+            ForgeKind::AzureDevOps,
+            ForgeKind::Gerrit,
+        ] {
+            // given
+            let runner = FakeRunner::default();
+            let origin = ForgeRepository { kind, ..fork() };
+            let override_repo = ForgeRepository { kind, ..upstream() };
+            // when
+            let without = list_repository_with(origin.clone(), None, &runner);
+            let with = list_repository_with(origin.clone(), Some(override_repo.clone()), &runner);
+            // then
+            assert_eq!(without, origin, "{kind:?}");
+            assert_eq!(with, override_repo, "{kind:?}");
+            assert!(
+                runner.calls.borrow().is_empty(),
+                "{kind:?}: no gh api call expected"
+            );
+        }
+    }
+
+    #[test]
+    fn should_list_override_on_github_without_calling_gh() {
+        // given
+        let runner = FakeRunner::default();
+        // when
+        let resolved = list_repository_with(fork(), Some(upstream()), &runner);
+        // then
+        assert_eq!(resolved, upstream());
+        assert!(runner.calls.borrow().is_empty(), "no gh api call expected");
+    }
+
+    #[test]
+    fn should_list_fork_parent_on_github() {
+        // given
+        let runner = FakeRunner::with_ok(r#"{"parent":{"full_name":"slatedb/slatedb"}}"#);
+        // when
+        let resolved = list_repository_with(fork(), None, &runner);
+        // then
+        assert_eq!(resolved, upstream());
+        assert_eq!(runner.calls.borrow().len(), 1);
+    }
+
+    #[test]
+    fn should_list_origin_on_github_when_parent_lookup_fails() {
+        // given
+        let runner = FakeRunner::default();
+        // when
+        let resolved = list_repository_with(fork(), None, &runner);
         // then
         assert_eq!(resolved, fork());
     }

@@ -45,6 +45,10 @@ use crate::forge::gitlab::glab::{
 use crate::forge::traits::{ForgeBackend, ForgeKind, ForgeRepository, PullRequestTarget};
 use crate::vcs::VcsBackend;
 
+/// Runner-free canonical repository lookup: core calls these instead of
+/// constructing a concrete forge CLI runner.
+pub use canonical::{list_repository, pr_target_repository_default};
+
 /// Run two independent forge requests at the same time and return both
 /// results in argument order.
 ///
