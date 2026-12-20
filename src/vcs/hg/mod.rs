@@ -794,6 +794,21 @@ mod tests {
         Some(temp_dir)
     }
 
+    /// `--all-files` stays Git-only: Mercurial keeps the trait defaults.
+    #[test]
+    fn should_not_list_tracked_paths_for_all_files() {
+        let Some(temp) = setup_test_repo() else {
+            eprintln!("Skipping test: hg command not available");
+            return;
+        };
+        let backend = discover_in(temp.path()).expect("discover hg");
+        assert!(matches!(
+            backend.list_tracked_paths(temp.path()),
+            Err(TuicrError::UnsupportedOperation(_))
+        ));
+        assert_eq!(backend.short_head_id(), "none");
+    }
+
     #[test]
     fn should_report_a_plain_working_copy_without_drafts() {
         let Some(temp) = setup_test_repo() else {

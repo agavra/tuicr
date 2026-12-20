@@ -438,6 +438,40 @@ pub fn detect_vcs(
     Err(TuicrError::NotARepository)
 }
 
+/// Discover, from `cwd`, the backend that enumerates `--all-files` paths
+/// ([`VcsBackend::list_tracked_paths`] and [`VcsBackend::short_head_id`]).
+///
+/// Only Git implements the capability today, so this asks Git alone instead of
+/// running [`detect_vcs_in`]'s Jujutsu → Git → Mercurial order:
+/// - A colocated jj repository is also a Git repository, so it keeps Git's
+///   `git ls-files` path list and `git rev-parse --short HEAD` session key.
+/// - Discovering jj runs `jj log -r @`, which snapshots the working copy;
+///   `--all-files` must not have that side effect.
+/// - Mercurial, a non-colocated jj repository and a plain directory have no Git
+///   repository, so they get [`TuicrError::NotARepository`], the error
+///   `--all-files` has always given there.
+///
+/// If Git discovery with `git_backend_preference` fails, it retries with the
+/// Git CLI, because the listing is taken from `git ls-files` either way: any
+/// directory where `git` can list tracked files keeps working even when
+/// libgit2 cannot open the repository. A backend that adds the capability
+/// joins this function in detection order.
+pub fn detect_tracked_paths_vcs(
+    cwd: &Path,
+    git_backend_preference: GitBackendPreference,
+    options: VcsDiffOptions,
+) -> Result<Box<dyn VcsBackend>> {
+    if let Ok(backend) = GitBackend::discover_from(cwd, git_backend_preference, options.clone()) {
+        return Ok(Box::new(backend));
+    }
+    if git_backend_preference != GitBackendPreference::Cli
+        && let Ok(backend) = GitBackend::discover_from(cwd, GitBackendPreference::Cli, options)
+    {
+        return Ok(Box::new(backend));
+    }
+    Err(TuicrError::NotARepository)
+}
+
 /// Like `detect_vcs`, but discovers from `path` instead of the process's
 /// current directory.
 pub fn detect_vcs_in(

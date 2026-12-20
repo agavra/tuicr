@@ -127,6 +127,14 @@ impl VcsBackend for Libgit2Backend {
         true
     }
 
+    fn list_tracked_paths(&self, cwd: &Path) -> Result<Vec<PathBuf>> {
+        super::tracked::collect_tracked_paths(cwd)
+    }
+
+    fn short_head_id(&self) -> String {
+        super::tracked::head_short_sha(&self.info.root_path)
+    }
+
     fn resolve_revision_draft_paths(&self, paths: &[String]) -> Result<Vec<PathBuf>> {
         super::drafts::resolve_paths(&self.info.root_path, paths)
     }
