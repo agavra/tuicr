@@ -1385,7 +1385,7 @@ mod tests {
 
         // Add a file comment
         if let Some(review) = session.get_file_mut(&PathBuf::from("src/main.rs")) {
-            review.reviewed = true;
+            review.mark_reviewed();
             review.add_file_comment(Comment::new(
                 "Consider adding documentation".to_string(),
                 CommentType::from_id("suggestion"),

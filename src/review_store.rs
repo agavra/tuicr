@@ -208,6 +208,7 @@ fn summary_from_entry(
         updated_at: entry.updated_at,
         comment_count: entry.display.comment_count,
         reviewed_count: entry.display.reviewed_count,
+        has_review_marks: entry.display.has_review_marks,
         file_count: entry.display.file_count,
         anchor: entry.display.anchor,
         active,
@@ -255,6 +256,7 @@ pub struct SessionSummary {
     pub updated_at: DateTime<Utc>,
     pub comment_count: usize,
     pub reviewed_count: usize,
+    pub has_review_marks: bool,
     pub file_count: usize,
     pub anchor: String,
     pub active: bool,
@@ -410,7 +412,7 @@ mod tests {
             None,
         ));
         let path = PathBuf::from("src/main.rs");
-        session.files.get_mut(&path).unwrap().reviewed = true;
+        session.files.get_mut(&path).unwrap().mark_reviewed();
         let session_ref = store.save_review(&session).unwrap();
 
         let (cleared, unreviewed) = store
@@ -435,7 +437,7 @@ mod tests {
             None,
         ));
         let path = PathBuf::from("src/main.rs");
-        session.files.get_mut(&path).unwrap().reviewed = true;
+        session.files.get_mut(&path).unwrap().mark_reviewed();
         let session_ref = store.save_review(&session).unwrap();
 
         let (cleared, unreviewed) = store
@@ -447,6 +449,7 @@ mod tests {
         let loaded = store.get_review(&session_ref).unwrap();
         assert!(loaded.review_comments.is_empty());
         assert!(!loaded.files.get(&path).unwrap().reviewed);
+        assert!(!loaded.files.get(&path).unwrap().is_diff_reviewed(0));
     }
 
     #[test]

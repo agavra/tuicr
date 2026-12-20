@@ -202,7 +202,7 @@ fn should_keep_reviewed_only_session_on_empty_delete() {
     session
         .get_file_mut(&PathBuf::from("src/main.rs"))
         .unwrap()
-        .reviewed = true;
+        .mark_reviewed();
     let path = save_session_in_dir(&session, &reviews_dir).unwrap();
     assert!(path.exists());
 
@@ -745,7 +745,7 @@ fn should_prune_only_sessions_without_comments_or_reviewed_state() {
                 CommentType::from_id("note"),
                 None,
             )),
-            "reviewed-file" => file.reviewed = true,
+            "reviewed-file" => file.mark_reviewed(),
             "reviewed-hunk" => {
                 file.toggle_hunk_reviewed("hunk".to_string());
             }
@@ -1646,7 +1646,7 @@ fn should_protect_nonempty_backing_review_through_symlink() {
     session
         .get_file_mut(&PathBuf::from("src/main.rs"))
         .unwrap()
-        .reviewed = true;
+        .mark_reviewed();
     assert!(session.has_reviewed_state() && !session.has_comments());
     // Leave the index unchanged so emptiness is checked from the backing file.
     fs::write(

@@ -988,7 +988,10 @@ fn should_show_single_pr_commit_message_on_open_and_same_head_reload() {
                 None,
             ),
         );
-    app.session.get_file_mut(&message_path).unwrap().reviewed = true;
+    app.session
+        .get_file_mut(&message_path)
+        .unwrap()
+        .mark_reviewed();
     let request = PrReloadRequest {
         repository: details.repository.clone(),
         pr_number: details.number,
@@ -1769,8 +1772,14 @@ fn should_keep_saved_pr_session_through_quit_reopen_and_same_head_reload() {
         two_file_patch("new changed"),
     ));
     app.open_pr_with_backend(&summary, backend, None).unwrap();
-    app.session.get_file_mut(&stable_path).unwrap().reviewed = true;
-    app.session.get_file_mut(&changed_path).unwrap().reviewed = true;
+    app.session
+        .get_file_mut(&stable_path)
+        .unwrap()
+        .mark_reviewed();
+    app.session
+        .get_file_mut(&changed_path)
+        .unwrap()
+        .mark_reviewed();
     app.session
         .get_file_mut(&stable_path)
         .unwrap()
@@ -1951,8 +1960,14 @@ fn should_keep_old_head_session_when_new_head_session_file_is_corrupt() {
         two_file_patch("new changed"),
     ));
     app.open_pr_with_backend(&summary, backend_a, None).unwrap();
-    app.session.get_file_mut(&stable_path).unwrap().reviewed = true;
-    app.session.get_file_mut(&changed_path).unwrap().reviewed = true;
+    app.session
+        .get_file_mut(&stable_path)
+        .unwrap()
+        .mark_reviewed();
+    app.session
+        .get_file_mut(&changed_path)
+        .unwrap()
+        .mark_reviewed();
 
     // and the deterministic file for the new head is corrupt
     let mut details_b = details_a.clone();
@@ -2196,8 +2211,14 @@ fn should_carry_draft_comments_for_unchanged_files_when_pr_head_advances() {
         two_file_patch("new changed"),
     ));
     app.open_pr_with_backend(&summary, backend_a, None).unwrap();
-    app.session.get_file_mut(&stable_path).unwrap().reviewed = true;
-    app.session.get_file_mut(&changed_path).unwrap().reviewed = true;
+    app.session
+        .get_file_mut(&stable_path)
+        .unwrap()
+        .mark_reviewed();
+    app.session
+        .get_file_mut(&changed_path)
+        .unwrap()
+        .mark_reviewed();
     app.session.review_comments.push(Comment::new(
         "review-level draft".to_string(),
         CommentType::from_id("note"),
@@ -2267,8 +2288,14 @@ fn should_carry_reviewed_marks_for_unchanged_files_when_pr_head_advances() {
     app.open_pr_with_backend(&summary, backend_a, None).unwrap();
     let stable_path = PathBuf::from("src/stable.rs");
     let changed_path = PathBuf::from("src/changed.rs");
-    app.session.get_file_mut(&stable_path).unwrap().reviewed = true;
-    app.session.get_file_mut(&changed_path).unwrap().reviewed = true;
+    app.session
+        .get_file_mut(&stable_path)
+        .unwrap()
+        .mark_reviewed();
+    app.session
+        .get_file_mut(&changed_path)
+        .unwrap()
+        .mark_reviewed();
     app.session
         .get_file_mut(&stable_path)
         .unwrap()
@@ -2335,8 +2362,14 @@ fn should_build_new_head_session_by_carrying_only_unchanged_reviewed_state() {
         .find(|file| file.display_path() == &changed_path)
         .and_then(|file| file.hunk_review_key(0))
         .unwrap();
-    app.session.get_file_mut(&stable_path).unwrap().reviewed = true;
-    app.session.get_file_mut(&changed_path).unwrap().reviewed = true;
+    app.session
+        .get_file_mut(&stable_path)
+        .unwrap()
+        .mark_reviewed();
+    app.session
+        .get_file_mut(&changed_path)
+        .unwrap()
+        .mark_reviewed();
     app.session
         .get_file_mut(&stable_path)
         .unwrap()
@@ -2451,8 +2484,14 @@ fn should_carry_reviewed_state_through_finish_pr_reload_when_head_advances() {
     app.open_pr_with_backend(&summary, backend_a, None).unwrap();
     let stable_path = PathBuf::from("src/stable.rs");
     let changed_path = PathBuf::from("src/changed.rs");
-    app.session.get_file_mut(&stable_path).unwrap().reviewed = true;
-    app.session.get_file_mut(&changed_path).unwrap().reviewed = true;
+    app.session
+        .get_file_mut(&stable_path)
+        .unwrap()
+        .mark_reviewed();
+    app.session
+        .get_file_mut(&changed_path)
+        .unwrap()
+        .mark_reviewed();
     let request = PrReloadRequest {
         repository: details_a.repository.clone(),
         pr_number: details_a.number,
@@ -2499,7 +2538,10 @@ fn should_keep_reviewed_state_through_finish_pr_reload_when_head_unchanged() {
         .find(|file| file.display_path() == &stable_path)
         .and_then(|file| file.hunk_review_key(0))
         .unwrap();
-    app.session.get_file_mut(&stable_path).unwrap().reviewed = true;
+    app.session
+        .get_file_mut(&stable_path)
+        .unwrap()
+        .mark_reviewed();
     app.session
         .get_file_mut(&stable_path)
         .unwrap()
@@ -4342,7 +4384,11 @@ fn should_prefer_the_exact_head_session_over_carried_commit_message_state() {
         None,
     )
     .unwrap();
-    app.session.get_file_mut(&message_path).unwrap().reviewed = true;
+    let message_hash = app.session.files[&message_path].content_hash.unwrap();
+    app.session
+        .get_file_mut(&message_path)
+        .unwrap()
+        .toggle_diff_reviewed(message_hash);
     app.save_current_session_merging_external().unwrap();
 
     let open_b = |commit_a: &crate::forge::traits::PullRequestCommit| {
@@ -4359,7 +4405,10 @@ fn should_prefer_the_exact_head_session_over_carried_commit_message_state() {
     };
     let mut at_b = open_b(&commit_a);
     assert!(at_b.session.files[&message_path].reviewed, "carried");
-    at_b.session.get_file_mut(&message_path).unwrap().reviewed = false;
+    at_b.session
+        .get_file_mut(&message_path)
+        .unwrap()
+        .toggle_diff_reviewed(message_hash);
     at_b.save_current_session_merging_external().unwrap();
 
     // when head B is reopened
@@ -4884,7 +4933,7 @@ fn app_with_external_comment_on_disk() -> App {
             None,
         ));
     crate::persistence::storage::save_session(&external).unwrap();
-    app.session.get_file_mut(&path).unwrap().reviewed = true;
+    app.session.get_file_mut(&path).unwrap().mark_reviewed();
     app.dirty = true;
     app
 }
@@ -4971,7 +5020,7 @@ fn should_quit_after_a_clear_is_saved() {
 fn should_not_save_a_pending_clear_with_a_reviewed_mark() {
     let mut app = app_with_pending_clear();
     let path = PathBuf::from("src/main.rs");
-    app.session.get_file_mut(&path).unwrap().reviewed = true;
+    app.session.get_file_mut(&path).unwrap().mark_reviewed();
 
     app.autosave_marks();
 
@@ -4986,10 +5035,16 @@ fn should_remove_session_file_on_q_when_every_mark_was_taken_off() {
     let mut app = build_app();
     let path = PathBuf::from("src/main.rs");
     app.session.add_file(path.clone(), FileStatus::Modified, 0);
-    app.session.get_file_mut(&path).unwrap().reviewed = true;
+    app.session
+        .get_file_mut(&path)
+        .unwrap()
+        .toggle_diff_reviewed(0);
     app.save_current_session_merging_external().unwrap();
     let file = app.session_path.clone().unwrap();
-    app.session.get_file_mut(&path).unwrap().reviewed = false;
+    app.session
+        .get_file_mut(&path)
+        .unwrap()
+        .toggle_diff_reviewed(0);
     app.dirty = true;
 
     crate::handler::handle_normal_action(&mut app, crate::input::Action::Quit);
@@ -5004,7 +5059,7 @@ fn should_not_quit_on_q_when_saving_marks_fails() {
     let mut app = build_app();
     let path = PathBuf::from("a.rs");
     app.session.add_file(path.clone(), FileStatus::Modified, 0);
-    app.session.get_file_mut(&path).unwrap().reviewed = true;
+    app.session.get_file_mut(&path).unwrap().mark_reviewed();
     app.dirty = true;
     let dir = tempfile::tempdir().unwrap();
     let blocker = dir.path().join("file");

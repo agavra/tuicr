@@ -392,7 +392,7 @@ fn reload_on_an_emptied_staged_review_shows_an_empty_review() {
     let (mut app, _root) = build_app(VcsType::Git, vec![diff_file("staged.rs")], vec![]);
     pick_rows(&mut app, 1, 1);
     assert_eq!(app.diff_files.len(), 1);
-    app.session.files.get_mut(&path).unwrap().reviewed = true;
+    app.session.files.get_mut(&path).unwrap().mark_reviewed();
 
     change_tree(&mut app, vec![], vec![]);
     run_reload_command(&mut app);
