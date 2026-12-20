@@ -5,7 +5,6 @@ pub mod config;
 pub mod editor;
 pub mod error;
 pub mod forge;
-pub mod generated;
 pub mod handler;
 pub mod hash;
 pub mod input;
@@ -29,11 +28,13 @@ pub mod vcs;
 pub(crate) mod word_diff;
 
 pub use error::{Result, TuicrError};
+// Routed through the `vcs` facade; keeps `tuicr::generated::detect_generated` stable.
 pub use model::{Comment, CommentType, LineRange, LineSide, ReviewSession, SessionDiffSource};
 pub use review_store::{
     AddCommentRequest, CommentTarget, ReviewStore, SessionRef, SessionSummary,
     add_comment_to_session,
 };
+pub use vcs::generated;
 
 /// Expands a leading `~/` against the user's home directory.
 ///

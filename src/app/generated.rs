@@ -62,7 +62,7 @@ impl App {
             .collect();
 
         let detected = crate::profile::time("generated.detect", || {
-            crate::generated::detect_generated(&root, &unprobed)
+            crate::vcs::detect_generated(&root, &unprobed)
         });
 
         self.generated_probed.extend(unprobed);
