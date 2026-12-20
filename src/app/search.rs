@@ -1,5 +1,4 @@
 use super::*;
-use crate::forge::traits::ForgeKind;
 use crate::ui::text_utils::SearchPattern;
 use std::borrow::Cow;
 
@@ -266,7 +265,7 @@ impl App {
         };
         needle.is_match(&format!(
             "{} {}",
-            self.forge_kind().map_or("forge", ForgeKind::badge_label),
+            self.forge_kind().map_or("forge", |kind| kind.badge_label()),
             thread.path
         )) || thread
             .comments
@@ -346,7 +345,7 @@ impl App {
                 let author = summary.author.as_deref().unwrap_or("unknown");
                 Some(Cow::Owned(format!(
                     "{} @{author} {}",
-                    self.forge_kind().map_or("forge", ForgeKind::badge_label),
+                    self.forge_kind().map_or("forge", |kind| kind.badge_label()),
                     summary.body
                 )))
             }

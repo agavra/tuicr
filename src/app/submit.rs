@@ -158,21 +158,14 @@ impl App {
         // bare "LGTM" approval. Every other event needs at least one local
         // draft comment or a review-level comment, otherwise there's
         // nothing to submit.
-        // A request-changes vote can also go out bare on forges that cast it
-        // as its own call after the comments: a partial submit locks the
-        // comments that landed, and the retry must still be able to vote.
-        // GitHub rejects an empty request-changes review, so it is excluded.
+        // A request-changes vote can also go out bare on forges whose kind
+        // `allows_bare_request_changes`: a partial submit locks
+        // the comments that landed, and the retry must still be able to vote.
         let bare_allowed = match event {
             crate::forge::submit::SubmitEvent::Approve => true,
-            crate::forge::submit::SubmitEvent::RequestChanges => {
-                self.forge_kind().is_some_and(|kind| {
-                    use crate::forge::traits::ForgeKind;
-                    matches!(
-                        kind,
-                        ForgeKind::GitLab | ForgeKind::Bitbucket | ForgeKind::AzureDevOps
-                    )
-                })
-            }
+            crate::forge::submit::SubmitEvent::RequestChanges => self
+                .forge_kind()
+                .is_some_and(|kind| kind.allows_bare_request_changes()),
             _ => false,
         };
         if !bare_allowed

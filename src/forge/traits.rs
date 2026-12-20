@@ -71,6 +71,48 @@ impl ForgeKind {
             ],
         }
     }
+
+    /// A request-changes vote may go out with no comments. These forges cast
+    /// the vote as its own call after the comments, so a retry after a
+    /// partial submit (which locks the comments that landed) can still vote.
+    /// GitHub rejects an empty request-changes review.
+    pub fn allows_bare_request_changes(self) -> bool {
+        match self {
+            ForgeKind::GitLab | ForgeKind::Bitbucket | ForgeKind::AzureDevOps => true,
+            ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Gerrit => false,
+        }
+    }
+
+    /// Info string of a suggestion fence spanning `lines_above` lines above
+    /// the anchor: `"suggestion"`, or GitLab's `"suggestion:-N+0"`.
+    /// `Err(max)` when the forge caps the span (GitLab: 100).
+    pub fn suggestion_fence_info(self, lines_above: u32) -> std::result::Result<String, u32> {
+        const GITLAB_MAX_LINES_ABOVE: u32 = 100;
+        match self {
+            ForgeKind::GitLab if lines_above > GITLAB_MAX_LINES_ABOVE => {
+                Err(GITLAB_MAX_LINES_ABOVE)
+            }
+            ForgeKind::GitLab => Ok(format!("suggestion:-{lines_above}+0")),
+            ForgeKind::GitHub
+            | ForgeKind::Gitea
+            | ForgeKind::Bitbucket
+            | ForgeKind::AzureDevOps
+            | ForgeKind::Gerrit => Ok("suggestion".to_string()),
+        }
+    }
+
+    /// The forge applies `forge.pr_search` to the review-requested scope in
+    /// place of its built-in review-request query (GitHub).
+    pub fn supports_custom_pr_search(self) -> bool {
+        match self {
+            ForgeKind::GitHub => true,
+            ForgeKind::GitLab
+            | ForgeKind::Gitea
+            | ForgeKind::Bitbucket
+            | ForgeKind::AzureDevOps
+            | ForgeKind::Gerrit => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1041,6 +1083,70 @@ mod tests {
             PullRequestListScope::PersonallyRequested.next_for(ForgeKind::GitLab),
             PullRequestListScope::Open
         );
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    const ALL: [ForgeKind; 6] = [
+        ForgeKind::GitHub,
+        ForgeKind::GitLab,
+        ForgeKind::Gitea,
+        ForgeKind::Bitbucket,
+        ForgeKind::AzureDevOps,
+        ForgeKind::Gerrit,
+    ];
+
+    #[test]
+    fn should_allow_bare_request_changes_only_on_gitlab_bitbucket_and_azure() {
+        let allowed: Vec<ForgeKind> = ALL
+            .into_iter()
+            .filter(|kind| kind.allows_bare_request_changes())
+            .collect();
+        assert_eq!(
+            allowed,
+            vec![
+                ForgeKind::GitLab,
+                ForgeKind::Bitbucket,
+                ForgeKind::AzureDevOps
+            ]
+        );
+    }
+
+    #[test]
+    fn should_support_custom_pr_search_only_on_github() {
+        let supported: Vec<ForgeKind> = ALL
+            .into_iter()
+            .filter(|kind| kind.supports_custom_pr_search())
+            .collect();
+        assert_eq!(supported, vec![ForgeKind::GitHub]);
+    }
+
+    #[test]
+    fn should_use_plain_suggestion_fence_off_gitlab() {
+        for kind in ALL.into_iter().filter(|kind| *kind != ForgeKind::GitLab) {
+            assert_eq!(kind.suggestion_fence_info(0), Ok("suggestion".to_string()));
+            assert_eq!(
+                kind.suggestion_fence_info(500),
+                Ok("suggestion".to_string()),
+                "{kind:?} does not cap the span"
+            );
+        }
+    }
+
+    #[test]
+    fn should_use_relative_suggestion_fence_on_gitlab_up_to_100_lines() {
+        assert_eq!(
+            ForgeKind::GitLab.suggestion_fence_info(0),
+            Ok("suggestion:-0+0".to_string())
+        );
+        assert_eq!(
+            ForgeKind::GitLab.suggestion_fence_info(100),
+            Ok("suggestion:-100+0".to_string())
+        );
+        assert_eq!(ForgeKind::GitLab.suggestion_fence_info(101), Err(100));
     }
 }
 

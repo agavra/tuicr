@@ -900,8 +900,6 @@ impl App {
         display_options: PrDisplayOptions,
         vcs_open_options: VcsOpenOptions,
     ) -> Result<Self> {
-        use crate::forge::canonical::pr_target_repository;
-        use crate::forge::github::gh::SystemGhRunner;
         use crate::forge::pr_open::open_pull_request;
 
         // `None` is `tuicr pr` with no target: the PR is looked up below,
@@ -927,13 +925,12 @@ impl App {
             .as_deref()
             .and_then(|dir| checkout_root_for_launch_dir(dir, &vcs_open_options));
 
-        let target_repo = pr_target_repository(
+        let target_repo = crate::forge::pr_target_repository_default(
             parsed
                 .as_ref()
                 .and_then(|parsed| parsed.repository.as_ref()),
             repo_url_override.as_ref(),
             detected_repo.as_ref(),
-            &SystemGhRunner,
         )
         .ok_or_else(|| {
             TuicrError::Forge(

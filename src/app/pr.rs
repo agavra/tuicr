@@ -944,12 +944,12 @@ impl App {
         &self,
         scope: crate::forge::traits::PullRequestListScope,
     ) -> &'static str {
-        use crate::forge::traits::{ForgeKind, PullRequestListScope};
+        use crate::forge::traits::PullRequestListScope;
         let custom_search = self.forge_config.pr_search.is_some()
             && self
                 .pr_tab
                 .repository()
-                .is_some_and(|repo| repo.kind == ForgeKind::GitHub);
+                .is_some_and(|repo| repo.kind.supports_custom_pr_search());
         match scope {
             PullRequestListScope::ReviewRequested if custom_search => "search",
             other => other.label(),
@@ -961,9 +961,9 @@ impl App {
     /// and applied in the main loop via `poll_pr_load_events`.
     ///
     /// On the first PR-tab visit (`skip_resolution=false`) the thread first
-    /// resolves the detected origin to its canonical (fork-parent) repo via
-    /// `gh api`, then lists PRs against that canonical. Subsequent visits
-    /// reuse the already-resolved repo and skip the resolver.
+    /// resolves the detected origin to its canonical repo
+    /// (`forge::list_repository`), then lists PRs against that canonical.
+    /// Subsequent visits reuse the already-resolved repo and skip the resolver.
     pub(in crate::app) fn spawn_pr_initial_load(
         &mut self,
         origin: ForgeRepository,
@@ -971,8 +971,6 @@ impl App {
         skip_resolution: bool,
         scope: crate::forge::traits::PullRequestListScope,
     ) {
-        use crate::forge::traits::ForgeKind;
-
         let (tx, rx) = std::sync::mpsc::channel();
         self.pr_load_rx = Some(rx);
 
@@ -985,14 +983,10 @@ impl App {
         let forge_options = self.forge_backend_options;
         let mut query = self.pr_list_query(origin.clone(), scope, 0);
         std::thread::spawn(move || {
-            // Canonical resolution (fork parent lookup) is GitHub-only.
-            let canonical = if skip_resolution || origin.kind != ForgeKind::GitHub {
+            let canonical = if skip_resolution {
                 override_repo.unwrap_or(origin)
             } else {
-                use crate::forge::canonical::resolve_canonical_repository;
-                use crate::forge::github::gh::SystemGhRunner;
-                let runner = SystemGhRunner;
-                resolve_canonical_repository(&origin, override_repo.as_ref(), &runner)
+                crate::forge::list_repository(origin, override_repo)
             };
             let backend = crate::forge::create_forge_backend(&canonical, None, forge_options);
             query.repository = canonical.clone();

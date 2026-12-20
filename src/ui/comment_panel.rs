@@ -517,7 +517,7 @@ pub fn format_remote_review_summary_lines(
 }
 
 fn forge_badge_label(kind: Option<ForgeKind>) -> &'static str {
-    kind.map_or("forge", ForgeKind::badge_label)
+    kind.map_or("forge", |kind| kind.badge_label())
 }
 
 /// Render `content` as markdown-highlighted, pre-wrapped lines. Colors come
