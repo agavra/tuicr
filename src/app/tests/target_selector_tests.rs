@@ -35,6 +35,11 @@ impl VcsBackend for DummyVcs {
         &self.info
     }
 
+    /// Stands in for a Git checkout (`VcsType::Git` in its info).
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        WorkingCopyModel::StagingIndex
+    }
+
     fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
         Err(TuicrError::NoChanges)
     }

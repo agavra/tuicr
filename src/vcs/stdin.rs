@@ -5,7 +5,7 @@ use crate::model::{DiffFile, DiffLine, FilePatch, FileStatus};
 use crate::syntax::SyntaxHighlighter;
 
 use super::diff_parser::parse_file_patches;
-use super::traits::{VcsBackend, VcsInfo, VcsType};
+use super::traits::{VcsBackend, VcsInfo, VcsType, WorkingCopyModel};
 
 /// Backend for a unified diff piped in on stdin (`pager.diff = tuicr`).
 pub struct StdinBackend {
@@ -52,6 +52,10 @@ fn repo_root() -> Result<PathBuf> {
 impl VcsBackend for StdinBackend {
     fn info(&self) -> &VcsInfo {
         &self.info
+    }
+
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        WorkingCopyModel::Snapshot
     }
 
     fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
@@ -441,6 +445,14 @@ index 0000000..333
 @@ -0,0 +1 @@
 +hello
 ";
+
+    #[test]
+    fn should_report_a_snapshot_for_a_piped_diff() {
+        let backend = StdinBackend::new(SAMPLE.to_string()).unwrap();
+
+        assert_eq!(backend.working_copy_model(), WorkingCopyModel::Snapshot);
+        assert!(!backend.supports_revision_drafts());
+    }
 
     #[test]
     fn splits_modified_and_added_files() {

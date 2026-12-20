@@ -14,7 +14,6 @@ use crate::input::KeyContext;
 use crate::theme::Theme;
 use crate::ui::commit_row::CURSOR_GLYPH;
 use crate::ui::styles;
-use crate::vcs::traits::VcsType;
 
 /// Maximum visible completion candidates in the command prompt popup.
 const COMMAND_COMPLETION_MAX_ROWS: usize = 7;
@@ -215,10 +214,11 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
 
 /// Short form of the HEAD sha, or `None` when there is no real commit to name.
 ///
-/// File backends and pristine sessions store synthetic keys rather than SHAs.
-/// An empty repository has no HEAD at all.
+/// Snapshot backends and pristine sessions store synthetic keys rather than
+/// SHAs (`WorkingCopyModel::has_head_commit`). An empty repository has no HEAD
+/// at all.
 fn head_commit_label(app: &App) -> Option<String> {
-    if app.is_pristine_mode || app.vcs_info.vcs_type == VcsType::File {
+    if app.is_pristine_mode || !app.vcs.working_copy_model().has_head_commit() {
         return None;
     }
     let head = app.vcs_info.head_commit.as_str();
@@ -776,7 +776,7 @@ mod header_snapshot_tests {
     use crate::model::{DiffFile, DiffLine, FileStatus, ReviewSession, SessionDiffSource};
     use crate::syntax::SyntaxHighlighter;
     use crate::theme::Theme;
-    use crate::vcs::traits::{VcsBackend, VcsInfo, VcsType};
+    use crate::vcs::traits::{VcsBackend, VcsInfo, VcsType, WorkingCopyModel};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
@@ -785,10 +785,14 @@ mod header_snapshot_tests {
 
     struct NoopVcs {
         info: VcsInfo,
+        model: WorkingCopyModel,
     }
     impl VcsBackend for NoopVcs {
         fn info(&self) -> &VcsInfo {
             &self.info
+        }
+        fn working_copy_model(&self) -> WorkingCopyModel {
+            self.model
         }
         fn get_working_tree_diff(
             &self,
@@ -851,6 +855,7 @@ mod header_snapshot_tests {
         App::build(
             Box::new(NoopVcs {
                 info: vcs_info.clone(),
+                model: WorkingCopyModel::Snapshot,
             }),
             vcs_info,
             Theme::dark(),
@@ -1402,6 +1407,7 @@ mod header_snapshot_tests {
         App::build(
             Box::new(NoopVcs {
                 info: vcs_info.clone(),
+                model: WorkingCopyModel::StagingIndex,
             }),
             vcs_info,
             Theme::dark(),
@@ -1432,6 +1438,10 @@ mod header_snapshot_tests {
         for head_commit in ["abcdef0123456789", "file"] {
             let mut app = build_local_app(DiffSource::WorkingTree, head_commit);
             app.vcs_info.vcs_type = VcsType::File;
+            app.vcs = Box::new(NoopVcs {
+                info: app.vcs_info.clone(),
+                model: WorkingCopyModel::Snapshot,
+            });
             assert_eq!(app.vcs_info.head_commit, head_commit);
 
             let buffer = draw_header(&app);

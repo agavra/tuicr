@@ -4,6 +4,7 @@ use crate::app::diff_load::{
 };
 use crate::app::*;
 use crate::forge::traits::{ForgeRepository, PrSessionKey};
+use crate::vcs::traits::VcsType;
 use std::sync::mpsc;
 
 /// Minimal `VcsBackend` used only to satisfy `App::build`'s requirement for
@@ -15,11 +16,16 @@ use std::sync::mpsc;
 /// instead of silently returning fabricated data.
 struct StubVcs {
     info: VcsInfo,
+    model: WorkingCopyModel,
 }
 
 impl VcsBackend for StubVcs {
     fn info(&self) -> &VcsInfo {
         &self.info
+    }
+
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        self.model
     }
 
     fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
@@ -68,6 +74,7 @@ fn build_app(files: Vec<DiffFile>, diff_source: DiffSource) -> App {
     App::build(
         Box::new(StubVcs {
             info: vcs_info.clone(),
+            model: WorkingCopyModel::StagingIndex,
         }),
         vcs_info,
         Theme::dark(),
@@ -176,6 +183,16 @@ fn expire_deadline(app: &mut App) {
     app.next_diff_watch_at = Instant::now() - Duration::from_millis(1);
 }
 
+/// Swap the stub for one standing in for another backend: its `VcsType` for
+/// display and its `WorkingCopyModel` for behaviour.
+fn switch_backend(app: &mut App, vcs_type: VcsType, model: WorkingCopyModel) {
+    app.vcs_info.vcs_type = vcs_type;
+    app.vcs = Box::new(StubVcs {
+        info: app.vcs_info.clone(),
+        model,
+    });
+}
+
 // ---------------------------------------------------------------------
 // The config setter. Every other test assigns `diff_watch_interval`
 // directly, so without these the one function that turns a config value
@@ -261,7 +278,7 @@ fn should_not_spawn_in_pristine_mode() {
     assert!(app.diff_watch_reload.is_none());
 }
 
-/// `--file` reviews use `FileBackend` (`vcs_type == VcsType::File`), scoped
+/// `--file` reviews use `FileBackend` (`WorkingCopyModel::Snapshot`), scoped
 /// to the files the user named. The worker instead resolves a backend via
 /// `detect_vcs`, which only ever discovers a real git/jj/hg repository, so it
 /// would silently diff the whole repository instead of the reviewed file.
@@ -270,7 +287,7 @@ fn should_not_spawn_in_pristine_mode() {
 fn should_not_spawn_for_file_backed_vcs() {
     let mut app = build_app(vec![make_diff_file("a.rs", 1)], DiffSource::WorkingTree);
     app.diff_watch_interval = Some(Duration::from_millis(500));
-    app.vcs_info.vcs_type = VcsType::File;
+    switch_backend(&mut app, VcsType::File, WorkingCopyModel::Snapshot);
     expire_deadline(&mut app);
 
     let redraw = app.poll_diff_watch_changes();
@@ -1457,7 +1474,7 @@ fn should_keep_the_unstaged_row_on_git_when_the_last_unstaged_change_is_staged()
 #[test]
 fn should_drop_the_unstaged_row_off_git_when_the_last_unstaged_change_goes() {
     let mut app = build_app(vec![], DiffSource::WorkingTree);
-    app.vcs_info.vcs_type = VcsType::Mercurial;
+    switch_backend(&mut app, VcsType::Mercurial, WorkingCopyModel::WorkingCopy);
     app.review_commits = vec![
         App::unstaged_commit_entry(),
         App::staged_commit_entry(),

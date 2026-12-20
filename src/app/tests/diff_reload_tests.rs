@@ -1,5 +1,6 @@
 use crate::app::*;
 use crate::model::FileStatus;
+use crate::vcs::traits::VcsType;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};

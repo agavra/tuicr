@@ -9,6 +9,17 @@ use crate::app::*;
 use crate::model::FileStatus;
 use crate::vcs::traits::{VcsChangeStatus, VcsType};
 
+/// The model each real backend reports (`VcsBackend::working_copy_model`),
+/// so a `TreeVcs` standing in for it behaves like it.
+fn backend_model(vcs_type: VcsType) -> WorkingCopyModel {
+    match vcs_type {
+        VcsType::Git => WorkingCopyModel::StagingIndex,
+        VcsType::Jujutsu => WorkingCopyModel::WorkingCopyCommit,
+        VcsType::Mercurial => WorkingCopyModel::WorkingCopy,
+        VcsType::File => WorkingCopyModel::Snapshot,
+    }
+}
+
 struct TestReviewsDir {
     _dir: TempDir,
 }
@@ -35,6 +46,7 @@ struct TreeVcs {
     staged: Vec<DiffFile>,
     unstaged: Vec<DiffFile>,
     commits: Vec<CommitInfo>,
+    model: WorkingCopyModel,
 }
 
 fn side(files: &[DiffFile]) -> Result<Vec<DiffFile>> {
@@ -48,6 +60,10 @@ fn side(files: &[DiffFile]) -> Result<Vec<DiffFile>> {
 impl VcsBackend for TreeVcs {
     fn info(&self) -> &VcsInfo {
         &self.info
+    }
+
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        self.model
     }
 
     fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
@@ -147,6 +163,7 @@ fn build_app(vcs_type: VcsType, staged: Vec<DiffFile>, unstaged: Vec<DiffFile>) 
             staged,
             unstaged,
             commits: vec![commit("c2"), commit("c1")],
+            model: backend_model(vcs_type),
         }),
         vcs_info,
         Theme::dark(),
@@ -227,18 +244,25 @@ fn mercurial_selector_shows_no_rows_on_a_clean_tree() {
 }
 
 #[test]
-fn row_status_widens_only_for_git() {
+fn row_status_widens_only_for_a_staging_index() {
     let clean = VcsChangeStatus::default();
     let both = VcsChangeStatus {
         staged: true,
         unstaged: true,
     };
-    assert_eq!(App::worktree_row_status(VcsType::Git, clean), both);
-    for vcs_type in [VcsType::Mercurial, VcsType::Jujutsu, VcsType::File] {
+    assert_eq!(
+        App::worktree_row_status(WorkingCopyModel::StagingIndex, clean),
+        both
+    );
+    for model in [
+        WorkingCopyModel::WorkingCopyCommit,
+        WorkingCopyModel::WorkingCopy,
+        WorkingCopyModel::Snapshot,
+    ] {
         assert_eq!(
-            App::worktree_row_status(vcs_type, clean),
+            App::worktree_row_status(model, clean),
             clean,
-            "{vcs_type:?} must keep the real status"
+            "{model:?} must keep the real status"
         );
     }
 }
@@ -337,6 +361,7 @@ fn change_tree(app: &mut App, staged: Vec<DiffFile>, unstaged: Vec<DiffFile>) {
         staged,
         unstaged,
         commits: vec![commit("c2"), commit("c1")],
+        model: app.vcs.working_copy_model(),
     });
 }
 

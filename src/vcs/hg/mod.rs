@@ -14,7 +14,7 @@ use crate::vcs::git::raw::{
 };
 use crate::vcs::traits::{
     CommitInfo, DiffWhitespaceMode, ResolvedRevisionRange, RevisionDiffTarget, VcsBackend, VcsInfo,
-    VcsType,
+    VcsType, WorkingCopyModel,
 };
 use crate::vcs::whitespace::{WhitespaceComparison, materialize_diff};
 use crate::vcs::{
@@ -293,6 +293,10 @@ fn hg_sort_key(file: &FileMetadata) -> Option<&[u8]> {
 impl VcsBackend for HgBackend {
     fn info(&self) -> &VcsInfo {
         &self.info
+    }
+
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        WorkingCopyModel::WorkingCopy
     }
 
     fn get_working_tree_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
@@ -788,6 +792,19 @@ mod tests {
             .expect("Failed to modify file");
 
         Some(temp_dir)
+    }
+
+    #[test]
+    fn should_report_a_plain_working_copy_without_drafts() {
+        let Some(temp) = setup_test_repo() else {
+            eprintln!("Skipping test: hg command not available");
+            return;
+        };
+
+        let backend = discover_in(temp.path()).expect("Failed to discover hg repo");
+
+        assert_eq!(backend.working_copy_model(), WorkingCopyModel::WorkingCopy);
+        assert!(!backend.supports_revision_drafts());
     }
 
     #[test]

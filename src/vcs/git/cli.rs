@@ -19,7 +19,7 @@ use crate::vcs::git::raw::{
 use crate::vcs::whitespace::{WhitespaceComparison, materialize_diff};
 use crate::vcs::{
     ChangeKind, CommitInfo, DiffWhitespaceMode, ResolvedRevisionRange, RevisionDiffTarget,
-    VcsBackend, VcsChangeStatus, VcsInfo,
+    VcsBackend, VcsChangeStatus, VcsInfo, WorkingCopyModel,
 };
 use crate::vcs::{
     container_file_paths, enhance_with_full_file_highlight, slice_context_lines, tabify,
@@ -245,6 +245,14 @@ impl VcsBackend for GitCliBackend {
         }
 
         warnings
+    }
+
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        WorkingCopyModel::StagingIndex
+    }
+
+    fn supports_revision_drafts(&self) -> bool {
+        true
     }
 
     fn supports_sparse_checkout(&self) -> bool {

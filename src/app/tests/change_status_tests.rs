@@ -10,11 +10,16 @@ struct StatusProbeMock {
     status: VcsChangeStatus,
     staged_files: Vec<DiffFile>,
     unstaged_files: Vec<DiffFile>,
+    model: WorkingCopyModel,
 }
 
 impl VcsBackend for StatusProbeMock {
     fn info(&self) -> &VcsInfo {
         &self.info
+    }
+
+    fn working_copy_model(&self) -> WorkingCopyModel {
+        self.model
     }
 
     fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
@@ -89,6 +94,7 @@ fn mock_vcs(root_path: PathBuf) -> StatusProbeMock {
         },
         staged_files: Vec::new(),
         unstaged_files: Vec::new(),
+        model: WorkingCopyModel::StagingIndex,
     }
 }
 
@@ -97,6 +103,7 @@ fn jj_status_never_creates_git_staging_rows() {
     let dir = tempdir().expect("failed to create temp dir");
     let mut vcs = mock_vcs(dir.path().to_path_buf());
     vcs.info.vcs_type = VcsType::Jujutsu;
+    vcs.model = WorkingCopyModel::WorkingCopyCommit;
 
     let status =
         App::get_change_status_with_ignore(&vcs, dir.path(), &SyntaxHighlighter::default(), None)
