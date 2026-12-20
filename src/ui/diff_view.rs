@@ -18,7 +18,7 @@ use crate::ui::diff_side_by_side::render_side_by_side_diff;
 use crate::ui::diff_unified::render_unified_diff;
 use crate::ui::styles;
 use crate::ui::text_utils::{col_of_char, truncate_path_smart};
-use crate::vcs::git::calculate_gap;
+use crate::vcs::calculate_gap;
 use unicode_width::UnicodeWidthStr;
 
 /// Static header rule used for file/section headers; avoids `"═".repeat(40)` per frame.

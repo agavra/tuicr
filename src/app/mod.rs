@@ -24,7 +24,7 @@ use crate::review_store::{AddCommentRequest, CommentTarget, add_comment_to_sessi
 use crate::syntax::SyntaxHighlighter;
 use crate::theme::Theme;
 use crate::update::UpdateInfo;
-use crate::vcs::git::calculate_gap;
+use crate::vcs::calculate_gap;
 use crate::vcs::traits::VcsType;
 use crate::vcs::{
     ChangeKind, CommitInfo, DiffWhitespaceMode, FileBackend, GitBackendPreference, PrNoopVcs,

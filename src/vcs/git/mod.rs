@@ -1,3 +1,4 @@
+pub mod attributes;
 mod cli;
 pub mod context;
 pub mod diff;
@@ -25,8 +26,8 @@ use cli::GitCliBackend;
 pub use libgit2::Libgit2Backend;
 
 // Re-exported for forge reads that must not lazy-fetch missing objects.
+pub use super::calculate_gap;
 pub(crate) use cli::read_git_objects_without_lazy_fetch;
-pub use context::calculate_gap;
 
 /// RevisionExpression is Git's parsed view of a user-supplied revision string.
 ///

@@ -3,6 +3,7 @@ use std::path::Path;
 
 use crate::error::{Result, TuicrError};
 use crate::model::{DiffLine, FileStatus};
+pub use crate::vcs::calculate_gap;
 use crate::vcs::slice_context_lines;
 
 /// Fetch context lines from a file for gap expansion.
@@ -82,84 +83,9 @@ fn fetch_commit_blob_content(
     Ok(content.to_string())
 }
 
-/// Calculate the number of hidden lines (gap) before a hunk.
-///
-/// Returns the count of lines between the end of the previous hunk
-/// and the start of the current hunk.
-pub fn calculate_gap(
-    prev_hunk: Option<(&u32, &u32)>, // (new_start, new_count)
-    current_new_start: u32,
-) -> u32 {
-    match prev_hunk {
-        None => {
-            // Gap from line 1 to first hunk
-            current_new_start.saturating_sub(1)
-        }
-        Some((prev_start, prev_count)) => {
-            // Gap between end of prev hunk and start of current
-            let prev_end = prev_start + prev_count;
-            current_new_start.saturating_sub(prev_end)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn should_calculate_gap_before_first_hunk() {
-        // given
-        let current_start = 10;
-
-        // when
-        let gap = calculate_gap(None, current_start);
-
-        // then
-        assert_eq!(gap, 9); // Lines 1-9 are hidden
-    }
-
-    #[test]
-    fn should_calculate_gap_between_hunks() {
-        // given
-        let prev_start = 5;
-        let prev_count = 3; // Hunk covers lines 5-7
-        let current_start = 15;
-
-        // when
-        let gap = calculate_gap(Some((&prev_start, &prev_count)), current_start);
-
-        // then
-        assert_eq!(gap, 7); // Lines 8-14 are hidden
-    }
-
-    #[test]
-    fn should_return_zero_for_adjacent_hunks() {
-        // given
-        let prev_start = 5;
-        let prev_count = 3; // Hunk covers lines 5-7
-        let current_start = 8; // Starts immediately after
-
-        // when
-        let gap = calculate_gap(Some((&prev_start, &prev_count)), current_start);
-
-        // then
-        assert_eq!(gap, 0);
-    }
-
-    #[test]
-    fn should_handle_overlapping_hunks() {
-        // given
-        let prev_start = 5;
-        let prev_count = 10; // Hunk covers lines 5-14
-        let current_start = 12; // Overlaps (shouldn't happen in practice)
-
-        // when
-        let gap = calculate_gap(Some((&prev_start, &prev_count)), current_start);
-
-        // then
-        assert_eq!(gap, 0); // saturating_sub prevents underflow
-    }
 
     #[cfg(unix)]
     #[test]

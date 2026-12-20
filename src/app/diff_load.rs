@@ -1180,7 +1180,7 @@ impl App {
                 "Use :reload from the command line in PR mode".to_string(),
             )),
             DiffSource::Piped => Err(TuicrError::UnsupportedOperation(
-                "Piped diffs are a snapshot; re-run the git command to refresh".to_string(),
+                "Piped diffs are a snapshot; re-run the command to refresh".to_string(),
             )),
         }
     }

@@ -1051,7 +1051,7 @@ impl App {
             branch_name: Some(opened.details.head_ref_name.clone()),
             vcs_type: VcsType::File,
         };
-        // FileBackend acts as a no-op VCS placeholder; PR context expansion
+        // PrNoopVcs acts as a no-op VCS placeholder; PR context expansion
         // routes through the forge backend, not the VCS box.
         let vcs: Box<dyn VcsBackend> = Box::new(PrNoopVcs::new(vcs_info.clone()));
 
