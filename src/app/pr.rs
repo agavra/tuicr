@@ -1801,6 +1801,125 @@ impl App {
         }
     }
 
+    /// `:merge` (`force == false`) or `:merge force`: ask before merging the
+    /// open PR, since a merge cannot be undone from tuicr.
+    pub fn begin_merge(&mut self, force: bool) {
+        let DiffSource::PullRequest(pr) = &self.diff_source else {
+            self.set_warning(":merge only applies in PR mode");
+            return;
+        };
+        if let Some(reason) = pr.read_only_reason() {
+            self.set_message(format!("PR is {reason}"));
+            return;
+        }
+        if self.pr_merge_rx.is_some() {
+            self.set_message("A merge is already in progress");
+            return;
+        }
+        let supported = self
+            .forge_backend
+            .as_deref()
+            .is_some_and(|b| b.can_merge_pull_request());
+        if !supported {
+            self.set_warning(format!(
+                ":merge is not supported for {}",
+                self.forge_display_name()
+            ));
+            return;
+        }
+        self.enter_confirm_mode(if force {
+            ConfirmAction::MergePrForce
+        } else {
+            ConfirmAction::MergePr
+        });
+    }
+
+    /// Answer to the `:merge` confirmation: merge on the forge in the
+    /// background. The forge refuses when the head moved since it was loaded.
+    pub fn spawn_merge(&mut self, force: bool) {
+        let Some(details) = self.open_pr_details() else {
+            return;
+        };
+        let local_checkout = self
+            .forge_backend
+            .as_deref()
+            .and_then(|b| b.local_checkout_path());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pr_merge_rx = Some(rx);
+        self.set_message("Merging PR…");
+
+        let forge_options = self.forge_backend_options;
+        std::thread::spawn(move || {
+            let backend = crate::forge::create_forge_backend(
+                &details.repository,
+                local_checkout,
+                forge_options,
+            );
+            let result = backend
+                .merge_pull_request(&details, force)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(PrMergeEvent::Done {
+                repository: details.repository,
+                pr_number: details.number,
+                head_sha: details.head_sha,
+                result,
+            });
+        });
+    }
+
+    /// Apply the result of a background merge. Only a result for the PR (and
+    /// head) still on screen touches it; the PR list drops a merged row
+    /// regardless.
+    pub fn poll_pr_merge_events(&mut self) {
+        let Some(rx) = self.pr_merge_rx.as_ref() else {
+            return;
+        };
+        let PrMergeEvent::Done {
+            repository,
+            pr_number,
+            head_sha,
+            result,
+        } = match rx.try_recv() {
+            Ok(event) => event,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.pr_merge_rx = None;
+                return;
+            }
+        };
+        self.pr_merge_rx = None;
+        if result.is_ok()
+            && let crate::forge::selector::PullRequestsTab::Loaded { rows, .. } = &mut self.pr_tab
+        {
+            rows.retain(|row| !(row.repository == repository && row.number == pr_number));
+        }
+        let still_open = matches!(
+            &self.diff_source,
+            DiffSource::PullRequest(pr)
+                if pr.key.repository == repository
+                    && pr.key.number == pr_number
+                    && pr.key.head_sha == head_sha
+        );
+        if !still_open {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                if let Some(info) = self.pr_info.as_mut() {
+                    info.details.state = "MERGED".to_string();
+                    info.details.merged_at = Some(chrono::Utc::now());
+                }
+                if let DiffSource::PullRequest(pr) = &mut self.diff_source {
+                    pr.state = "MERGED".to_string();
+                    pr.merged = true;
+                }
+                self.rebuild_annotations();
+                self.set_message(format!("PR #{pr_number} merged"));
+            }
+            Err(e) => self.set_error(format!("Failed to merge PR: {e}")),
+        }
+    }
+
     /// Open a PR using the provided forge backend, synchronously. Exists
     /// as a seam for tests that want to drive the open without spinning
     /// up a background thread + mpsc round-trip. Production paths go

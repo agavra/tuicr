@@ -929,6 +929,21 @@ pub trait ForgeBackend {
             "this forge cannot change a PR's draft state".to_string(),
         ))
     }
+
+    /// Whether `merge_pull_request` works on this forge.
+    fn can_merge_pull_request(&self) -> bool {
+        false
+    }
+
+    /// Merge the PR on the forge. The merge is refused when the PR's head is
+    /// no longer `pr.head_sha`, so commits pushed after review are never
+    /// merged unseen. `force` bypasses branch protection where the forge
+    /// allows it (GitHub `--admin`).
+    fn merge_pull_request(&self, _pr: &PullRequestDetails, _force: bool) -> Result<()> {
+        Err(TuicrError::UnsupportedOperation(
+            "this forge cannot merge a pull request".to_string(),
+        ))
+    }
 }
 
 #[cfg(test)]

@@ -631,6 +631,32 @@ where
             .map_err(|err| map_set_draft_error(err, &pr.repository.host))?;
         Ok(None)
     }
+
+    fn can_merge_pull_request(&self) -> bool {
+        true
+    }
+
+    fn merge_pull_request(&self, pr: &PullRequestDetails, force: bool) -> Result<()> {
+        // `gh pr merge` prompts for a method on a TTY and refuses without one
+        // otherwise; a plain merge commit is the GitHub default.
+        let mut args = vec![
+            "pr".to_string(),
+            "merge".to_string(),
+            pr.number.to_string(),
+            "--repo".to_string(),
+            gh_repo_arg(&pr.repository),
+            "--merge".to_string(),
+            "--match-head-commit".to_string(),
+            pr.head_sha.clone(),
+        ];
+        if force {
+            args.push("--admin".to_string());
+        }
+        self.runner
+            .run(&args)
+            .map_err(|err| map_merge_error(err, &pr.repository.host))?;
+        Ok(())
+    }
 }
 
 impl<R> GitHubGhBackend<R>
@@ -1093,6 +1119,15 @@ fn map_set_draft_error(error: GhCommandError, host: &str) -> TuicrError {
         return TuicrError::Forge(
             "Cannot change draft state: you lack write access to this PR.".to_string(),
         );
+    }
+    map_gh_error(error, host)
+}
+
+fn map_merge_error(error: GhCommandError, host: &str) -> TuicrError {
+    if let GhCommandError::Failed { stderr, .. } = &error
+        && looks_like_permission_failure(stderr)
+    {
+        return TuicrError::Forge("Cannot merge: you lack write access to this PR.".to_string());
     }
     map_gh_error(error, host)
 }
@@ -3326,6 +3361,43 @@ Match host github-work
             *calls,
             vec![strings(&["pr", "ready", "125", "--repo", "agavra/tuicr"])]
         );
+    }
+
+    #[test]
+    fn should_pin_the_reviewed_head_when_merging() {
+        // given
+        let backend = GitHubGhBackend::with_runner(Some(repo()), DraftStateRunner::default());
+        let details = draft_details(repo());
+        // when
+        backend.merge_pull_request(&details, false).unwrap();
+        // then a merge commit is requested, guarded by the reviewed head
+        let calls = backend.runner.calls.lock().unwrap();
+        assert_eq!(
+            *calls,
+            vec![strings(&[
+                "pr",
+                "merge",
+                "125",
+                "--repo",
+                "agavra/tuicr",
+                "--merge",
+                "--match-head-commit",
+                &details.head_sha,
+            ])]
+        );
+    }
+
+    #[test]
+    fn should_pass_admin_when_forcing_a_merge() {
+        // given
+        let backend = GitHubGhBackend::with_runner(Some(repo()), DraftStateRunner::default());
+        // when
+        backend
+            .merge_pull_request(&draft_details(repo()), true)
+            .unwrap();
+        // then
+        let calls = backend.runner.calls.lock().unwrap();
+        assert_eq!(calls[0].last().map(String::as_str), Some("--admin"));
     }
 
     #[test]

@@ -231,6 +231,10 @@ pub enum Action {
     MarkPrReady,
     /// Convert the open PR back to draft (`:draft`), after a confirm.
     MarkPrDraft,
+    /// Merge the open PR (`:merge`), after a confirm.
+    MergePr,
+    /// Merge the open PR bypassing branch protection (`:merge force`), after a confirm.
+    MergePrForce,
     CommentsUnresolved,
     CommentsAll,
     CommentsHide,
@@ -485,6 +489,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::SubmitDraft, "submit-draft", Ignore, "Push a pending (draft) review").cmd(&["submit draft"]),
     spec(A::MarkPrReady, "mark-ready", Ignore, "Mark the pull request ready for review (PR mode)").cmd(&["ready"]),
     spec(A::MarkPrDraft, "mark-draft", Ignore, "Convert the pull request back to draft (PR mode)").cmd(&["draft"]),
+    spec(A::MergePr, "merge-pr", Ignore, "Merge the pull request (PR mode)").cmd(&["merge"]),
+    spec(A::MergePrForce, "merge-pr-force", Ignore, "Merge the pull request, bypassing branch protection (PR mode)").cmd(&["merge force"]),
     spec(A::Summary, "summary", Ignore, "List pending comments").cmd(&["summary"]),
     spec(A::ThemePicker, "theme-picker", Ignore, "Pick a theme").cmd(&["theme"]),
     spec(A::CommentsUnresolved, "comments-unresolved", Ignore, "Show unresolved remote comments (PR mode)").cmd(&["comments unresolved"]),

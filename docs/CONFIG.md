@@ -396,6 +396,8 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `submit-draft`            | Push a pending (draft) review                                      | `:submit draft`                 |
 | `mark-ready`              | Mark the pull request ready for review (PR mode)                   | `:ready`                        |
 | `mark-draft`              | Convert the pull request back to draft (PR mode)                   | `:draft`                        |
+| `merge-pr`                | Merge the pull request (PR mode)                                   | `:merge`                        |
+| `merge-pr-force`          | Merge the pull request, bypassing branch protection (PR mode)      | `:merge force`                  |
 | `summary`                 | List pending comments                                              | `:summary`                      |
 | `theme-picker`            | Pick a theme                                                       | `:theme`                        |
 | `comments-unresolved`     | Show unresolved remote comments (PR mode)                          | `:comments unresolved`          |

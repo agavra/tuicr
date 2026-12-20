@@ -54,6 +54,8 @@ def handle(f: Fake) -> None:
         f.serve("pr_diff.patch")
     if argv[:2] == ["pr", "ready"]:  # :ready / :draft (--undo); gh prints its notice on stderr
         f.out("")
+    if argv[:2] == ["pr", "merge"]:  # :merge [force] (--admin); gh prints its notice on stderr
+        f.out("")
     if argv[:1] != ["api"]:
         f.unexpected("unsupported gh command")
     if "--jq" in argv:  # tuicr's fork-parent probe: `api repos/o/r --jq {parent:...}`

@@ -743,6 +743,10 @@ pub enum ConfirmAction {
     MarkReady,
     /// `:draft`: convert the open PR back to a draft on the forge.
     MarkDraft,
+    /// `:merge`: merge the open PR on the forge.
+    MergePr,
+    /// `:merge force`: merge the open PR, bypassing branch protection.
+    MergePrForce,
 }
 
 impl ConfirmAction {
@@ -752,7 +756,9 @@ impl ConfirmAction {
             ConfirmAction::CopyAndQuit
             | ConfirmAction::DeleteRemoteDraft
             | ConfirmAction::MarkReady
-            | ConfirmAction::MarkDraft => InputMode::Normal,
+            | ConfirmAction::MarkDraft
+            | ConfirmAction::MergePr
+            | ConfirmAction::MergePrForce => InputMode::Normal,
             ConfirmAction::DeleteSession => InputMode::CommitSelect,
         }
     }
@@ -765,6 +771,8 @@ impl ConfirmAction {
             ConfirmAction::DeleteRemoteDraft => "Delete this draft comment?",
             ConfirmAction::MarkReady => "Mark PR ready for review?",
             ConfirmAction::MarkDraft => "Convert PR back to draft?",
+            ConfirmAction::MergePr => "Merge this PR?",
+            ConfirmAction::MergePrForce => "Merge this PR, bypassing branch protection?",
         }
     }
 }
@@ -1088,6 +1096,19 @@ pub enum PrDraftStateEvent {
         draft: bool,
         /// The resulting title when the forge keeps draft state in it (Gitea).
         result: std::result::Result<Option<String>, String>,
+    },
+}
+
+/// Result delivered from the `:merge` background thread.
+#[derive(Debug)]
+pub enum PrMergeEvent {
+    Done {
+        /// Identity of the PR at the head the user confirmed; a result for a
+        /// PR the user has since left is dropped.
+        repository: crate::forge::traits::ForgeRepository,
+        pr_number: u64,
+        head_sha: String,
+        result: std::result::Result<(), String>,
     },
 }
 
@@ -1448,6 +1469,9 @@ pub struct App {
     /// Background-thread channel that delivers the result of a draft-state
     /// change. `Receiver` is only present while one is in flight.
     pub pr_draft_state_rx: Option<std::sync::mpsc::Receiver<PrDraftStateEvent>>,
+    /// Background-thread channel that delivers the result of `:merge`.
+    /// `Receiver` is only present while one is in flight.
+    pub pr_merge_rx: Option<std::sync::mpsc::Receiver<PrMergeEvent>>,
 
     /// `[forge]` section settings resolved at startup. Drives the body/footer
     /// formatting on submit. Defaults to `ForgeConfig::default()` when the

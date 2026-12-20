@@ -1144,6 +1144,17 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
             Span::raw("  Convert the PR back to a draft"),
         ]),
         Line::from(vec![
+            Span::styled("  :merge", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw("  Merge the PR after a confirmation (GitHub)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :merge force",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  Merge bypassing branch protection (admin)"),
+        ]),
+        Line::from(vec![
             Span::styled(
                 "  :set relativenumber[!]",
                 Style::default().add_modifier(Modifier::BOLD),

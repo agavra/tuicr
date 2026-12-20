@@ -2330,6 +2330,7 @@ fn should_let_request_changes_retry_bare_on_bitbucket_and_azure() {
 struct CapabilityBackend {
     can_delete: bool,
     can_set_draft: bool,
+    can_merge: bool,
 }
 
 impl crate::forge::traits::ForgeBackend for CapabilityBackend {
@@ -2383,6 +2384,9 @@ impl crate::forge::traits::ForgeBackend for CapabilityBackend {
     }
     fn can_set_draft_state(&self) -> bool {
         self.can_set_draft
+    }
+    fn can_merge_pull_request(&self) -> bool {
+        self.can_merge
     }
 }
 
@@ -2838,4 +2842,136 @@ fn should_drop_a_draft_state_failure_for_a_pr_that_is_no_longer_open() {
     app.poll_pr_draft_state_events();
     assert!(app.pr_draft_state_rx.is_none());
     assert!(app.message.is_none());
+}
+
+fn app_with_mergeable_pr(can_merge: bool) -> App {
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    app.forge_backend = Some(Box::new(CapabilityBackend {
+        can_merge,
+        ..Default::default()
+    }));
+    app.pr_info = Some(PullRequestInfo::from_details(pr_details(false)));
+    app
+}
+
+fn send_merge_result(
+    app: &mut App,
+    repository: ForgeRepository,
+    pr_number: u64,
+    result: std::result::Result<(), String>,
+) {
+    let head_sha = match &app.diff_source {
+        DiffSource::PullRequest(pr) => pr.key.head_sha.clone(),
+        _ => panic!("expected PR mode"),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.pr_merge_rx = Some(rx);
+    tx.send(PrMergeEvent::Done {
+        repository,
+        pr_number,
+        head_sha,
+        result,
+    })
+    .unwrap();
+}
+
+#[test]
+fn should_ask_before_merging_a_pr() {
+    let mut app = app_with_mergeable_pr(true);
+    app.begin_merge(false);
+    assert_eq!(app.input_mode, InputMode::Confirm);
+    assert_eq!(app.pending_confirm, Some(ConfirmAction::MergePr));
+    assert!(app.pr_merge_rx.is_none());
+}
+
+#[test]
+fn should_ask_with_a_distinct_prompt_before_a_forced_merge() {
+    let mut app = app_with_mergeable_pr(true);
+    app.begin_merge(true);
+    assert_eq!(app.pending_confirm, Some(ConfirmAction::MergePrForce));
+    assert!(ConfirmAction::MergePrForce.prompt().contains("bypassing"));
+}
+
+#[test]
+fn should_send_nothing_when_the_merge_prompt_is_declined() {
+    let mut app = app_with_mergeable_pr(true);
+    app.begin_merge(false);
+    crate::handler::handle_confirm_action(&mut app, crate::input::Action::ConfirmNo);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(!app.should_quit);
+    assert!(app.pr_merge_rx.is_none());
+}
+
+#[test]
+fn should_warn_when_the_forge_cannot_merge() {
+    let mut app = app_with_mergeable_pr(false);
+    app.begin_merge(false);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    let message = app.message.as_ref().expect("a warning");
+    assert_eq!(message.message_type, MessageType::Warning);
+    assert!(
+        message.content.contains("not supported for GitHub"),
+        "{}",
+        message.content
+    );
+}
+
+#[test]
+fn should_not_ask_to_merge_a_closed_pr() {
+    let mut app = app_with_mergeable_pr(true);
+    let DiffSource::PullRequest(pr) = &mut app.diff_source else {
+        panic!("expected PR mode");
+    };
+    pr.closed = true;
+    app.begin_merge(false);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(app.message.as_ref().unwrap().content.contains("closed"));
+}
+
+#[test]
+fn should_show_the_pr_as_merged_once_the_forge_merges_it() {
+    let mut app = app_with_mergeable_pr(true);
+    let repository = ForgeRepository::github("github.com", "agavra", "tuicr");
+    send_merge_result(&mut app, repository, 125, Ok(()));
+    app.poll_pr_merge_events();
+    assert!(app.pr_merge_rx.is_none());
+    let DiffSource::PullRequest(pr) = &app.diff_source else {
+        panic!("expected PR mode");
+    };
+    assert!(pr.merged);
+    assert!(app.pr_info.as_ref().unwrap().details.merged_at.is_some());
+    assert!(
+        app.message
+            .as_ref()
+            .unwrap()
+            .content
+            .contains("PR #125 merged")
+    );
+}
+
+#[test]
+fn should_report_a_merge_failure_and_leave_the_pr_open() {
+    let mut app = app_with_mergeable_pr(true);
+    let repository = ForgeRepository::github("github.com", "agavra", "tuicr");
+    send_merge_result(&mut app, repository, 125, Err("head moved".to_string()));
+    app.poll_pr_merge_events();
+    let DiffSource::PullRequest(pr) = &app.diff_source else {
+        panic!("expected PR mode");
+    };
+    assert!(!pr.merged);
+    let message = app.message.as_ref().unwrap();
+    assert_eq!(message.message_type, MessageType::Error);
+    assert!(message.content.contains("head moved"));
+}
+
+#[test]
+fn should_drop_a_merge_result_for_a_pr_that_is_no_longer_open() {
+    let mut app = app_with_mergeable_pr(true);
+    let other = ForgeRepository::github("github.com", "other", "repo");
+    send_merge_result(&mut app, other, 7, Ok(()));
+    app.poll_pr_merge_events();
+    let DiffSource::PullRequest(pr) = &app.diff_source else {
+        panic!("expected PR mode");
+    };
+    assert!(!pr.merged);
 }

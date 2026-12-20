@@ -348,6 +348,8 @@ In command mode,
 | `:submit draft` | Submit a Draft (pending) review |
 | `:ready` | Mark the open draft PR ready for review, after a confirmation (Gerrit: clear work in progress) |
 | `:draft` | Convert the open PR back to a draft, after a confirmation (Gerrit: mark work in progress) |
+| `:merge` | Merge the open PR after a confirmation (GitHub only; refused if the head moved since loading) |
+| `:merge force` | Merge the open PR bypassing branch protection (`gh pr merge --admin`), after a confirmation |
 | `:comments unresolved` | Show unresolved remote comments (PR mode, default) |
 | `:comments all` | Show all remote comments including resolved and outdated |
 | `:comments hide` | Hide remote comments in PR mode |

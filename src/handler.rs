@@ -385,6 +385,8 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
         Action::SubmitDraft => app.start_submit(SubmitEvent::Draft),
         Action::MarkPrReady => app.begin_set_draft_state(false),
         Action::MarkPrDraft => app.begin_set_draft_state(true),
+        Action::MergePr => app.begin_merge(false),
+        Action::MergePrForce => app.begin_merge(true),
         Action::CommentsUnresolved => {
             set_remote_comments_visibility(app, PrCommentsVisibility::Unresolved);
         }
@@ -1716,6 +1718,8 @@ pub fn handle_confirm_action(app: &mut App, action: Action) {
                 | app::ConfirmAction::DeleteRemoteDraft
                 | app::ConfirmAction::MarkReady
                 | app::ConfirmAction::MarkDraft
+                | app::ConfirmAction::MergePr
+                | app::ConfirmAction::MergePrForce
         )
     );
     match action {
@@ -1730,6 +1734,11 @@ pub fn handle_confirm_action(app: &mut App, action: Action) {
                 app.pending_confirm
             {
                 app.spawn_set_draft_state();
+            }
+            match app.pending_confirm {
+                Some(app::ConfirmAction::MergePr) => app.spawn_merge(false),
+                Some(app::ConfirmAction::MergePrForce) => app.spawn_merge(true),
+                _ => {}
             }
             let export_succeeded =
                 if let Some(app::ConfirmAction::CopyAndQuit) = app.pending_confirm {
@@ -2512,6 +2521,8 @@ mod command_tests {
     fn parses_ready_and_draft_commands() {
         assert_eq!(runs("ready"), Some(Action::MarkPrReady.into()));
         assert_eq!(runs("draft"), Some(Action::MarkPrDraft.into()));
+        assert_eq!(runs("merge"), Some(Action::MergePr.into()));
+        assert_eq!(runs("merge force"), Some(Action::MergePrForce.into()));
     }
 
     #[test]
