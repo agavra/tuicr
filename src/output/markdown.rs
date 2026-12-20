@@ -907,15 +907,22 @@ fn generate_markdown(
     }
 
     // PR-mode-only: include unresolved remote discussions grouped by file.
-    if matches!(diff_source, DiffSource::PullRequest(_)) {
+    if let DiffSource::PullRequest(pr) = diff_source {
         let unresolved: Vec<&RemoteReviewThread> =
             filter_threads(remote_threads, PrCommentsVisibility::Unresolved);
         if !unresolved.is_empty() {
             if local_section_written {
                 let _ = writeln!(md);
             }
-            let remote_header = export.remote_comments_header();
-            if !remote_header.is_empty() {
+            // Unset names the PR's forge; `""` omits the heading.
+            let remote_header = match export.remote_comments_header_override() {
+                None => Some(format!(
+                    "## Existing {} Comments",
+                    pr.key.repository.kind.display_name()
+                )),
+                Some(header) => header.map(str::to_string),
+            };
+            if let Some(remote_header) = remote_header {
                 let _ = writeln!(md, "{remote_header}");
                 let _ = writeln!(md);
             }
@@ -2525,6 +2532,113 @@ mod tests {
             closed: false,
             merged: false,
         }))
+    }
+
+    fn pr_diff_source_for(repository: crate::forge::traits::ForgeRepository) -> DiffSource {
+        use crate::forge::traits::PrSessionKey;
+        let DiffSource::PullRequest(mut pr) = sample_pr_diff_source() else {
+            unreachable!("sample_pr_diff_source is a pull request");
+        };
+        pr.key = PrSessionKey::new(repository, 125, "abc1234deadbeef".to_string());
+        DiffSource::PullRequest(pr)
+    }
+
+    fn remote_export_for(diff_source: &DiffSource, export: &ExportConfig) -> String {
+        generate_markdown(
+            &pr_session_with_local_draft(),
+            diff_source,
+            &comment_types(),
+            export,
+            &[sample_remote_thread(
+                "a",
+                "alice",
+                "Can this be simpler?",
+                42,
+                false,
+            )],
+            None,
+            &ExportDiff::default(),
+        )
+    }
+
+    #[test]
+    fn should_name_the_pr_forge_in_default_remote_comments_header() {
+        use crate::forge::traits::ForgeRepository;
+        let cases = [
+            (
+                ForgeRepository::github("github.com", "agavra", "tuicr"),
+                "## Existing GitHub Comments",
+            ),
+            (
+                ForgeRepository::gitlab("gitlab.com", "octo", "demo"),
+                "## Existing GitLab Comments",
+            ),
+            (
+                ForgeRepository::gitea("codeberg.org", "octo", "demo"),
+                "## Existing Gitea/Forgejo Comments",
+            ),
+            (
+                ForgeRepository::bitbucket("bitbucket.org", "octo", "demo"),
+                "## Existing Bitbucket Comments",
+            ),
+            (
+                ForgeRepository::azure("dev.azure.com", "org/project", "demo"),
+                "## Existing Azure DevOps Comments",
+            ),
+            (
+                ForgeRepository::gerrit("review.example.com", "platform/demo"),
+                "## Existing Gerrit Comments",
+            ),
+        ];
+        for (repository, expected) in cases {
+            let kind = repository.kind;
+            let markdown =
+                remote_export_for(&pr_diff_source_for(repository), &ExportConfig::default());
+            let headers: Vec<&str> = markdown
+                .lines()
+                .filter(|line| line.starts_with("## Existing "))
+                .collect();
+            assert_eq!(
+                headers,
+                vec![expected],
+                "{kind:?} export has the wrong remote header:\n{markdown}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_prefer_custom_remote_comments_header_over_forge_default() {
+        use crate::forge::traits::ForgeRepository;
+        let export = ExportConfig {
+            remote_comments_header: Some("## Upstream".to_string()),
+            ..Default::default()
+        };
+        let markdown = remote_export_for(
+            &pr_diff_source_for(ForgeRepository::gitlab("gitlab.com", "octo", "demo")),
+            &export,
+        );
+        assert!(markdown.contains("\n## Upstream\n"), "{markdown}");
+        assert!(!markdown.contains("## Existing "), "{markdown}");
+    }
+
+    #[test]
+    fn should_omit_remote_comments_header_when_configured_empty_for_any_forge() {
+        use crate::forge::traits::ForgeRepository;
+        let export = ExportConfig {
+            remote_comments_header: Some(String::new()),
+            ..Default::default()
+        };
+        let markdown = remote_export_for(
+            &pr_diff_source_for(ForgeRepository::gitlab("gitlab.com", "octo", "demo")),
+            &export,
+        );
+        assert!(!markdown.contains("## Existing "), "{markdown}");
+        // The threads themselves are still exported.
+        assert!(markdown.contains("### `src/lib.rs`"), "{markdown}");
+        assert!(
+            markdown.contains("@alice - Can this be simpler?"),
+            "{markdown}"
+        );
     }
 
     fn sample_remote_thread(

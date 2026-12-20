@@ -182,10 +182,23 @@ impl ExportConfig {
             .unwrap_or(DEFAULT_EXPORT_COMMENTS_HEADER)
     }
 
+    /// Heading above unresolved remote threads, with the GitHub-named default
+    /// when unset. Kept for library callers; the export itself uses
+    /// [`Self::remote_comments_header_override`] so an unset key names the
+    /// PR's own forge.
     pub fn remote_comments_header(&self) -> &str {
         self.remote_comments_header
             .as_deref()
             .unwrap_or(DEFAULT_EXPORT_REMOTE_COMMENTS_HEADER)
+    }
+
+    /// The configured remote-threads heading, if the key is set: `None` when
+    /// unset (the caller derives `## Existing <Forge> Comments`), `Some(None)`
+    /// when set to `""` (omit the heading), `Some(Some(s))` for a custom one.
+    pub fn remote_comments_header_override(&self) -> Option<Option<&str>> {
+        self.remote_comments_header
+            .as_deref()
+            .map(|header| (!header.is_empty()).then_some(header))
     }
 
     pub fn legend(&self) -> bool {
@@ -3201,8 +3214,38 @@ pr_search = 1
         assert!(cfg.pr_metadata());
         assert_eq!(cfg.comments_header(), "## Local tuicr Comments");
         assert_eq!(cfg.remote_comments_header(), "## Existing GitHub Comments");
+        assert_eq!(cfg.remote_comments_header_override(), None);
         assert!(cfg.legend());
         assert!(!cfg.code_context());
+    }
+
+    #[test]
+    fn should_leave_remote_comments_header_override_unset_by_default() {
+        let cfg = ExportConfig::default();
+        assert_eq!(cfg.remote_comments_header_override(), None);
+    }
+
+    #[test]
+    fn should_omit_remote_comments_header_when_set_to_empty_string() {
+        let cfg = ExportConfig {
+            remote_comments_header: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(cfg.remote_comments_header_override(), Some(None));
+        // The legacy accessor still reports the raw (empty) value.
+        assert_eq!(cfg.remote_comments_header(), "");
+    }
+
+    #[test]
+    fn should_return_custom_remote_comments_header_override() {
+        let cfg = ExportConfig {
+            remote_comments_header: Some("## Upstream".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg.remote_comments_header_override(),
+            Some(Some("## Upstream"))
+        );
     }
 
     #[test]

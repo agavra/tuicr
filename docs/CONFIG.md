@@ -97,7 +97,8 @@ intro = "I reviewed your code and have the following comments. Please address th
 scope_line = true
 pr_metadata = true
 comments_header = "## Local tuicr Comments"
-remote_comments_header = "## Existing GitHub Comments"
+# Omit to name the pull request's forge ("## Existing GitLab Comments", ...).
+# remote_comments_header = "## Existing GitHub Comments"
 legend = true
 session_header = true
 code_context = false
@@ -655,7 +656,7 @@ comments_header = "## Comments"
 | `scope_line`             | `true`                                                                       | Emit the `Reviewing <scope>` line naming the staged, unstaged, commit, or pull request scope.                                               |
 | `pr_metadata`            | `true`                                                                       | Emit the `URL:` and `Head:` lines in pull request mode. Independent of `scope_line`, because an agent needs both to fetch the pull request. |
 | `comments_header`        | `## Local tuicr Comments`                                                    | Heading above comments you wrote in the TUI. Set to `""` to omit it.                                                                        |
-| `remote_comments_header` | `## Existing GitHub Comments`                                                | Heading above unresolved forge threads. Appears only in pull request mode. Set to `""` to omit it.                                          |
+| `remote_comments_header` | `## Existing <Forge> Comments`                                               | Heading above unresolved forge threads. Appears only in pull request mode. Unset, it names the pull request's forge (`GitHub`, `GitLab`, `Gitea/Forgejo`, `Bitbucket`, `Azure DevOps`, `Gerrit`). Set to `""` to omit it. |
 | `legend`                 | `true`                                                                       | Emit the `Comment types:` legend. Takes precedence over the top-level `export_legend` key when set.                                         |
 | `session_header`         | `true`                                                                       | Emit the `## Session: <slug>` header naming the session. Set to `false` for agents that treat it as noise.                                  |
 | `code_context`           | `false`                                                                      | Put the commented lines, plus up to two diff lines either side, in a `diff` code block under each line and range comment. See [Code context](#code-context). |
