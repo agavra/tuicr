@@ -314,6 +314,31 @@ terminals like zellij web. `Tab` cycles the comment type in Normal
 mode and inserts `comment_tab_width` spaces (default 4) in Insert mode; `Ctrl-s`
 also saves.
 
+### Emoji and mention completion
+
+Typing `:` at the start of a word and two shortcode characters (`:ta`) opens a
+popup of matching GitHub emoji shortcodes with their glyphs, prefix matches
+first. It works in the default editor and in vim Insert mode, in every review
+mode. Typing filters the list; a closing `:` or any other character closes it.
+
+In PR mode, `@` at the start of a word opens a popup of users to mention: the
+PR's author, reviewers and commenters at once, then the repository's other
+mentionable users once they have loaded in the background (GitHub only; other
+forges offer the participants). Logins that start with the typed text come
+first, then logins or display names that contain it. Teams (`@org/team`) are
+not offered. Outside PR mode `@` is plain text.
+
+| Key (popup open) | Action |
+|-----|--------|
+| `↓` / `↑` / `Ctrl-n` / `Ctrl-p` | Select the next / previous candidate |
+| `Tab` / `Enter` | Replace the typed fragment with the selected `:shortcode:` or `@login ` |
+| `Esc` | Close the popup (the comment stays open) |
+
+The comment keeps the `:shortcode:` text, which GitHub renders and agents read.
+Comment bodies, remote threads and the PR description show known shortcodes as
+emoji, except inside inline code and code blocks. GitHub's image-only emoji
+(`:octocat:`, `:shipit:`, ...) complete by name and stay text.
+
 ## Commands
 
 In command mode,

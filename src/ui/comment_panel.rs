@@ -1,6 +1,7 @@
 use crate::ui::app_layout::centered_rect;
 use ratatui::{
     Frame,
+    layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
@@ -9,6 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
+use crate::emoji::render_shortcodes;
 use crate::forge::traits::ForgeKind;
 use crate::model::LineRange;
 use crate::theme::Theme;
@@ -75,7 +77,7 @@ pub(crate) fn wrap_segments(text: &str, content_area: usize) -> Vec<&str> {
 pub(crate) fn comment_box_rows(body: &str, viewport_width: usize) -> usize {
     // indicator(1) + border_prefix(7) + safety_margin(2) = 10
     let content_area = viewport_width.saturating_sub(10);
-    let visual_lines: usize = body
+    let visual_lines: usize = render_shortcodes(body)
         .split('\n')
         .map(|line| wrap_segments(line, content_area).len())
         .sum();
@@ -447,7 +449,7 @@ pub fn format_remote_thread_lines(
             ]));
         }
 
-        for line in comment.body.split('\n') {
+        for line in render_shortcodes(&comment.body).split('\n') {
             result.push(Line::from(vec![
                 Span::styled("    │  ".to_string(), border_style),
                 Span::styled(tabify(line), body_style),
@@ -501,7 +503,7 @@ pub fn format_remote_review_summary_lines(
         Span::styled("─".repeat(28), border_style),
     ]));
 
-    for line in summary.body.split('\n') {
+    for line in render_shortcodes(&summary.body).split('\n') {
         result.push(Line::from(vec![
             Span::styled("    │  ".to_string(), border_style),
             Span::styled(tabify(line), body_style),
@@ -527,6 +529,8 @@ pub(crate) fn markdown_body_lines(
     content: &str,
     content_area: usize,
 ) -> Vec<Line<'static>> {
+    let content = render_shortcodes(content);
+    let content = content.as_ref();
     let lines: Vec<&str> = content.split('\n').collect();
     // Highlight the body as a whole so multi-line constructs (e.g. fenced code)
     // carry state across lines.
@@ -622,6 +626,100 @@ pub fn format_comment_lines(
     )]));
 
     result
+}
+
+/// Rows the comment completion popup shows at most.
+const COMPLETION_MAX_ROWS: usize = 8;
+
+/// The comment box's completion popup, under the typed fragment (above it
+/// when there is no room below), kept on screen.
+pub fn render_comment_completion_popup(frame: &mut Frame, app: &App) {
+    let (Some(completion), Some((cursor_col, cursor_row))) =
+        (&app.comment_completion, app.comment_cursor_screen_pos)
+    else {
+        return;
+    };
+    let screen = frame.area();
+    let below = screen.bottom().saturating_sub(cursor_row + 1);
+    let above = cursor_row.saturating_sub(screen.y);
+    let visible_rows = completion
+        .items
+        .len()
+        .min(COMPLETION_MAX_ROWS)
+        .min(below.max(above).saturating_sub(2) as usize);
+    if visible_rows == 0 {
+        return;
+    }
+    let start = crate::ui::status_bar::completion_window_start(
+        completion.selected,
+        completion.items.len(),
+        visible_rows,
+    );
+    let glyph_column = completion.items.iter().any(|item| item.glyph.is_some());
+    let rows: Vec<Line<'_>> = completion.items[start..start + visible_rows]
+        .iter()
+        .enumerate()
+        .map(|(offset, item)| {
+            let selected = start + offset == completion.selected;
+            let style = if selected {
+                styles::selected_style(&app.theme)
+            } else {
+                Style::default().fg(app.theme.fg_secondary)
+            };
+            // Pad the glyph column to two cells; image-only emoji have none,
+            // and a list without glyphs (`@` mentions) has no column.
+            let glyph = match item.glyph {
+                Some(glyph) => format!(
+                    "{glyph}{} ",
+                    " ".repeat(2usize.saturating_sub(glyph.width()))
+                ),
+                None if glyph_column => "   ".to_string(),
+                None => String::new(),
+            };
+            let detail = item
+                .detail
+                .as_ref()
+                .map_or(String::new(), |detail| format!("  {detail}"));
+            Line::from(Span::styled(
+                format!(" {glyph}{}{detail} ", item.insert.trim_end()),
+                style,
+            ))
+        })
+        .collect();
+    let width = rows.iter().map(Line::width).max().unwrap_or(0) as u16 + 2;
+    let height = visible_rows as u16 + 2;
+    let typed = app
+        .comment_buffer
+        .get(completion.start..app.comment_cursor)
+        .map_or(0, UnicodeWidthStr::width) as u16;
+    let anchor = (cursor_col.saturating_sub(typed), cursor_row);
+    let area = completion_popup_area(anchor, width, height, screen);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(rows)
+            .style(styles::panel_style(&app.theme))
+            .block(Block::default().borders(Borders::ALL)),
+        area,
+    );
+}
+
+/// Place a `width`×`height` popup under the `anchor` cell, or above it when
+/// it does not fit below, shifted left and clipped to stay inside `screen`.
+fn completion_popup_area(anchor: (u16, u16), width: u16, height: u16, screen: Rect) -> Rect {
+    let (col, row) = anchor;
+    let y = if row + 1 + height <= screen.bottom() {
+        row + 1
+    } else {
+        row.saturating_sub(height).max(screen.y)
+    };
+    let width = width.min(screen.width);
+    let x = col.min(screen.right().saturating_sub(width)).max(screen.x);
+    Rect {
+        x,
+        y,
+        width,
+        height: height.min(screen.bottom().saturating_sub(y)),
+    }
 }
 
 pub fn render_confirm_dialog(frame: &mut Frame, app: &App, message: &str) {
@@ -858,6 +956,72 @@ mod tests {
 
     fn line_text(line: &Line) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    // -- completion popup placement --
+
+    const SCREEN: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 80,
+        height: 24,
+    };
+
+    #[test]
+    fn should_place_completion_popup_under_the_fragment() {
+        assert_eq!(
+            completion_popup_area((10, 5), 20, 6, SCREEN),
+            Rect::new(10, 6, 20, 6)
+        );
+    }
+
+    #[test]
+    fn should_place_completion_popup_above_when_no_room_below() {
+        assert_eq!(
+            completion_popup_area((10, 20), 20, 6, SCREEN),
+            Rect::new(10, 14, 20, 6)
+        );
+    }
+
+    #[test]
+    fn should_shift_completion_popup_left_at_the_right_edge() {
+        assert_eq!(
+            completion_popup_area((75, 5), 20, 6, SCREEN),
+            Rect::new(60, 6, 20, 6)
+        );
+    }
+
+    #[test]
+    fn should_clip_completion_popup_wider_than_the_screen() {
+        let tiny = Rect::new(0, 0, 10, 4);
+        assert_eq!(
+            completion_popup_area((3, 1), 20, 2, tiny),
+            Rect::new(0, 2, 10, 2)
+        );
+    }
+
+    #[test]
+    fn should_measure_comment_rows_with_shortcodes_shown_as_emoji() {
+        // `:tada:` is six cells as text but two as the emoji it renders as,
+        // so the shown body fits one row where the raw text would wrap.
+        let body = format!("{}:tada:", "x".repeat(10));
+        let viewport = 24; // 14 content cells: 12 shown fit, 16 raw would wrap
+        let width = viewport - 1; // what the renderers pass for a viewport
+        assert_eq!(comment_box_rows(&body, viewport), 3);
+        let theme = test_theme();
+        let lines = format_comment_lines(
+            &theme,
+            CommentTypePresentation {
+                label: String::new(),
+                color: Color::Reset,
+            },
+            &body,
+            None,
+            width,
+            None,
+        );
+        assert_eq!(lines.len(), comment_box_rows(&body, viewport));
+        assert!(line_text(&lines[1]).contains('🎉'));
     }
 
     // -- format_comment_input_lines tests --

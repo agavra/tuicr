@@ -11,7 +11,7 @@ use crate::forge::remote_url::{
     parse_scp_like_remote, read_ssh_hostname, strip_port, strip_scheme, trim_url_suffix,
 };
 use crate::forge::traits::{
-    ForgeBackend, ForgeFileLinesRequest, ForgeRepository, GhCreateReviewResponse,
+    ForgeBackend, ForgeFileLinesRequest, ForgeRepository, GhCreateReviewResponse, MentionUser,
     PagedPullRequests, PullRequestCommit, PullRequestDetails, PullRequestInfo,
     PullRequestListQuery, PullRequestListScope, PullRequestTarget,
 };
@@ -36,6 +36,12 @@ const DEFAULT_GITHUB_HOST: &str = "github.com";
 /// Files per GraphQL query in `file_line_counts`. Each is one aliased
 /// `object(expression:)` field, so this bounds the query and response size.
 const BLOB_TEXTS_PER_QUERY: usize = 50;
+/// Pages of 100 `@` completion reads at most. The list only suggests logins,
+/// so a larger repository is cut off rather than refused (FORGES.md G8a).
+const MENTIONABLE_USERS_MAX_PAGES: usize = 10;
+const MENTIONABLE_USERS_QUERY: &str = "query($owner: String!, $name: String!, $after: String) { \
+    repository(owner: $owner, name: $name) { mentionableUsers(first: 100, after: $after) { \
+    pageInfo { hasNextPage endCursor } nodes { login name } } } }";
 const PR_LIST_JSON_FIELDS: &str =
     "number,title,author,headRefName,baseRefName,updatedAt,url,state,isDraft";
 const PR_INFO_JSON_FIELDS: &str = concat!(
@@ -609,6 +615,56 @@ where
             .map_err(|err| map_create_review_error(err, &pr.repository.host))?;
 
         parse_create_review_response(&output)
+    }
+
+    fn list_mentionable_users(&self, repository: &ForgeRepository) -> Result<Vec<MentionUser>> {
+        let mut users = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MENTIONABLE_USERS_MAX_PAGES {
+            let mut args = vec![
+                "api".to_string(),
+                "graphql".to_string(),
+                "-f".to_string(),
+                format!("query={MENTIONABLE_USERS_QUERY}"),
+                "-f".to_string(),
+                format!("owner={}", repository.owner),
+                "-f".to_string(),
+                format!("name={}", repository.name),
+            ];
+            if let Some(c) = &cursor {
+                args.push("-f".to_string());
+                args.push(format!("after={c}"));
+            }
+            push_hostname(&mut args, &repository.host);
+            let output = self.run_gh(args, &repository.host)?;
+            let value: serde_json::Value = serde_json::from_str(&output)?;
+            let conn = &value["data"]["repository"]["mentionableUsers"];
+            users.extend(
+                conn["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|node| {
+                        Some(MentionUser {
+                            login: node["login"].as_str()?.to_string(),
+                            name: node["name"]
+                                .as_str()
+                                .filter(|name| !name.is_empty())
+                                .map(str::to_string),
+                        })
+                    }),
+            );
+            cursor = next_cursor(serde_json::from_value(conn["pageInfo"].clone()).ok());
+            if cursor.is_none() {
+                return Ok(users);
+            }
+        }
+        tracing::warn!(
+            repository = %repository.display_name(),
+            "@ completion lists only the first {} mentionable users",
+            users.len()
+        );
+        Ok(users)
     }
 
     fn can_set_draft_state(&self) -> bool {
@@ -1192,6 +1248,23 @@ mod tests {
 }
 "##;
 
+    const MENTIONABLE_USERS_JSON: &str = r##"
+{
+  "data": {
+    "repository": {
+      "mentionableUsers": {
+        "pageInfo": { "hasNextPage": false, "endCursor": null },
+        "nodes": [
+          { "login": "alice", "name": "Alice Liddell" },
+          { "login": "bob", "name": "" },
+          { "login": "carol", "name": null }
+        ]
+      }
+    }
+  }
+}
+"##;
+
     const PR_VIEW_JSON: &str = r##"
 {
   "number": 125,
@@ -1277,6 +1350,8 @@ index 1111111..2222222 100644
                         Ok(REVIEW_METADATA_JSON.to_string())
                     } else if query.contains("reviews(") {
                         Ok(REVIEW_SUMMARIES_JSON.to_string())
+                    } else if query.contains("mentionableUsers(") {
+                        Ok(MENTIONABLE_USERS_JSON.to_string())
                     } else {
                         Err(GhCommandError::Failed {
                             status: Some(1),
@@ -2978,7 +3053,7 @@ Match host github-work
     #[test]
     fn review_listings_follow_the_cursor_once_then_stop() {
         type Listing = fn(&GitHubGhBackend<PagingRunner>, &PullRequestDetails);
-        let listings: [(&str, Listing); 3] = [
+        let listings: [(&str, Listing); 4] = [
             ("threads", |b, pr| {
                 b.list_review_threads(pr).unwrap();
             }),
@@ -2987,6 +3062,9 @@ Match host github-work
             }),
             ("metadata", |b, pr| {
                 b.list_pull_request_review_metadata(pr).unwrap();
+            }),
+            ("mentionable users", |b, pr| {
+                b.list_mentionable_users(&pr.repository).unwrap();
             }),
         ];
         for (name, list) in listings {
@@ -3010,6 +3088,64 @@ Match host github-work
             );
             assert!(graphql[1].iter().any(|a| a == "after=c1"), "{name}");
         }
+    }
+
+    #[test]
+    fn should_list_mentionable_users_with_their_display_names() {
+        // given
+        let backend = GitHubGhBackend::with_runner(Some(repo()), FakeGhRunner::default());
+        // when
+        let users = backend.list_mentionable_users(&repo()).unwrap();
+        // then — an empty or missing name is no name
+        let user = |login: &str, name: Option<&str>| MentionUser {
+            login: login.to_string(),
+            name: name.map(str::to_string),
+        };
+        assert_eq!(
+            users,
+            vec![
+                user("alice", Some("Alice Liddell")),
+                user("bob", None),
+                user("carol", None)
+            ]
+        );
+        let calls = backend.runner.calls.lock().unwrap();
+        assert!(calls[0].iter().any(|a| a == "owner=agavra"));
+        assert!(calls[0].iter().any(|a| a == "name=tuicr"));
+    }
+
+    /// Always advertises another page of mentionable users.
+    #[derive(Default)]
+    struct EndlessUsersRunner {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl GhCommandRunner for EndlessUsersRunner {
+        fn run(&self, _args: &[String]) -> GhCommandResult<String> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(format!(
+                r#"{{"data":{{"repository":{{"mentionableUsers":{{
+                    "pageInfo":{{"hasNextPage":true,"endCursor":"c{n}"}},
+                    "nodes":[{{"login":"user{n}","name":null}}]}}}}}}}}"#
+            ))
+        }
+    }
+
+    #[test]
+    fn should_stop_listing_mentionable_users_at_the_page_cap() {
+        // given a server that never runs out of pages
+        let backend = GitHubGhBackend::with_runner(Some(repo()), EndlessUsersRunner::default());
+        // when
+        let users = backend.list_mentionable_users(&repo()).unwrap();
+        // then — the first pages are kept, not refused
+        assert_eq!(users.len(), MENTIONABLE_USERS_MAX_PAGES);
+        assert_eq!(
+            backend
+                .runner
+                .calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            MENTIONABLE_USERS_MAX_PAGES
+        );
     }
 
     #[test]
