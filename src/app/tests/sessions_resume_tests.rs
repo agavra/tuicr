@@ -518,11 +518,21 @@ fn should_keep_live_explicit_drafts_when_confirming_the_same_range() {
     );
     let mut saved = range_session(&["aaa", "bbb", "ccc"], Some("main"));
     saved.revision_draft_paths = vec![PathBuf::from("alpha.txt")];
+    saved.add_diff_file(&draft_file("alpha.txt"));
+    saved
+        .get_file_mut(&PathBuf::from("alpha.txt"))
+        .expect("alpha draft registered")
+        .add_file_comment(crate::model::Comment::new(
+            "Alpha comment".to_string(),
+            crate::model::CommentType::default(),
+            None,
+        ));
     stage_session(&mut app, saved);
     app.sessions_tab_select().expect("resume range");
     let session_path = app.session_path.clone().expect("session path");
 
     app.session.revision_draft_paths = vec![PathBuf::from("beta.txt")];
+    app.session.revision_replaced_draft_paths = vec![PathBuf::from("alpha.txt")];
     app.revision_review = Some(RevisionReview {
         range: ResolvedRevisionRange::from_owned_commit_ids(
             vec!["aaa".to_string(), "bbb".to_string(), "ccc".to_string()],
@@ -560,14 +570,98 @@ fn should_keep_live_explicit_drafts_when_confirming_the_same_range() {
         [PathBuf::from("beta.txt")]
     );
     assert_eq!(
-        crate::persistence::storage::load_session(&session_path)
-            .expect("load saved session")
-            .revision_draft_paths,
-        [PathBuf::from("beta.txt")]
+        app.session.revision_replaced_draft_paths,
+        [PathBuf::from("alpha.txt")]
+    );
+    assert_eq!(
+        app.session.files[Path::new("alpha.txt")].comment_count(),
+        1,
+        "the replaced draft's saved comment stays in the session"
+    );
+    let saved =
+        crate::persistence::storage::load_session(&session_path).expect("load saved session");
+    assert_eq!(saved.revision_draft_paths, [PathBuf::from("beta.txt")]);
+    assert_eq!(
+        saved.revision_replaced_draft_paths,
+        [PathBuf::from("alpha.txt")]
+    );
+    assert_eq!(saved.files[Path::new("alpha.txt")].comment_count(), 1);
+    let message = app
+        .message
+        .as_ref()
+        .expect("expected a replaced-draft warning");
+    assert_eq!(message.message_type, MessageType::Warning);
+    assert!(
+        message.content.contains("Replaced saved draft 'alpha.txt'")
+            && message
+                .content
+                .contains("saved comments remain in the session and export"),
+        "unexpected warning: {:?}",
+        message.content
     );
     assert_eq!(
         calls.lock().unwrap().draft_loads.last(),
         Some(&vec![PathBuf::from("beta.txt")])
+    );
+}
+
+#[test]
+fn should_warn_about_replaced_drafts_when_resuming_and_keep_their_comments() {
+    // given a saved range review whose explicit `--file` list replaced alpha.txt
+    let _reviews = TestReviewsDir::new();
+    let (mut app, _calls) = build_app_with_drafts(
+        vec![commit("ccc"), commit("bbb"), commit("aaa")],
+        vec![draft_file("beta.txt")],
+    );
+    let mut saved = range_session(&["aaa", "bbb", "ccc"], Some("main"));
+    saved.revision_draft_paths = vec![PathBuf::from("beta.txt")];
+    saved.revision_replaced_draft_paths = vec![PathBuf::from("alpha.txt")];
+    saved.add_diff_file(&draft_file("alpha.txt"));
+    saved
+        .get_file_mut(&PathBuf::from("alpha.txt"))
+        .expect("replaced draft registered")
+        .add_file_comment(crate::model::Comment::new(
+            "Alpha comment".to_string(),
+            crate::model::CommentType::default(),
+            None,
+        ));
+    stage_session(&mut app, saved);
+
+    // when resumed through the Sessions tab
+    app.sessions_tab_select().expect("resume should succeed");
+
+    // then only the live draft is shown, the replaced draft's comment stays
+    // stored, and the warning explains that it remains in the session/export
+    let paths: Vec<PathBuf> = app
+        .diff_files
+        .iter()
+        .map(|file| file.display_path().clone())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![PathBuf::from("ranged.py"), PathBuf::from("beta.txt")]
+    );
+    assert_eq!(
+        app.session.revision_draft_paths,
+        [PathBuf::from("beta.txt")]
+    );
+    assert_eq!(
+        app.session.revision_replaced_draft_paths,
+        [PathBuf::from("alpha.txt")]
+    );
+    assert_eq!(app.session.files[Path::new("alpha.txt")].comment_count(), 1);
+    let message = app
+        .message
+        .as_ref()
+        .expect("expected a replaced-draft warning");
+    assert_eq!(message.message_type, MessageType::Warning);
+    assert!(
+        message.content.contains("Replaced saved draft 'alpha.txt'")
+            && message
+                .content
+                .contains("saved comments remain in the session and export"),
+        "unexpected warning: {:?}",
+        message.content
     );
 }
 

@@ -1034,10 +1034,30 @@ impl App {
         Ok((files, loaded_paths, skipped))
     }
 
-    /// Status-line warning for drafts skipped by
-    /// [`Self::append_resumed_revision_drafts`].
-    pub(in crate::app) fn revision_draft_warning(skipped: &[String]) -> Option<String> {
-        match skipped {
+    /// Record saved drafts that an explicit `--file` list stopped naming.
+    /// Paths the active list names again leave the replaced list so their
+    /// stored review is live again.
+    pub(in crate::app) fn update_replaced_revision_drafts(
+        replaced: &mut Vec<PathBuf>,
+        saved: &[PathBuf],
+        active: &[PathBuf],
+    ) {
+        for path in saved {
+            if !active.contains(path) && !replaced.contains(path) {
+                replaced.push(path.clone());
+            }
+        }
+        replaced.retain(|path| !active.contains(path));
+    }
+
+    /// Status-line warning for saved drafts skipped by
+    /// [`Self::append_resumed_revision_drafts`] and drafts an explicit
+    /// `--file` list replaced (whose stored comments remain in the session).
+    pub(in crate::app) fn revision_draft_warning(
+        skipped: &[String],
+        replaced: &[PathBuf],
+    ) -> Option<String> {
+        let skipped = match skipped {
             [] => None,
             [only] => Some(format!("Skipped saved draft {only}")),
             many => Some(format!(
@@ -1045,6 +1065,24 @@ impl App {
                 many.len(),
                 many.join(", ")
             )),
+        };
+        let replaced = match replaced {
+            [] => None,
+            [only] => Some(format!(
+                "Replaced saved draft '{}' (saved comments remain in the session and export)",
+                only.display()
+            )),
+            many => Some(format!(
+                "Replaced saved drafts {} (saved comments remain in the session and export)",
+                many.iter()
+                    .map(|path| format!("'{}'", path.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        };
+        match (skipped, replaced) {
+            (Some(skipped), Some(replaced)) => Some(format!("{skipped}; {replaced}")),
+            (skipped, replaced) => skipped.or(replaced),
         }
     }
 
@@ -2726,6 +2764,49 @@ mod tests {
                 .map(|file| !file.hunks.is_empty())
                 .unwrap_or(false),
             "watch reload must keep the rs=false override"
+        );
+    }
+
+    #[test]
+    fn should_track_replaced_drafts_and_forget_reactivated_ones() {
+        let mut replaced = Vec::new();
+        App::update_replaced_revision_drafts(
+            &mut replaced,
+            &[PathBuf::from("alpha.txt"), PathBuf::from("beta.txt")],
+            &[PathBuf::from("beta.txt"), PathBuf::from("gamma.txt")],
+        );
+        assert_eq!(replaced, [PathBuf::from("alpha.txt")]);
+
+        App::update_replaced_revision_drafts(
+            &mut replaced,
+            &[PathBuf::from("beta.txt"), PathBuf::from("gamma.txt")],
+            &[PathBuf::from("alpha.txt")],
+        );
+        assert_eq!(
+            replaced,
+            [PathBuf::from("beta.txt"), PathBuf::from("gamma.txt")],
+            "active alpha leaves the replaced list; newly replaced beta/gamma join it"
+        );
+    }
+
+    #[test]
+    fn should_warn_about_replaced_drafts_with_or_without_skipped_ones() {
+        let replaced = vec![PathBuf::from("alpha.txt")];
+        assert_eq!(
+            App::revision_draft_warning(&[], &replaced).as_deref(),
+            Some(
+                "Replaced saved draft 'alpha.txt' (saved comments remain in the session and export)"
+            )
+        );
+        let combined =
+            App::revision_draft_warning(&["'gone.txt' (missing)".to_string()], &replaced)
+                .expect("combined warning");
+        assert!(
+            combined.contains("Skipped saved draft 'gone.txt' (missing)")
+                && combined.contains(
+                    "Replaced saved draft 'alpha.txt' (saved comments remain in the session and export)"
+                ),
+            "unexpected combined warning: {combined}"
         );
     }
 }

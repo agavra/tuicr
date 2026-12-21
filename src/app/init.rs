@@ -324,6 +324,7 @@ impl App {
             let mut session =
                 Self::load_or_create_revision_session(&vcs_info, &commit_ids, revisions);
             let saved_draft_paths = session.revision_draft_paths.clone();
+            let saved_replaced_draft_paths = session.revision_replaced_draft_paths.clone();
             let existing_session_path = crate::persistence::storage::session_path(&session)
                 .ok()
                 .filter(|path| path.exists());
@@ -331,6 +332,11 @@ impl App {
             let (revision_review, diff_files, draft_warnings) = if !draft_paths.is_empty() {
                 let draft_paths = vcs.resolve_revision_draft_paths(draft_paths)?;
                 explicit_drafts_changed = saved_draft_paths != draft_paths;
+                Self::update_replaced_revision_drafts(
+                    &mut session.revision_replaced_draft_paths,
+                    &saved_draft_paths,
+                    &draft_paths,
+                );
                 session.revision_draft_paths = draft_paths.clone();
                 let revision_review = RevisionReview {
                     range: revision_range,
@@ -394,6 +400,8 @@ impl App {
             )?;
             // Reverse to newest-first display order
             let review_commits: Vec<CommitInfo> = review_commits.into_iter().rev().collect();
+            let replaced_draft_paths = session.revision_replaced_draft_paths.clone();
+            let replaced_drafts_changed = replaced_draft_paths != saved_replaced_draft_paths;
 
             let mut app = Self::build(
                 vcs,
@@ -416,13 +424,18 @@ impl App {
             // Explicit `--file` paths replace the saved draft list; keep the
             // existing session file in step so a later resume or selector
             // confirm reads the live list instead of an older saved one.
-            if explicit_drafts_changed
+            let mut notice = Self::revision_draft_warning(&draft_warnings, &replaced_draft_paths);
+            if (explicit_drafts_changed || replaced_drafts_changed)
                 && existing_session_path.is_some()
                 && let Err(e) = app.save_current_session_merging_external()
             {
-                app.set_warning(format!("Failed to save review session: {e}"));
+                let save_failure = format!("Failed to save review session: {e}");
+                notice = Some(match notice {
+                    Some(warning) => format!("{save_failure}; {warning}"),
+                    None => save_failure,
+                });
             }
-            if let Some(warning) = Self::revision_draft_warning(&draft_warnings) {
+            if let Some(warning) = notice {
                 app.set_warning(warning);
             }
 

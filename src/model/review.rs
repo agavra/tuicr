@@ -334,6 +334,15 @@ pub struct ReviewSession {
         with = "path_codec::vec"
     )]
     pub revision_draft_paths: Vec<PathBuf>,
+    /// Saved draft paths that an explicit `--file` list replaced. Their
+    /// stored `FileReview` entries and comments stay in the session and export
+    /// (the session layer is additive); every open or resume warns they remain.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "path_codec::vec"
+    )]
+    pub revision_replaced_draft_paths: Vec<PathBuf>,
     /// PR mode only: the reviewer marked the PR description reviewed, which
     /// collapses it to its title row. Older sessions without this field
     /// deserialize as `false`.
@@ -373,6 +382,7 @@ impl ReviewSession {
             commit_selection_range: None,
             revision_spec: None,
             revision_draft_paths: Vec::new(),
+            revision_replaced_draft_paths: Vec::new(),
             pr_description_reviewed: false,
             created_at: now,
             updated_at: now,
@@ -1201,6 +1211,10 @@ mod tests {
             session.revision_draft_paths.is_empty(),
             "older sessions without saved draft paths keep an empty list"
         );
+        assert!(
+            session.revision_replaced_draft_paths.is_empty(),
+            "older sessions without replaced draft paths keep an empty list"
+        );
         // Per spec: an older session without remote_comments_visibility
         // defaults to `Unresolved` on read so PR-mode behavior stays sane.
         assert_eq!(
@@ -1259,6 +1273,21 @@ mod tests {
         let restored: ReviewSession = serde_json::from_str(&json).unwrap();
         // then the draft paths survive so a resume can reload them
         assert_eq!(restored.revision_draft_paths, session.revision_draft_paths);
+    }
+
+    #[test]
+    fn should_round_trip_revision_replaced_draft_paths_on_session() {
+        // given a revision review whose explicit `--file` list replaced a saved draft
+        let mut session = test_session();
+        session.revision_replaced_draft_paths = vec![PathBuf::from("old-draft.txt")];
+        // when serialized and restored
+        let json = serde_json::to_string(&session).unwrap();
+        let restored: ReviewSession = serde_json::from_str(&json).unwrap();
+        // then the replaced path survives so every open or resume can warn
+        assert_eq!(
+            restored.revision_replaced_draft_paths,
+            session.revision_replaced_draft_paths
+        );
     }
 
     #[test]
