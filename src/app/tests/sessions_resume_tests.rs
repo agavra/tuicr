@@ -43,11 +43,13 @@ struct VcsCalls {
     unstaged: usize,
     staged: usize,
     unstaged_changes: bool,
+    draft_loads: Vec<Vec<PathBuf>>,
 }
 
 struct RecordingVcs {
     info: VcsInfo,
     commits: Vec<CommitInfo>,
+    drafts: Vec<DiffFile>,
     calls: Arc<Mutex<VcsCalls>>,
 }
 
@@ -127,6 +129,31 @@ impl VcsBackend for RecordingVcs {
         Ok(vec![diff_file("ranged.py")])
     }
 
+    fn supports_revision_drafts(&self) -> bool {
+        true
+    }
+
+    fn load_revision_draft_diff(
+        &self,
+        paths: &[PathBuf],
+        _highlighter: &SyntaxHighlighter,
+    ) -> Result<Vec<DiffFile>> {
+        self.calls.lock().unwrap().draft_loads.push(paths.to_vec());
+        let mut files = Vec::new();
+        for path in paths {
+            match self.drafts.iter().find(|file| file.display_path() == path) {
+                Some(file) => files.push(file.clone()),
+                None => {
+                    return Err(TuicrError::InvalidInput(format!(
+                        "Draft file '{}': expected an untracked file in the Git checkout",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        Ok(files)
+    }
+
     fn fetch_context_lines(
         &self,
         _file_path: &Path,
@@ -161,6 +188,15 @@ fn diff_file(path: &str) -> DiffFile {
     }
 }
 
+fn draft_file(path: &str) -> DiffFile {
+    DiffFile {
+        old_path: None,
+        new_path: Some(PathBuf::from(path)),
+        status: FileStatus::Added,
+        ..diff_file(path)
+    }
+}
+
 fn commit(id: &str) -> CommitInfo {
     CommitInfo {
         id: id.to_string(),
@@ -175,6 +211,13 @@ fn commit(id: &str) -> CommitInfo {
 
 /// App over `commits` (newest-first, as the selector displays them).
 fn build_app(commits: Vec<CommitInfo>) -> (App, Arc<Mutex<VcsCalls>>) {
+    build_app_with_drafts(commits, Vec::new())
+}
+
+fn build_app_with_drafts(
+    commits: Vec<CommitInfo>,
+    drafts: Vec<DiffFile>,
+) -> (App, Arc<Mutex<VcsCalls>>) {
     let vcs_info = VcsInfo {
         root_path: PathBuf::from("/tmp"),
         head_commit: commits.first().map(|c| c.id.clone()).unwrap_or_default(),
@@ -192,6 +235,7 @@ fn build_app(commits: Vec<CommitInfo>) -> (App, Arc<Mutex<VcsCalls>>) {
         Box::new(RecordingVcs {
             info: vcs_info.clone(),
             commits: commits.clone(),
+            drafts,
             calls: Arc::clone(&calls),
         }),
         vcs_info,
@@ -266,6 +310,100 @@ fn should_pass_stored_commit_order_through_unchanged_when_resuming() {
             "ccc".to_string()
         ]),
         "resume must not reverse the stored range"
+    );
+}
+
+#[test]
+fn should_restore_saved_draft_files_when_resuming_a_range_session() {
+    // given a saved `-r … --file` review whose draft is still on disk
+    let _reviews = TestReviewsDir::new();
+    let (mut app, calls) = build_app_with_drafts(
+        vec![commit("ccc"), commit("bbb"), commit("aaa")],
+        vec![draft_file("notes-draft.txt")],
+    );
+    let mut saved = range_session(&["aaa", "bbb", "ccc"], Some("main"));
+    saved.revision_draft_paths = vec![PathBuf::from("notes-draft.txt")];
+    stage_session(&mut app, saved);
+
+    // when resumed through the production entry point
+    app.sessions_tab_select().expect("resume should succeed");
+
+    // then the draft file and its path are back alongside the committed diff
+    let paths: Vec<PathBuf> = app
+        .diff_files
+        .iter()
+        .map(|file| file.display_path().clone())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![PathBuf::from("ranged.py"), PathBuf::from("notes-draft.txt")]
+    );
+    assert_eq!(
+        app.revision_draft_paths(),
+        [PathBuf::from("notes-draft.txt")]
+    );
+    assert_eq!(
+        app.session.revision_draft_paths,
+        [PathBuf::from("notes-draft.txt")]
+    );
+    assert_eq!(
+        calls.lock().unwrap().draft_loads,
+        vec![vec![PathBuf::from("notes-draft.txt")]]
+    );
+    // Comments on a restored draft stay unscoped across commit selections.
+    app.commit_selection_range = Some((1, 1));
+    assert_eq!(
+        app.commit_id_for_new_comment_on(Path::new("notes-draft.txt")),
+        None
+    );
+}
+
+#[test]
+fn should_keep_other_drafts_and_warn_when_a_saved_draft_is_gone() {
+    // given a saved review with one draft that vanished and one still present
+    let _reviews = TestReviewsDir::new();
+    let (mut app, _calls) = build_app_with_drafts(
+        vec![commit("ccc"), commit("bbb"), commit("aaa")],
+        vec![draft_file("notes-draft.txt")],
+    );
+    let mut saved = range_session(&["aaa", "bbb", "ccc"], Some("main"));
+    saved.revision_draft_paths = vec![
+        PathBuf::from("gone-draft.txt"),
+        PathBuf::from("notes-draft.txt"),
+    ];
+    stage_session(&mut app, saved);
+
+    // when resumed
+    app.sessions_tab_select().expect("resume should succeed");
+
+    // then only the valid draft is shown, and the missing one is reported
+    let paths: Vec<PathBuf> = app
+        .diff_files
+        .iter()
+        .map(|file| file.display_path().clone())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![PathBuf::from("ranged.py"), PathBuf::from("notes-draft.txt")]
+    );
+    assert_eq!(
+        app.revision_draft_paths(),
+        [PathBuf::from("notes-draft.txt")]
+    );
+    assert_eq!(
+        app.session.revision_draft_paths,
+        [PathBuf::from("notes-draft.txt")]
+    );
+    let message = app
+        .message
+        .as_ref()
+        .expect("expected a missing-draft warning");
+    assert_eq!(message.message_type, MessageType::Warning);
+    assert!(
+        message.content.contains("Skipped saved draft")
+            && message.content.contains("gone-draft.txt"),
+        "unexpected warning: {:?}",
+        message.content
     );
 }
 

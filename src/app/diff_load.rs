@@ -978,6 +978,72 @@ impl App {
         Ok(files)
     }
 
+    /// Like [`Self::append_revision_drafts`], for drafts saved with a review:
+    /// a draft that was deleted, became tracked, or now overlaps the revision
+    /// diff is skipped and reported as a warning rather than failing the whole
+    /// resume. Returns the files, the draft paths that loaded, and one skipped
+    /// message per unavailable draft.
+    pub(in crate::app) fn append_resumed_revision_drafts(
+        diff: Result<Vec<DiffFile>>,
+        vcs: &dyn VcsBackend,
+        draft_paths: &[PathBuf],
+        highlighter: &SyntaxHighlighter,
+    ) -> Result<(Vec<DiffFile>, Vec<PathBuf>, Vec<String>)> {
+        if draft_paths.is_empty() {
+            return Ok((diff?, Vec::new(), Vec::new()));
+        }
+        let mut files = match diff {
+            Err(TuicrError::NoChanges) => Vec::new(),
+            other => other?,
+        };
+        let mut loaded_paths = Vec::new();
+        let mut skipped = Vec::new();
+        for path in draft_paths {
+            let drafts = match vcs.load_revision_draft_diff(std::slice::from_ref(path), highlighter)
+            {
+                Ok(drafts) => drafts,
+                Err(TuicrError::InvalidInput(_)) => {
+                    skipped.push(format!(
+                        "'{}' (no longer an untracked regular file in the checkout)",
+                        path.display()
+                    ));
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            if drafts.iter().any(|draft| {
+                let draft_path = draft.display_path();
+                files.iter().any(|file| {
+                    file.old_path.as_ref() == Some(draft_path)
+                        || file.new_path.as_ref() == Some(draft_path)
+                })
+            }) {
+                skipped.push(format!(
+                    "'{}' (overlaps a path in the revision diff)",
+                    path.display()
+                ));
+                continue;
+            }
+            loaded_paths.push(path.clone());
+            files.extend(drafts);
+        }
+        Ok((files, loaded_paths, skipped))
+    }
+
+    /// Status-line warning for drafts skipped by
+    /// [`Self::append_resumed_revision_drafts`].
+    pub(in crate::app) fn revision_draft_warning(skipped: &[String]) -> Option<String> {
+        match skipped {
+            [] => None,
+            [only] => Some(format!("Skipped saved draft {only}")),
+            many => Some(format!(
+                "Skipped {} saved drafts: {}",
+                many.len(),
+                many.join(", ")
+            )),
+        }
+    }
+
     pub(in crate::app) fn fetch_diff_files_with_revision_review(
         vcs: &dyn VcsBackend,
         root: &Path,
