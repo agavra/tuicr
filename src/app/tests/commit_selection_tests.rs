@@ -5,6 +5,7 @@ use crate::vcs::traits::VcsType;
 struct DummyVcs {
     info: VcsInfo,
     range_diff: Vec<DiffFile>,
+    draft_diff: Vec<DiffFile>,
 }
 
 impl VcsBackend for DummyVcs {
@@ -22,6 +23,14 @@ impl VcsBackend for DummyVcs {
         _highlighter: &SyntaxHighlighter,
     ) -> Result<Vec<DiffFile>> {
         Ok(self.range_diff.clone())
+    }
+
+    fn load_revision_draft_diff(
+        &self,
+        _paths: &[PathBuf],
+        _highlighter: &SyntaxHighlighter,
+    ) -> Result<Vec<DiffFile>> {
+        Ok(self.draft_diff.clone())
     }
 
     fn fetch_context_lines(
@@ -50,6 +59,14 @@ fn build_app(commit_list: Vec<CommitInfo>) -> App {
 }
 
 fn build_app_with_range_diff(commit_list: Vec<CommitInfo>, range_diff: Vec<DiffFile>) -> App {
+    build_app_with_range_diff_and_drafts(commit_list, range_diff, Vec::new())
+}
+
+fn build_app_with_range_diff_and_drafts(
+    commit_list: Vec<CommitInfo>,
+    range_diff: Vec<DiffFile>,
+    draft_diff: Vec<DiffFile>,
+) -> App {
     let vcs_info = VcsInfo {
         root_path: PathBuf::from("/tmp"),
         head_commit: "head".to_string(),
@@ -67,6 +84,7 @@ fn build_app_with_range_diff(commit_list: Vec<CommitInfo>, range_diff: Vec<DiffF
         Box::new(DummyVcs {
             info: vcs_info.clone(),
             range_diff,
+            draft_diff,
         }),
         vcs_info,
         Theme::dark(),
@@ -1352,4 +1370,217 @@ fn should_not_carry_a_mark_made_on_one_commit_to_another_commits_diff() {
         "b's diff of my_file was never reviewed"
     );
     assert_eq!(app.reviewed_count(), 0);
+}
+
+/// A reload while narrowed refetches only the selected commit's diff. That
+/// partial diff must not overwrite the whole-review `content_hash` or promote
+/// the commit's mark into the whole-review `reviewed` flag.
+#[test]
+fn should_not_promote_a_narrowed_mark_when_reloading_while_narrowed() {
+    let path = PathBuf::from("my_file.txt");
+    let with_hash = |hash| DiffFile {
+        content_hash: hash,
+        ..commit_only_file(&path, vec![one_line_hunk()])
+    };
+    let mut app = build_app_with_range_diff(
+        vec![normal_commit("c"), normal_commit("b"), normal_commit("a")],
+        vec![with_hash(20)],
+    );
+    app.review_commits = app.commit_list.clone();
+    app.diff_source = DiffSource::CommitRange(vec!["a".into(), "b".into(), "c".into()]);
+    let full = with_hash(1);
+    app.session.add_diff_file(&full);
+    app.range_diff_files = Some(vec![full]);
+    app.commit_diff_cache.insert((1, 1), vec![with_hash(20)]);
+
+    app.commit_selection_range = Some((1, 1));
+    app.reload_inline_selection().unwrap();
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
+    assert_eq!(
+        app.session.reviewed_count(),
+        0,
+        "test setup: a mark on one commit is not a whole-review mark"
+    );
+
+    app.reload_diff_files().unwrap();
+    assert_eq!(
+        app.session.files[&path].content_hash,
+        Some(1),
+        "a narrowed reload replaced the whole-review content hash"
+    );
+    assert!(
+        !app.session.is_file_reviewed(&path),
+        "a mark on one commit became the whole-review reviewed flag"
+    );
+    assert_eq!(
+        app.session.reviewed_count(),
+        0,
+        "exit summary / review list would count the commit mark"
+    );
+
+    app.commit_selection_range = Some((0, 2));
+    app.reload_inline_selection().unwrap();
+    assert_eq!(
+        app.reviewed_count(),
+        0,
+        "the whole-range diff was not reviewed"
+    );
+    assert_eq!(
+        app.session.reviewed_count(),
+        0,
+        "exit summary / review list must agree with the UI"
+    );
+}
+
+/// The reverse: a whole-range mark made before narrowing must survive a
+/// reload of the narrowed view and count again after widening back.
+#[test]
+fn should_keep_a_whole_range_mark_through_a_narrowed_reload() {
+    let path = PathBuf::from("my_file.txt");
+    let with_hash = |hash| DiffFile {
+        content_hash: hash,
+        ..commit_only_file(&path, vec![one_line_hunk()])
+    };
+    let mut app = build_app_with_range_diff(
+        vec![normal_commit("c"), normal_commit("b"), normal_commit("a")],
+        vec![with_hash(20)],
+    );
+    app.review_commits = app.commit_list.clone();
+    app.diff_source = DiffSource::CommitRange(vec!["a".into(), "b".into(), "c".into()]);
+    let full = with_hash(1);
+    app.session.add_diff_file(&full);
+    app.range_diff_files = Some(vec![full]);
+    app.commit_diff_cache.insert((1, 1), vec![with_hash(20)]);
+
+    app.commit_selection_range = Some((0, 2));
+    app.reload_inline_selection().unwrap();
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
+    assert_eq!(app.session.reviewed_count(), 1);
+
+    app.commit_selection_range = Some((1, 1));
+    app.reload_inline_selection().unwrap();
+    app.reload_diff_files().unwrap();
+
+    app.commit_selection_range = Some((0, 2));
+    app.reload_inline_selection().unwrap();
+    assert_eq!(
+        app.reviewed_count(),
+        1,
+        "the whole-range mark disappeared from the UI"
+    );
+    assert_eq!(
+        app.session.reviewed_count(),
+        1,
+        "exit summary / review list lost the whole-range mark"
+    );
+}
+
+/// A narrowed reload fetches only the selected commit's hunks; hunk marks
+/// made outside that view still belong to the wider review and must not be
+/// pruned by it.
+#[test]
+fn should_keep_hunk_marks_outside_the_narrowed_view_on_reload() {
+    let path = PathBuf::from("my_file.txt");
+    let h1 = one_line_hunk();
+    let mut h2 = one_line_hunk();
+    h2.new_start = 50;
+    h2.old_start = 50;
+    h2.lines[0].new_lineno = Some(50);
+    let full = DiffFile {
+        content_hash: 1,
+        ..commit_only_file(&path, vec![h1.clone(), h2.clone()])
+    };
+    let narrow = DiffFile {
+        content_hash: 20,
+        ..commit_only_file(&path, vec![h1])
+    };
+    let h2_key = full.hunk_review_key(1).unwrap();
+    let mut app = build_app_with_range_diff(
+        vec![normal_commit("c"), normal_commit("b"), normal_commit("a")],
+        vec![narrow.clone()],
+    );
+    app.review_commits = app.commit_list.clone();
+    app.diff_source = DiffSource::CommitRange(vec!["a".into(), "b".into(), "c".into()]);
+    app.session.add_diff_file(&full);
+    app.session
+        .files
+        .get_mut(&path)
+        .unwrap()
+        .toggle_hunk_reviewed(h2_key.clone());
+    app.range_diff_files = Some(vec![full]);
+    app.commit_diff_cache.insert((1, 1), vec![narrow]);
+
+    app.commit_selection_range = Some((1, 1));
+    app.reload_inline_selection().unwrap();
+    app.reload_diff_files().unwrap();
+
+    assert!(
+        app.session.files[&path].reviewed_hunks.contains(&h2_key),
+        "a narrowed reload pruned a hunk mark outside the narrowed view"
+    );
+}
+
+/// `-r … --file` drafts are the same on-disk file in every commit selection,
+/// so an edited draft must reconcile against the whole review on a narrowed
+/// reload, unlike commit files whose narrowed diff is only a subset.
+#[test]
+fn should_reconcile_an_edited_draft_on_a_narrowed_reload() {
+    let draft_path = PathBuf::from("notes.md");
+    let draft_v1 = DiffFile {
+        content_hash: 7,
+        ..commit_only_file(&draft_path, vec![one_line_hunk()])
+    };
+    let draft_v2 = DiffFile {
+        content_hash: 8,
+        ..commit_only_file(&draft_path, vec![one_line_hunk()])
+    };
+    let range_file = DiffFile {
+        content_hash: 20,
+        ..commit_only_file(&PathBuf::from("my_file.txt"), vec![one_line_hunk()])
+    };
+    let commit_ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    let mut app = build_app_with_range_diff_and_drafts(
+        vec![normal_commit("c"), normal_commit("b"), normal_commit("a")],
+        vec![range_file],
+        vec![draft_v2.clone()],
+    );
+    app.review_commits = app.commit_list.clone();
+    app.diff_source = DiffSource::CommitRange(commit_ids.clone());
+    app.revision_review = Some(RevisionReview {
+        range: ResolvedRevisionRange::from_owned_commit_ids(
+            commit_ids,
+            RevisionDiffTarget::CommitList,
+        ),
+        draft_paths: vec![draft_path.clone()],
+        spec: None,
+    });
+    app.session.add_diff_file(&draft_v1);
+    app.session
+        .files
+        .get_mut(&draft_path)
+        .expect("draft registered")
+        .mark_reviewed();
+    assert!(app.session.is_file_reviewed(&draft_path));
+
+    app.commit_selection_range = Some((1, 1));
+    let (count, invalidated) = app.reload_diff_files().unwrap();
+
+    assert_eq!(
+        count, 3,
+        "test setup: the narrowed range file, the commit message and the refreshed draft"
+    );
+    assert_eq!(
+        invalidated, 1,
+        "an edited draft must count as changed since last review"
+    );
+    let draft = &app.session.files[&draft_path];
+    assert_eq!(
+        draft.content_hash,
+        Some(draft_v2.content_hash),
+        "a narrowed reload kept the old draft content hash"
+    );
+    assert!(
+        !draft.reviewed,
+        "a narrowed reload kept the edited draft marked reviewed"
+    );
 }

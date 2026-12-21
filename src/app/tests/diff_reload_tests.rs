@@ -880,6 +880,47 @@ fn should_not_persist_strict_subset_reload() {
     );
 }
 
+/// A `-w` review's commit pane can be narrowed with `)`, but `:e` still
+/// fetches the whole worktree (`narrowed_fetch_source` leaves working-tree
+/// sources alone). That fetch is whole-review content, so a real edit must
+/// reconcile its reviewed mark instead of being treated as a partial view.
+#[test]
+fn should_reconcile_a_full_worktree_reload_when_the_commit_pane_is_narrowed() {
+    let _reviews = TestReviewsDir::new();
+    let whole = make_diff_file("a.rs", FileStatus::Modified, 1);
+    let edited = make_diff_file("a.rs", FileStatus::Modified, 9);
+    let vcs = ScriptedVcs::new();
+    vcs.push_working_tree_diff(Ok(vec![edited.clone()]));
+    let mut app = build_app_with_scripted_vcs(vec![whole], vcs);
+    app.diff_source = DiffSource::StagedAndUnstaged;
+    app.review_commits = vec![make_commit_info("c2"), make_commit_info("c1")];
+    app.commit_selection_range = Some((1, 1));
+    app.toggle_reviewed_for_file_idx(0, false);
+    assert_eq!(app.session.reviewed_count(), 1);
+
+    let (file_count, invalidated) = app.reload_diff_files().expect("reload should succeed");
+
+    assert_eq!(
+        file_count, 2,
+        "test setup: the worktree file and commit message"
+    );
+    assert_eq!(
+        invalidated, 1,
+        "a real worktree edit must count as changed since last review"
+    );
+    let review = &app.session.files[&PathBuf::from("a.rs")];
+    assert_eq!(
+        review.content_hash,
+        Some(edited.content_hash),
+        "a full worktree reload kept the stale whole-review content hash"
+    );
+    assert!(
+        !review.reviewed,
+        "a real worktree edit kept the stale reviewed mark"
+    );
+    assert_eq!(app.session.reviewed_count(), 0);
+}
+
 #[test]
 fn should_return_none_when_fetched_diff_is_unchanged() {
     let files = vec![
