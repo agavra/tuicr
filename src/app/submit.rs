@@ -24,8 +24,8 @@ impl App {
         skip_confirm: bool,
     ) {
         use crate::forge::submit::{
-            CommentAnchor, InlineComment, ResolverAction, SubmitContext, SubmitEvent,
-            UnmappableItem, UnmappableReason, map_comment,
+            CommentAnchor, InlineComment, ResolverAction, SubmitContext, UnmappableItem,
+            UnmappableReason, map_comment,
         };
 
         let DiffSource::PullRequest(pr) = &self.diff_source else {
@@ -33,13 +33,8 @@ impl App {
             return;
         };
         // A merged or closed PR takes only a Comment review; votes and drafts stay blocked.
-        if let Some(reason) = pr.read_only_reason()
-            && event != SubmitEvent::Comment
-        {
-            self.set_warning(format!(
-                "Cannot submit {}: PR is {reason}. Use :submit comment",
-                event.human_label()
-            ));
+        if let Some(warning) = self.submit_read_only_warning(event) {
+            self.set_warning(warning);
             return;
         }
         // When the inline commit selector shows a strict subset, comments
@@ -311,12 +306,37 @@ impl App {
         }
     }
 
+    /// Warning when the open PR's read-only state forbids `event`; `None`
+    /// when allowed. Checked at preflight and again at dispatch: a same-head
+    /// `:e` reload can mark the PR read-only while the confirmation is open.
+    fn submit_read_only_warning(&self, event: crate::forge::submit::SubmitEvent) -> Option<String> {
+        let DiffSource::PullRequest(pr) = &self.diff_source else {
+            return None;
+        };
+        let reason = pr.read_only_reason()?;
+        (event != crate::forge::submit::SubmitEvent::Comment).then(|| {
+            format!(
+                "Cannot submit {}: PR is {reason}. Use :submit comment",
+                event.human_label()
+            )
+        })
+    }
+
     /// Confirm submit — PR 6 dispatches the async `gh api .../reviews` call.
     /// Builds the body + payload on the main thread, saves the session, then
     /// hands off to `spawn_pr_submit`. The modal disappears immediately; a
     /// status-bar spinner takes over until the result lands in
     /// `poll_pr_submit_events`.
     pub fn confirm_submit(&mut self) {
+        // Recheck at dispatch: a same-head reload landing while the modal is
+        // open may have marked the PR read-only since preflight.
+        if let Some(event) = self.submit_state.as_ref().map(|state| state.event)
+            && let Some(warning) = self.submit_read_only_warning(event)
+        {
+            self.cancel_submit();
+            self.set_warning(warning);
+            return;
+        }
         if let Err(e) = self.spawn_pr_submit() {
             self.set_error(format!("Submit failed: {e}"));
             self.submit_state = None;
