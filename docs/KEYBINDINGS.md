@@ -312,7 +312,8 @@ and the header shows a confirm hint. `Alt-Enter` (Option+Enter) accepts and
 `Enter`/`Esc` that reaches the app across terminals, including browser/web
 terminals like zellij web. `Tab` cycles the comment type in Normal
 mode and inserts `comment_tab_width` spaces (default 4) in Insert mode; `Ctrl-s`
-also saves.
+also saves. Pasting in Insert mode inserts at the cursor like typed text (CRLF
+and lone CR become newlines); Normal and Visual mode keep edtui's paste behaviour.
 
 ## Commands
 
