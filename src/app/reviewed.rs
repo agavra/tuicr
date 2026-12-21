@@ -345,6 +345,39 @@ impl App {
         self.autosave_marks();
     }
 
+    /// Reviewing a file in every commit that changes it reviews it in total,
+    /// which is what `tuicr review list` and the exit summary count; taking the
+    /// mark off one of those commits takes it off the total.
+    fn sync_whole_review_mark(&mut self, path: &PathBuf, reviewed: bool) {
+        if !Self::is_strict_commit_selection(self.commit_selection_range, self.review_commits.len())
+        {
+            return;
+        }
+        if reviewed {
+            self.load_single_commit_diffs();
+        }
+        let last = self.review_commits.len() - 1;
+        let commit_hashes = self.commit_diff_hashes(path, 0, last);
+        let Some(review) = self.session.get_file_mut(path) else {
+            return;
+        };
+        let Some(whole) = review.content_hash else {
+            return;
+        };
+        if !reviewed {
+            review.reviewed_diffs.remove(&whole);
+            review.reviewed = false;
+        } else if commit_hashes.is_some_and(|hashes| {
+            !hashes.is_empty()
+                && hashes
+                    .iter()
+                    .all(|hash| review.reviewed_diffs.contains(hash))
+        }) {
+            review.reviewed_diffs.insert(whole);
+            review.reviewed = true;
+        }
+    }
+
     pub fn toggle_reviewed_for_file_idx(&mut self, file_idx: usize, adjust_cursor: bool) {
         self.toggle_file_mark(file_idx, adjust_cursor);
         self.autosave_marks();
@@ -366,6 +399,7 @@ impl App {
         if let Some(review) = self.session.get_file_mut(&path) {
             let reviewed = review.toggle_diff_reviewed(content_hash);
             self.dirty = true;
+            self.sync_whole_review_mark(&path, reviewed);
 
             // Update current_file_idx before rebuilding annotations:
             // single-file view filters annotations against it.
@@ -482,6 +516,30 @@ impl App {
                 } if *candidate_file_idx == file_idx && *candidate_hunk_idx == hunk_idx
             )
         })
+    }
+
+    /// Some of the selected commits that change `file` have their own diff of
+    /// it marked, but the diff shown is not reviewed: the reviewer has seen
+    /// part of it.
+    pub fn is_diff_partly_reviewed(&self, file: &DiffFile) -> bool {
+        let Some((start, end)) = self.commit_selection_range else {
+            return false;
+        };
+        if start == end || self.session.is_diff_reviewed(file) {
+            return false;
+        }
+        let path = file.display_path();
+        let Some(review) = self.session.files.get(path) else {
+            return false;
+        };
+        (start..=end)
+            .filter_map(|row| self.commit_diff_cache.get(&(row, row)))
+            .filter_map(|files| {
+                files
+                    .iter()
+                    .find(|commit_file| commit_file.display_path() == path)
+            })
+            .any(|commit_file| review.reviewed_diffs.contains(&commit_file.content_hash))
     }
 
     pub fn is_hunk_reviewed(&self, file_idx: usize, hunk_idx: usize) -> bool {
