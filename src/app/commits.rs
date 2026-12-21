@@ -648,9 +648,7 @@ impl App {
 
     /// Adopt the session the user selected, carrying over the diff files the
     /// loader just resolved so reviewed state and comments still line up.
-    fn install_resumed_session(&mut self, mut session: ReviewSession) -> Result<()> {
-        // Keep the saved drafts in step with the ones the loader actually restored.
-        session.revision_draft_paths = self.revision_draft_paths().to_vec();
+    fn install_resumed_session(&mut self, session: ReviewSession) -> Result<()> {
         self.session = session;
         let diff_files = std::mem::take(&mut self.diff_files);
         for file in &diff_files {
@@ -1145,8 +1143,10 @@ impl App {
     /// session and resets the commit selector and navigation state.
     ///
     /// `draft_paths` is the saved draft list to layer on the committed diff:
-    /// `Some` uses the selected session's list as-is, `None` adopts the saved
-    /// list of the session this range resolves to.
+    /// `Some` uses the selected session's list as-is. `None` keeps the live
+    /// review's saved drafts when it already covers this exact range, so
+    /// explicit `--file` paths win over a stale session file, and otherwise
+    /// adopts the saved list of the session this range resolves to.
     fn load_commit_range_selection(
         &mut self,
         selected_ids: Vec<String>,
@@ -1157,12 +1157,22 @@ impl App {
             selected_ids.clone(),
             RevisionDiffTarget::CommitList,
         );
-        let saved_drafts = match draft_paths {
-            Some(paths) => paths.to_vec(),
-            None => {
-                Self::load_or_create_commit_range_session(&self.vcs_info, &selected_ids)
-                    .revision_draft_paths
-            }
+        let live_saved_drafts = matches!(
+            &self.diff_source,
+            DiffSource::CommitRange(ids) if ids == &selected_ids
+        )
+        .then(|| self.session.revision_draft_paths.clone())
+        .filter(|paths| !paths.is_empty());
+        let (saved_drafts, adopted_live_drafts) = match draft_paths {
+            Some(paths) => (paths.to_vec(), false),
+            None => match live_saved_drafts {
+                Some(paths) => (paths, true),
+                None => (
+                    Self::load_or_create_commit_range_session(&self.vcs_info, &selected_ids)
+                        .revision_draft_paths,
+                    false,
+                ),
+            },
         };
 
         // Get the diff for the selected commits, then the still-valid drafts.
@@ -1202,7 +1212,13 @@ impl App {
 
         self.save_outgoing_session()?;
         let mut session = Self::load_or_create_commit_range_session(&self.vcs_info, &selected_ids);
-        session.revision_draft_paths = loaded_drafts.clone();
+        let session_existed = crate::persistence::storage::session_path(&session)
+            .ok()
+            .is_some_and(|path| path.exists());
+        let drafts_changed = session.revision_draft_paths != saved_drafts;
+        // Keep skipped saved drafts on the session; `revision_review` holds
+        // only the ones active in this view.
+        session.revision_draft_paths = saved_drafts.clone();
         self.session = session;
 
         // Add files to session
@@ -1210,10 +1226,17 @@ impl App {
             self.session.add_diff_file(file);
         }
         self.reset_persisted_session_tracking()?;
+        if adopted_live_drafts
+            && drafts_changed
+            && session_existed
+            && let Err(e) = self.save_current_session_merging_external()
+        {
+            self.set_warning(format!("Failed to save review session: {e}"));
+        }
 
         // Update app state
         self.diff_files = diff_files;
-        if !self.revision_draft_paths().is_empty() || !loaded_drafts.is_empty() {
+        if !saved_drafts.is_empty() || !self.revision_draft_paths().is_empty() {
             self.diff_watch_reload = None;
         }
         self.revision_review = (!loaded_drafts.is_empty()).then_some(RevisionReview {

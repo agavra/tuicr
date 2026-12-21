@@ -983,6 +983,10 @@ impl App {
     /// diff is skipped and reported as a warning rather than failing the whole
     /// resume. Returns the files, the draft paths that loaded, and one skipped
     /// message per unavailable draft.
+    ///
+    /// Callers keep the saved path list as-is, including skipped drafts, so
+    /// the next resume tries them again and repeats the warning; their stored
+    /// `FileReview` entries and comments stay in the session and export.
     pub(in crate::app) fn append_resumed_revision_drafts(
         diff: Result<Vec<DiffFile>>,
         vcs: &dyn VcsBackend,
@@ -1004,7 +1008,7 @@ impl App {
                 Ok(drafts) => drafts,
                 Err(TuicrError::InvalidInput(_)) => {
                     skipped.push(format!(
-                        "'{}' (no longer an untracked regular file in the checkout)",
+                        "'{}' (no longer an untracked regular file in the checkout; saved comments kept)",
                         path.display()
                     ));
                     continue;
@@ -1019,7 +1023,7 @@ impl App {
                 })
             }) {
                 skipped.push(format!(
-                    "'{}' (overlaps a path in the revision diff)",
+                    "'{}' (overlaps a path in the revision diff; saved comments kept)",
                     path.display()
                 ));
                 continue;

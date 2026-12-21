@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# Regression: resuming a saved `-r <range> --file <draft>` review from the Sessions tab restores the draft file
-# and its comment (UI and export); a draft deleted from disk degrades to a warning instead of disappearing silently.
+# Covers #998: resuming a saved `-r <range> --file <draft>` review from the Sessions tab restores the draft file
+# and its comment (UI and export); a draft deleted from disk is skipped with a warning on every resume, keeps its
+# saved path and comments for export, survives save, and comes back once the file is restored.
 from e2e import Scenario, grep, repos, scenario
 
 
@@ -30,7 +31,8 @@ def main(s: Scenario) -> None:
     assert grep(r"`notes-draft\.txt:1` - Draft review comment", markdown), markdown
     tui.quit()
 
-    # A draft removed from disk is skipped with a warning; the committed diff still resumes.
+    # A draft removed from disk is skipped with a warning, but its saved path,
+    # comment and export stay with the review.
     (repo / "notes-draft.txt").unlink()
     tui = s.start(cwd=repo, keep=True)
     tui.wait_for("Unstaged changes")
@@ -38,6 +40,42 @@ def main(s: Scenario) -> None:
     tui.keys("Enter")
     tui.wait_for("Files · 0/8").wait_for("Skipped saved draft")
     scr = tui.screen()
-    assert "notes-draft.txt" in scr, "missing-draft warning omitted the path:\n" + scr
+    assert "notes-draft.txt" in scr and "saved comments kept" in scr, (
+        "missing-draft warning did not name the path or the kept comments:\n" + scr
+    )
     tui.reject("Draft notes line one")
+    tui.reject("Draft review comment")
+    output = s.dir / "review-skipped.md"
+    tui.cmd(f"file {output}").wait_for("Review written to")
+    markdown = output.read_text()
+    assert grep(r"`notes-draft\.txt:1` - Draft review comment", markdown), markdown
+    tui.save()
+    tui.quit()
+    session = s.session()
+    assert session.get("revision_draft_paths") == ["notes-draft.txt"], session.get("revision_draft_paths")
+    review = session["files"]["notes-draft.txt"]
+    line_comments = review.get("line_comments", {}).get("1", [])
+    assert any(c.get("content") == "Draft review comment" for c in line_comments), review
+
+    # Saving after the skip keeps the warning on the next resume.
+    tui = s.start(cwd=repo, keep=True)
+    tui.wait_for("Unstaged changes")
+    tui.keys("Tab", "Tab").wait_for("1 comments")
+    tui.keys("Enter")
+    tui.wait_for("Files · 0/8").wait_for("Skipped saved draft")
+    tui.quit()
+
+    # Restoring the draft file brings the draft and its comment back.
+    repos.write(repo / "notes-draft.txt", "Draft notes line one\n")
+    tui = s.start(cwd=repo, keep=True)
+    tui.wait_for("Unstaged changes")
+    tui.keys("Tab", "Tab").wait_for("1 comments")
+    tui.keys("Enter")
+    tui.wait_for("Files · 0/9")
+    tui.cursor_on(r"▌ Draft notes line one").wait_for("Draft review comment")
+    tui.reject("Skipped saved draft")
+    output = s.dir / "review-restored.md"
+    tui.cmd(f"file {output}").wait_for("Review written to")
+    markdown = output.read_text()
+    assert grep(r"`notes-draft\.txt:1` - Draft review comment", markdown), markdown
     tui.quit()

@@ -323,8 +323,14 @@ impl App {
 
             let mut session =
                 Self::load_or_create_revision_session(&vcs_info, &commit_ids, revisions);
+            let saved_draft_paths = session.revision_draft_paths.clone();
+            let existing_session_path = crate::persistence::storage::session_path(&session)
+                .ok()
+                .filter(|path| path.exists());
+            let mut explicit_drafts_changed = false;
             let (revision_review, diff_files, draft_warnings) = if !draft_paths.is_empty() {
                 let draft_paths = vcs.resolve_revision_draft_paths(draft_paths)?;
+                explicit_drafts_changed = saved_draft_paths != draft_paths;
                 session.revision_draft_paths = draft_paths.clone();
                 let revision_review = RevisionReview {
                     range: revision_range,
@@ -356,7 +362,8 @@ impl App {
                     &saved_drafts,
                     highlighter,
                 )?;
-                session.revision_draft_paths = loaded_paths.clone();
+                // Keep the saved list (including skipped drafts) on the session;
+                // only the loaded ones are active in this view.
                 let revision_review = RevisionReview {
                     range: revision_range,
                     draft_paths: loaded_paths,
@@ -406,6 +413,15 @@ impl App {
             app.revision_review = Some(revision_review);
 
             app.install_review_commits(review_commits, options.commit_selection)?;
+            // Explicit `--file` paths replace the saved draft list; keep the
+            // existing session file in step so a later resume or selector
+            // confirm reads the live list instead of an older saved one.
+            if explicit_drafts_changed
+                && existing_session_path.is_some()
+                && let Err(e) = app.save_current_session_merging_external()
+            {
+                app.set_warning(format!("Failed to save review session: {e}"));
+            }
             if let Some(warning) = Self::revision_draft_warning(&draft_warnings) {
                 app.set_warning(warning);
             }
