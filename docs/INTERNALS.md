@@ -37,7 +37,7 @@ Subsystem invariants, loaded on demand from `AGENTS.md`. Cross-cutting rules and
 
 ## Startup, themes, syntaxes, update
 
-- `--all-files` keeps the launch directory as its display-path and session root (`App::pristine_repo_root` holds the repository root), but matches `.tuicrignore`/`.gitignore` from the repository root by prepending the launch-directory prefix (`tuicrignore::filter_diff_files_under`), on startup and reload.
+- `--all-files` keeps the launch directory as its display-path and session root (`App::pristine_repo_root` holds the repository root), but matches `.tuicrignore`/`.gitignore` from the repository root by prepending the launch-directory prefix (`tuicrignore::filter_diff_files_under`), on startup, reload, and every local loader/filter (`App::ignore_repo_root`), including a `:sessions` resume over the pristine backend.
 - `src/syntax/mod.rs` translates the ANSI-slot placeholders some bat-compatible Base16 `.tmTheme` files use.
 - `syntax::load_user_syntaxes` adds sibling `syntaxes/*.sublime-syntax` once, before the first `SyntaxHighlighter` exists; an absent/empty dir skips the ~200ms relink.
 - `tuicr update` exits before TUI setup (flow in `src/update/`). `installation::detect_external_manager` (pacman DB ownership, Home Manager generation links under `$XDG_STATE_HOME`, declarative Nix profiles in `/etc/profiles/per-user` and `/run/current-system/sw`) runs before path-based detection. Homebrew core vs tap comes from the keg's `INSTALL_RECEIPT.json`, since the Cellar path is identical for both.
