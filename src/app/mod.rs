@@ -1514,6 +1514,9 @@ pub struct App {
     /// focused file in the diff panel instead of the continuous-scroll
     /// concatenation. Toggled via `:focus` or `<leader>f`.
     pub is_single_file_view: bool,
+    /// Deferred startup snap to the current file after single-file view is
+    /// enabled before the first render measures the viewport width.
+    pub pending_single_file_view_start: bool,
     /// A collapsed file (reviewed, generated, or collapsed with `Space`) whose
     /// body is temporarily expanded after opening a comment from the summary
     /// view. The persisted reviewed marker is left untouched; this is only a

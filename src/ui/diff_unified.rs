@@ -80,22 +80,24 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
         })
         .style(styles::panel_style(&app.theme))
         .border_style(styles::border_style(&app.theme, focused));
+    let inner = block.inner(area);
+
+    // Size the PR-info rows and land a deferred single-file start at the real
+    // width before the title (which names the cursor's file) and rows are built.
+    app.sync_viewport_width(inner.width as usize);
+
     if !frameless {
         block = block
             .title(crate::ui::diff_view::diff_title(app, area.width))
             .title_top(diff_stat_title(app).right_aligned());
     }
 
-    let inner = block.inner(area);
     let comment_width = inner.width.saturating_sub(1) as usize;
     frame.render_widget(block, area);
 
     // Update viewport height for scroll calculations
     app.diff_state.viewport_height = inner.height as usize;
     app.diff_inner_area = Some(inner);
-
-    // Size the PR-info rows (built below) at the real width, not last frame's.
-    app.sync_viewport_width(inner.width as usize);
 
     // Reset comment input annotation offset (will be set if a comment input box is rendered)
     app.comment_input_annotation_offset = None;

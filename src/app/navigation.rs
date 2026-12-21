@@ -1219,6 +1219,12 @@ impl App {
         offset
     }
 
+    pub(in crate::app) fn snap_single_file_view_start(&mut self) {
+        let start = self.calculate_file_scroll_offset(self.diff_state.current_file_idx);
+        self.diff_state.scroll_offset = start;
+        self.diff_state.cursor_line = start;
+    }
+
     pub(in crate::app) fn review_comments_section_height(&self) -> usize {
         // The header line must follow the render gate exactly (multi-file
         // view + non-empty section). See the guards in
@@ -1734,6 +1740,10 @@ impl App {
         if self.diff_state.viewport_width != new_width {
             self.diff_state.viewport_width = new_width;
             self.rebuild_annotations();
+            if self.pending_single_file_view_start {
+                self.pending_single_file_view_start = false;
+                self.snap_single_file_view_start();
+            }
         }
     }
 

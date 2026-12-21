@@ -588,3 +588,88 @@ fn should_reuse_pr_info_rows_until_width_metadata_or_theme_changes() {
     app.session.pr_description_reviewed = false;
     assert!(pr_info_display_lines(&app).len() > 1, "expands again");
 }
+
+fn frame_text(buffer: &ratatui::buffer::Buffer) -> String {
+    (0..buffer.area.height)
+        .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+        .map(|(x, y)| buffer[(x, y)].symbol().to_string())
+        .collect()
+}
+
+#[test]
+fn single_file_view_config_waits_for_measured_width_before_snapping_to_first_file() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut app = build_pr_app();
+    app.pr_info.as_mut().expect("pr info").details.body = "description ".repeat(200);
+    app.diff_state.viewport_width = 0;
+    app.rebuild_annotations();
+
+    // Matches startup config: `single_file_view = true` is applied by
+    // `App::toggle_single_file_view()` before the first render has measured
+    // the viewport width. Wrapped PR-info height at width 0 is far larger
+    // than at the real width, so snapping early scrolls past the first file.
+    app.toggle_single_file_view();
+    assert!(app.pending_single_file_view_start);
+    assert_eq!(app.diff_state.cursor_line, 0);
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+    let buffer = terminal
+        .draw(|frame| crate::ui::render(frame, &mut app))
+        .expect("draw frame")
+        .buffer
+        .clone();
+
+    // The first frame measures the width, lands the snap, and already titles
+    // itself with the file instead of the PR Description the cursor 0 sat on.
+    assert!(!app.pending_single_file_view_start);
+    let expected = app.calculate_file_scroll_offset(0);
+    assert!(
+        expected > 0,
+        "the wrapped description occupies rows above the file"
+    );
+    assert_eq!(app.diff_state.cursor_line, expected);
+    assert_eq!(app.diff_state.scroll_offset, expected);
+    assert!(matches!(
+        app.line_annotations.get(expected),
+        Some(crate::app::AnnotatedLine::BinaryOrEmpty { file_idx: 0 })
+    ));
+    let text = frame_text(&buffer);
+    assert!(text.contains("src/lib.rs"), "{text}");
+    assert!(
+        !text.contains("PR Description"),
+        "stale first-frame title:\n{text}"
+    );
+}
+
+#[test]
+fn single_file_view_config_sole_pane_header_names_first_file_on_first_frame() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut app = build_pr_app();
+    app.pr_info.as_mut().expect("pr info").details.body = "description ".repeat(200);
+    app.show_file_list = false;
+    app.diff_state.viewport_width = 0;
+    app.rebuild_annotations();
+    app.toggle_single_file_view();
+    assert!(app.is_diff_sole_pane(), "the diff is the sole pane");
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+    let buffer = terminal
+        .draw(|frame| crate::ui::render(frame, &mut app))
+        .expect("draw frame")
+        .buffer
+        .clone();
+
+    let header: String = (0..buffer.area.width)
+        .map(|x| buffer[(x, 0)].symbol().to_string())
+        .collect();
+    assert!(
+        header.contains("src/lib.rs"),
+        "first-frame header is not the first file:\n{header}"
+    );
+    assert!(
+        !header.contains("Overview"),
+        "first-frame header still shows the overview:\n{header}"
+    );
+}

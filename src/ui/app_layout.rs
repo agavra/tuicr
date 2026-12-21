@@ -87,12 +87,17 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         .split(frame.area());
 
     let (main, footer) = if show_header {
-        status_bar::render_header(frame, app, chunks[0]);
         (chunks[1], chunks[2])
     } else {
         (chunks[0], chunks[1])
     };
+    // Draw the header after the body: the diff pane measures the viewport width
+    // and can land a deferred single-file start while rendering, and the header
+    // names the cursor's file when the diff is the sole pane.
     render_main_content(frame, app, main);
+    if show_header {
+        status_bar::render_header(frame, app, chunks[0]);
+    }
     if app.shows_status_bar() {
         status_bar::render_status_bar(frame, app, footer);
         status_bar::render_command_completion_popup(frame, app, footer);
