@@ -25,11 +25,11 @@ use crate::review_store::{AddCommentRequest, CommentTarget, add_comment_to_sessi
 use crate::syntax::SyntaxHighlighter;
 use crate::theme::Theme;
 use crate::update::UpdateInfo;
-use crate::vcs::calculate_gap;
 use crate::vcs::{
     ChangeKind, CommitInfo, DiffWhitespaceMode, FileBackend, GitBackendPreference, PrNoopVcs,
     ResolvedRevisionRange, RevisionDiffTarget, VcsBackend, VcsChangeStatus, VcsInfo,
-    WorkingCopyModel, detect_vcs,
+    WorkingCopyModel, detect_vcs, eof_gap_after_hunk, first_new_line_after, first_old_line_after,
+    gap_before_hunk, last_new_line_before, last_old_line_before, offset_after_hunk,
 };
 use crate::word_diff::ChangedRanges;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};

@@ -1369,10 +1369,7 @@ impl App {
                 } else {
                     None
                 };
-                let gap = calculate_gap(
-                    prev_hunk.map(|h| (&h.new_start, &h.new_count)),
-                    hunk.new_start,
-                );
+                let gap = gap_before_hunk(prev_hunk, hunk);
 
                 let gap_id = GapId { file_idx, hunk_idx };
 
@@ -1621,18 +1618,16 @@ impl App {
             // End-of-file gap (not for deleted files)
             if file.status != FileStatus::Deleted
                 && let Some(last_hunk) = file.hunks.last()
+                && let Some(&total) = self.file_line_count_cache.get(&file_idx)
             {
-                let eof_start = last_hunk.new_start + last_hunk.new_count;
-                if let Some(&total) = self.file_line_count_cache.get(&file_idx)
-                    && eof_start <= total
-                {
+                let gap = eof_gap_after_hunk(last_hunk, total);
+                if gap > 0 {
                     let eof_gap_id = GapId {
                         file_idx,
                         hunk_idx: file.hunks.len(),
                     };
                     if let Some(stubs) = self.gap_stubs(&eof_gap_id) {
-                        let gap = (total - eof_start + 1) as usize;
-                        content_lines += self.gap_render_height(&eof_gap_id, gap, stubs);
+                        content_lines += self.gap_render_height(&eof_gap_id, gap as usize, stubs);
                     }
                 }
             }

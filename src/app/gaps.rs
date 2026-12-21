@@ -7,13 +7,8 @@ impl App {
         if gap_id.hunk_idx == file.hunks.len() {
             // End-of-file gap
             let last_hunk = file.hunks.last()?;
-            let start = last_hunk.new_start + last_hunk.new_count;
             let end = *self.file_line_count_cache.get(&gap_id.file_idx)?;
-            if start > end {
-                Some(0)
-            } else {
-                Some(end - start + 1)
-            }
+            Some(eof_gap_after_hunk(last_hunk, end))
         } else {
             let hunk = file.hunks.get(gap_id.hunk_idx)?;
             let prev_hunk = if gap_id.hunk_idx > 0 {
@@ -21,10 +16,7 @@ impl App {
             } else {
                 None
             };
-            Some(calculate_gap(
-                prev_hunk.map(|h| (&h.new_start, &h.new_count)),
-                hunk.new_start,
-            ))
+            Some(gap_before_hunk(prev_hunk, hunk))
         }
     }
 
@@ -47,14 +39,14 @@ impl App {
                 None
             };
             let (start, end) = match side {
-                LineSide::New => match prev_hunk {
-                    None => (1, hunk.new_start.saturating_sub(1)),
-                    Some(p) => (p.new_start + p.new_count, hunk.new_start.saturating_sub(1)),
-                },
-                LineSide::Old => match prev_hunk {
-                    None => (1, hunk.old_start.saturating_sub(1)),
-                    Some(p) => (p.old_start + p.old_count, hunk.old_start.saturating_sub(1)),
-                },
+                LineSide::New => (
+                    prev_hunk.map_or(1, first_new_line_after),
+                    last_new_line_before(hunk),
+                ),
+                LineSide::Old => (
+                    prev_hunk.map_or(1, first_old_line_after),
+                    last_old_line_before(hunk),
+                ),
             };
             if start <= end && target_lineno >= start && target_lineno <= end {
                 return Some(GapId { file_idx, hunk_idx });
@@ -66,14 +58,10 @@ impl App {
             && let Some(&total) = self.file_line_count_cache.get(&file_idx)
         {
             let (start, end) = match side {
-                LineSide::New => (last.new_start + last.new_count, total),
+                LineSide::New => (first_new_line_after(last), total),
                 LineSide::Old => {
-                    let delta = (last.new_start + last.new_count) as i64
-                        - (last.old_start + last.old_count) as i64;
-                    let new_start = last.new_start + last.new_count;
-                    let old_start = (new_start as i64 - delta) as u32;
-                    let old_end = (total as i64 - delta) as u32;
-                    (old_start, old_end)
+                    let old_total = (total as i64 - offset_after_hunk(last)).max(0) as u32;
+                    (first_old_line_after(last), old_total)
                 }
             };
             if start <= end && target_lineno >= start && target_lineno <= end {
@@ -93,9 +81,9 @@ impl App {
     /// A gap beside a collapsed hunk always expands from its open neighbour.
     ///
     /// `expand_gap` operates in new-side coordinates, so an old-side target
-    /// is translated to new-side using the offset that holds across an
-    /// unchanged-context gap: `new - old = hunk.new_start - hunk.old_start`
-    /// where `hunk` is the hunk immediately *after* the gap.
+    /// is translated to new-side using the gap's `new - old` offset: 0 before
+    /// the first hunk, otherwise
+    /// `first_new_line_after(prev) - first_old_line_after(prev)`.
     pub(in crate::app) fn expand_plan_to_reach(
         &self,
         gap_id: &GapId,
@@ -111,9 +99,8 @@ impl App {
             let Some(last) = file.hunks.last() else {
                 return (ExpandDirection::Both, None);
             };
-            let gap_start_new = last.new_start + last.new_count;
-            let offset_new_minus_old =
-                (last.new_start + last.new_count) as i64 - (last.old_start + last.old_count) as i64;
+            let gap_start_new = first_new_line_after(last);
+            let offset_new_minus_old = offset_after_hunk(last);
             let target_new = match side {
                 LineSide::New => target_lineno as i64,
                 LineSide::Old => target_lineno as i64 + offset_new_minus_old,
@@ -130,13 +117,10 @@ impl App {
         } else {
             None
         };
-        let gap_start_new = match prev_hunk {
-            None => 1,
-            Some(p) => p.new_start + p.new_count,
-        };
-        let gap_end_new = hunk.new_start.saturating_sub(1);
+        let gap_start_new = prev_hunk.map_or(1, first_new_line_after);
+        let gap_end_new = last_new_line_before(hunk);
         // offset := new - old, constant across the unchanged context gap
-        let offset_new_minus_old = hunk.new_start as i64 - hunk.old_start as i64;
+        let offset_new_minus_old = prev_hunk.map_or(0i64, offset_after_hunk);
         let target_new = match side {
             LineSide::New => target_lineno as i64,
             LineSide::Old => target_lineno as i64 + offset_new_minus_old,
@@ -188,7 +172,7 @@ impl App {
         if gap_id.hunk_idx == file.hunks.len() {
             // End-of-file gap: starts after last hunk, ends at file end
             let last_hunk = file.hunks.last()?;
-            let start = last_hunk.new_start + last_hunk.new_count;
+            let start = first_new_line_after(last_hunk);
             let end = *self.file_line_count_cache.get(&gap_id.file_idx)?;
             if start > end {
                 None
@@ -202,13 +186,8 @@ impl App {
             } else {
                 None
             };
-            let (start, end) = match prev_hunk {
-                None => (1, hunk.new_start.saturating_sub(1)),
-                Some(prev) => (
-                    prev.new_start + prev.new_count,
-                    hunk.new_start.saturating_sub(1),
-                ),
-            };
+            let start = prev_hunk.map_or(1, first_new_line_after);
+            let end = last_new_line_before(hunk);
             if start > end {
                 None
             } else {
@@ -277,10 +256,7 @@ impl App {
             if gap_id.hunk_idx == 0 {
                 0i64
             } else {
-                let prev = &file.hunks[gap_id.hunk_idx - 1];
-                let old_end = prev.old_start as i64 + prev.old_count as i64;
-                let new_end = prev.new_start as i64 + prev.new_count as i64;
-                new_end - old_end
+                offset_after_hunk(&file.hunks[gap_id.hunk_idx - 1])
             }
         };
 

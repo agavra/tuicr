@@ -2437,3 +2437,436 @@ fn should_stay_on_last_hunk_at_end_of_review_in_single_file_view() {
         app.hunk_header_line(1, 0).unwrap()
     );
 }
+
+// ---- zero-count hunk sides (audit finding T2-4) ---------------------------------------------
+
+fn deletion_hunk(old_start: u32, old_count: u32, new_start: u32) -> DiffHunk {
+    let lines = (0..old_count)
+        .map(|i| DiffLine {
+            origin: LineOrigin::Deletion,
+            content: format!("old line {}", old_start + i),
+            old_lineno: Some(old_start + i),
+            new_lineno: None,
+            raw_content: None,
+            highlighted_spans: None,
+            stage: None,
+        })
+        .collect();
+    DiffHunk {
+        header: format!("@@ -{old_start},{old_count} +{new_start},0 @@"),
+        lines,
+        old_start,
+        old_count,
+        new_start,
+        new_count: 0,
+    }
+}
+
+fn addition_hunk(old_start: u32, new_start: u32, new_count: u32) -> DiffHunk {
+    let lines = (0..new_count)
+        .map(|i| DiffLine {
+            origin: LineOrigin::Addition,
+            content: format!("new line {}", new_start + i),
+            old_lineno: None,
+            new_lineno: Some(new_start + i),
+            raw_content: None,
+            highlighted_spans: None,
+            stage: None,
+        })
+        .collect();
+    DiffHunk {
+        header: format!("@@ -{old_start},0 +{new_start},{new_count} @@"),
+        lines,
+        old_start,
+        old_count: 0,
+        new_start,
+        new_count,
+    }
+}
+
+fn context_hunk(old_start: u32, new_start: u32, count: u32) -> DiffHunk {
+    let lines = (0..count)
+        .map(|i| DiffLine {
+            origin: LineOrigin::Context,
+            content: format!("new line {}", new_start + i),
+            old_lineno: Some(old_start + i),
+            new_lineno: Some(new_start + i),
+            raw_content: None,
+            highlighted_spans: None,
+            stage: None,
+        })
+        .collect();
+    DiffHunk {
+        header: format!("@@ -{old_start},{count} +{new_start},{count} @@"),
+        lines,
+        old_start,
+        old_count: count,
+        new_start,
+        new_count: count,
+    }
+}
+
+#[test]
+fn zero_new_count_deletion_hunk_gaps_use_new_side_coordinates() {
+    // 10-line file with old line 3 deleted under -U0: `@@ -3 +2,0 @@`, new file 9 lines.
+    let file = make_file_with_hunks("a.txt", vec![deletion_hunk(3, 1, 2)]);
+    let mut app = build_app_with_files(vec![file], 9);
+    let pre = GapId {
+        file_idx: 0,
+        hunk_idx: 0,
+    };
+    let eof = GapId {
+        file_idx: 0,
+        hunk_idx: 1,
+    };
+
+    assert_eq!(
+        app.gap_size(&pre),
+        Some(2),
+        "new lines 1..2 precede the deletion"
+    );
+    assert_eq!(
+        app.gap_size(&eof),
+        Some(7),
+        "new lines 3..9 follow the deletion"
+    );
+
+    app.expand_gap(eof.clone(), ExpandDirection::Down, None)
+        .unwrap();
+    let eof_rows: Vec<_> = (0..7)
+        .map(|i| {
+            let line = app.get_expanded_line(&eof, i).expect("EOF row");
+            (line.content.clone(), line.new_lineno, line.old_lineno)
+        })
+        .collect();
+    assert_eq!(
+        eof_rows,
+        (3..=9)
+            .map(|n| (format!("line {n}"), Some(n), Some(n + 1)))
+            .collect::<Vec<_>>()
+    );
+
+    app.expand_gap(pre.clone(), ExpandDirection::Down, None)
+        .unwrap();
+    let pre_rows: Vec<_> = (0..2)
+        .map(|i| {
+            let line = app.get_expanded_line(&pre, i).expect("pre-hunk row");
+            (line.content.clone(), line.new_lineno, line.old_lineno)
+        })
+        .collect();
+    assert_eq!(
+        pre_rows,
+        (1..=2)
+            .map(|n| (format!("line {n}"), Some(n), Some(n)))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn emptied_file_truncated_to_zero_lines_has_no_eof_gap() {
+    // 10-line file truncated to empty: `@@ -1,10 +0,0 @@`, new file has 0 lines.
+    let file = make_file_with_hunks("a.txt", vec![deletion_hunk(1, 10, 0)]);
+    let app = build_app_with_files(vec![file], 0);
+    let pre = GapId {
+        file_idx: 0,
+        hunk_idx: 0,
+    };
+    let eof = GapId {
+        file_idx: 0,
+        hunk_idx: 1,
+    };
+
+    assert_eq!(app.gap_size(&pre), Some(0));
+    assert_eq!(app.gap_size(&eof), Some(0));
+    let has_gap_rows = app.line_annotations.iter().any(|annotation| {
+        matches!(
+            annotation,
+            AnnotatedLine::Expander { .. } | AnnotatedLine::HiddenLines { .. }
+        )
+    });
+    assert!(!has_gap_rows, "no new-side lines exist to expand");
+}
+
+#[test]
+fn zero_new_count_top_of_file_deletion_hunk_expands_all_new_lines() {
+    // Old line 1 deleted under -U0: `@@ -1 +0,0 @@`, new file 9 lines.
+    let file = make_file_with_hunks("a.txt", vec![deletion_hunk(1, 1, 0)]);
+    let mut app = build_app_with_files(vec![file], 9);
+    let pre = GapId {
+        file_idx: 0,
+        hunk_idx: 0,
+    };
+    let eof = GapId {
+        file_idx: 0,
+        hunk_idx: 1,
+    };
+
+    assert_eq!(app.gap_size(&pre), Some(0));
+    assert_eq!(app.gap_size(&eof), Some(9));
+
+    app.expand_gap(eof.clone(), ExpandDirection::Down, None)
+        .unwrap();
+    let first = app.get_expanded_line(&eof, 0).expect("first row");
+    assert_eq!(
+        (first.content.as_str(), first.new_lineno, first.old_lineno),
+        ("line 1", Some(1), Some(2))
+    );
+    let last = app.get_expanded_line(&eof, 8).expect("last row");
+    assert_eq!(
+        (last.content.as_str(), last.new_lineno, last.old_lineno),
+        ("line 9", Some(9), Some(10))
+    );
+    assert!(app.get_expanded_line(&eof, 9).is_none());
+}
+
+#[test]
+fn zero_old_count_addition_hunk_gaps_use_old_side_coordinates() {
+    // 10-line file with a line inserted after old line 2: `@@ -2,0 +3,1 @@`, new file 11 lines.
+    let file = make_file_with_hunks("a.txt", vec![addition_hunk(2, 3, 1)]);
+    let mut app = build_app_with_files(vec![file], 11);
+    let pre = GapId {
+        file_idx: 0,
+        hunk_idx: 0,
+    };
+    let eof = GapId {
+        file_idx: 0,
+        hunk_idx: 1,
+    };
+
+    assert_eq!(
+        app.gap_size(&pre),
+        Some(2),
+        "new lines 1..2 precede the addition"
+    );
+    assert_eq!(
+        app.gap_size(&eof),
+        Some(8),
+        "new lines 4..11 follow the addition"
+    );
+    assert_eq!(
+        app.find_gap_containing_lineno(0, 2, LineSide::Old),
+        Some(pre.clone())
+    );
+    assert_eq!(
+        app.find_gap_containing_lineno(0, 3, LineSide::Old),
+        Some(eof.clone())
+    );
+    assert_eq!(app.find_gap_containing_lineno(0, 11, LineSide::Old), None);
+
+    app.go_to_source_line(2, LineSide::Old);
+    assert!(matches!(
+        app.line_annotations.get(app.diff_state.cursor_line),
+        Some(AnnotatedLine::ExpandedContext { gap_id, .. }) if *gap_id == pre
+    ));
+    let line = app.get_expanded_line(&pre, 1).expect("old line 2 expanded");
+    assert_eq!(
+        (line.content.as_str(), line.new_lineno, line.old_lineno),
+        ("line 2", Some(2), Some(2))
+    );
+}
+
+#[test]
+fn zero_new_count_deletion_hunk_goto_old_eof_line_expands_with_old_offset() {
+    let file = make_file_with_hunks("a.txt", vec![deletion_hunk(3, 1, 2)]);
+    let mut app = build_app_with_files(vec![file], 9);
+    let eof = GapId {
+        file_idx: 0,
+        hunk_idx: 1,
+    };
+
+    app.go_to_source_line(10, LineSide::Old);
+
+    assert_eq!(app.gap_size(&eof), Some(7));
+    let rows: Vec<_> = (0..7)
+        .map(|i| {
+            let line = app.get_expanded_line(&eof, i).expect("EOF row");
+            (line.content.clone(), line.new_lineno, line.old_lineno)
+        })
+        .collect();
+    assert_eq!(
+        rows.last().map(|(c, n, o)| (c.as_str(), *n, *o)),
+        Some(("line 9", Some(9), Some(10)))
+    );
+    match app.line_annotations.get(app.diff_state.cursor_line) {
+        Some(AnnotatedLine::ExpandedContext { gap_id, line_idx }) => {
+            assert_eq!(*gap_id, eof);
+            let line = app.get_expanded_line(gap_id, *line_idx).unwrap();
+            assert_eq!((line.new_lineno, line.old_lineno), (Some(9), Some(10)));
+        }
+        other => panic!("cursor not on expanded EOF context: {other:?}"),
+    }
+}
+
+#[test]
+fn gap_after_zero_new_count_hunk_uses_new_start_plus_one() {
+    // 12-line old file: delete old line 3 (`@@ -3 +2,0 @@`), second hunk old 10..11 -> new 9..10.
+    let file = make_file_with_hunks(
+        "a.txt",
+        vec![deletion_hunk(3, 1, 2), context_hunk(10, 9, 2)],
+    );
+    let mut app = build_app_with_files(vec![file], 11);
+    let between = GapId {
+        file_idx: 0,
+        hunk_idx: 1,
+    };
+    let eof = GapId {
+        file_idx: 0,
+        hunk_idx: 2,
+    };
+
+    assert_eq!(
+        app.gap_size(&between),
+        Some(6),
+        "new lines 3..8 sit between the hunks"
+    );
+    assert_eq!(
+        app.gap_size(&eof),
+        Some(1),
+        "new line 11 follows the second hunk"
+    );
+
+    app.expand_gap(between.clone(), ExpandDirection::Down, None)
+        .unwrap();
+    let rows: Vec<_> = (0..6)
+        .map(|i| {
+            let line = app.get_expanded_line(&between, i).expect("gap row");
+            (line.content.clone(), line.new_lineno, line.old_lineno)
+        })
+        .collect();
+    assert_eq!(
+        rows.first().map(|(c, n, o)| (c.as_str(), *n, *o)),
+        Some(("line 3", Some(3), Some(4)))
+    );
+    assert_eq!(
+        rows.last().map(|(c, n, o)| (c.as_str(), *n, *o)),
+        Some(("line 8", Some(8), Some(9)))
+    );
+}
+
+#[test]
+fn zero_old_count_addition_hunk_old_side_gaps_surround_old_start() {
+    // Old 10-line file: insert 2 lines after old line 2 (`@@ -2,0 +3,2 @@`);
+    // second hunk old 8..9 -> new 10..11. New file has 12 lines.
+    let file = make_file_with_hunks(
+        "a.txt",
+        vec![addition_hunk(2, 3, 2), context_hunk(8, 10, 2)],
+    );
+    let mut app = build_app_with_files(vec![file], 12);
+    let pre = GapId {
+        file_idx: 0,
+        hunk_idx: 0,
+    };
+    let between = GapId {
+        file_idx: 0,
+        hunk_idx: 1,
+    };
+    let eof = GapId {
+        file_idx: 0,
+        hunk_idx: 2,
+    };
+
+    assert_eq!(app.gap_size(&pre), Some(2));
+    assert_eq!(app.gap_size(&between), Some(5));
+    assert_eq!(app.gap_size(&eof), Some(1));
+    assert_eq!(
+        app.find_gap_containing_lineno(0, 2, LineSide::Old),
+        Some(pre)
+    );
+    assert_eq!(
+        app.find_gap_containing_lineno(0, 3, LineSide::Old),
+        Some(between.clone())
+    );
+    assert_eq!(
+        app.find_gap_containing_lineno(0, 10, LineSide::Old),
+        Some(eof)
+    );
+    assert_eq!(app.find_gap_containing_lineno(0, 11, LineSide::Old), None);
+
+    app.go_to_source_line(3, LineSide::Old);
+    let line = app
+        .get_expanded_line(&between, 0)
+        .expect("old line 3 expanded");
+    assert_eq!(
+        (line.content.as_str(), line.new_lineno, line.old_lineno),
+        ("line 5", Some(5), Some(3))
+    );
+    assert!(matches!(
+        app.line_annotations.get(app.diff_state.cursor_line),
+        Some(AnnotatedLine::ExpandedContext { gap_id, .. }) if *gap_id == between
+    ));
+}
+
+#[test]
+fn zero_new_count_deletion_hunk_new_side_gaps_and_jumps() {
+    // 10-line file with old line 3 deleted under -U0: `@@ -3 +2,0 @@`, new file 9 lines.
+    // New line 2 sits in the 2-line pre-gap; new lines 3..9 sit in the 7-line EOF gap.
+    let file = make_file_with_hunks("a.txt", vec![deletion_hunk(3, 1, 2)]);
+    let mut app = build_app_with_files(vec![file], 9);
+    let pre = GapId {
+        file_idx: 0,
+        hunk_idx: 0,
+    };
+    let eof = GapId {
+        file_idx: 0,
+        hunk_idx: 1,
+    };
+
+    assert_eq!(
+        app.find_gap_containing_lineno(0, 1, LineSide::New),
+        Some(pre.clone())
+    );
+    assert_eq!(
+        app.find_gap_containing_lineno(0, 2, LineSide::New),
+        Some(pre.clone())
+    );
+    assert_eq!(
+        app.find_gap_containing_lineno(0, 3, LineSide::New),
+        Some(eof.clone())
+    );
+    assert_eq!(
+        app.find_gap_containing_lineno(0, 9, LineSide::New),
+        Some(eof.clone())
+    );
+    assert_eq!(app.find_gap_containing_lineno(0, 10, LineSide::New), None);
+
+    app.go_to_source_line(2, LineSide::New);
+    match app.line_annotations.get(app.diff_state.cursor_line) {
+        Some(AnnotatedLine::ExpandedContext { gap_id, line_idx }) => {
+            assert_eq!(*gap_id, pre);
+            let line = app.get_expanded_line(gap_id, *line_idx).unwrap();
+            assert_eq!(
+                (line.content.as_str(), line.new_lineno, line.old_lineno),
+                ("line 2", Some(2), Some(2))
+            );
+        }
+        other => panic!("cursor not on expanded pre-gap context: {other:?}"),
+    }
+    assert_eq!(app.expanded_top.get(&pre).map(Vec::len), Some(2));
+    assert!(!app.expanded_top.contains_key(&eof));
+}
+
+#[test]
+fn zero_new_count_deletion_hunk_goto_new_eof_line_expands_with_old_offset() {
+    // Same `@@ -3 +2,0 @@` hunk; new line 3 is the first EOF-gap line (old line 4).
+    let file = make_file_with_hunks("a.txt", vec![deletion_hunk(3, 1, 2)]);
+    let mut app = build_app_with_files(vec![file], 9);
+    let eof = GapId {
+        file_idx: 0,
+        hunk_idx: 1,
+    };
+
+    app.go_to_source_line(3, LineSide::New);
+
+    match app.line_annotations.get(app.diff_state.cursor_line) {
+        Some(AnnotatedLine::ExpandedContext { gap_id, line_idx }) => {
+            assert_eq!(*gap_id, eof);
+            let line = app.get_expanded_line(gap_id, *line_idx).unwrap();
+            assert_eq!(
+                (line.content.as_str(), line.new_lineno, line.old_lineno),
+                ("line 3", Some(3), Some(4))
+            );
+        }
+        other => panic!("cursor not on expanded EOF context: {other:?}"),
+    }
+    assert_eq!(app.expanded_top.get(&eof).map(Vec::len), Some(1));
+}
