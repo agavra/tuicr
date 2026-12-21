@@ -177,11 +177,21 @@ impl App {
             .saturating_sub(self.special_commit_count())
     }
 
+    /// Apply the repository-root ignore rules to `diff_files`. `repo_root` is
+    /// the repository root; `vcs`'s root is the directory display paths are
+    /// relative to (the launch directory for `--all-files` from a subdirectory,
+    /// the repository root otherwise).
     pub(in crate::app) fn filter_ignored_diff_files(
+        vcs: &dyn VcsBackend,
         repo_root: &Path,
         diff_files: Vec<DiffFile>,
     ) -> Vec<DiffFile> {
-        crate::tuicrignore::filter_diff_files(repo_root, diff_files)
+        let prefix = vcs
+            .info()
+            .root_path
+            .strip_prefix(repo_root)
+            .unwrap_or_else(|_| Path::new(""));
+        crate::tuicrignore::filter_diff_files_under(repo_root, prefix, diff_files)
     }
 
     fn filter_by_path(diff_files: Vec<DiffFile>, path: &str) -> Vec<DiffFile> {
@@ -215,7 +225,7 @@ impl App {
             || vcs.get_working_tree_diff(highlighter),
             profile_diff_result,
         )?;
-        let diff_files = Self::filter_ignored_diff_files(repo_root, diff_files);
+        let diff_files = Self::filter_ignored_diff_files(vcs, repo_root, diff_files);
         let diff_files = if let Some(path) = options.path_filter {
             Self::filter_by_path(diff_files, path)
         } else {
@@ -276,7 +286,7 @@ impl App {
             || vcs.get_staged_diff(highlighter),
             profile_diff_result,
         )?;
-        let diff_files = Self::filter_ignored_diff_files(repo_root, diff_files);
+        let diff_files = Self::filter_ignored_diff_files(vcs, repo_root, diff_files);
         let diff_files = if let Some(path) = path_filter {
             Self::filter_by_path(diff_files, path)
         } else {
@@ -304,7 +314,7 @@ impl App {
             )?,
             Err(e) => return Err(e),
         };
-        let diff_files = Self::filter_ignored_diff_files(repo_root, diff_files);
+        let diff_files = Self::filter_ignored_diff_files(vcs, repo_root, diff_files);
         let diff_files = if let Some(path) = path_filter {
             Self::filter_by_path(diff_files, path)
         } else {
@@ -325,7 +335,7 @@ impl App {
             || vcs.get_commit_range_diff(revision_range, highlighter),
             profile_diff_result,
         )?;
-        let diff_files = Self::filter_ignored_diff_files(repo_root, diff_files);
+        let diff_files = Self::filter_ignored_diff_files(vcs, repo_root, diff_files);
         let diff_files = if let Some(path) = path_filter {
             Self::filter_by_path(diff_files, path)
         } else {
@@ -346,7 +356,7 @@ impl App {
             || vcs.get_working_tree_with_range_diff(revision_range, highlighter),
             profile_diff_result,
         )?;
-        let diff_files = Self::filter_ignored_diff_files(repo_root, diff_files);
+        let diff_files = Self::filter_ignored_diff_files(vcs, repo_root, diff_files);
         let diff_files = if let Some(path) = path_filter {
             Self::filter_by_path(diff_files, path)
         } else {
@@ -637,7 +647,7 @@ impl App {
         let highlighter = self.theme.syntax_highlighter();
         let fetched = Self::get_working_tree_diff_with_ignore(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             highlighter,
             self.diff_load_options(),
         );
@@ -659,7 +669,7 @@ impl App {
         let highlighter = self.theme.syntax_highlighter();
         let fetched = Self::get_working_tree_diff_with_ignore(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             highlighter,
             self.diff_load_options(),
         );
@@ -676,7 +686,7 @@ impl App {
         let highlighter = self.theme.syntax_highlighter();
         let fetched = Self::get_staged_diff_with_ignore(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             highlighter,
             self.path_filter.as_deref(),
         );
@@ -693,7 +703,7 @@ impl App {
         let highlighter = self.theme.syntax_highlighter();
         let fetched = Self::get_unstaged_diff_with_ignore(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             highlighter,
             self.path_filter.as_deref(),
         );
@@ -810,7 +820,7 @@ impl App {
         let source = DiffSource::CommitRange(new_ids.clone());
         let diff_files = Self::fetch_diff_files_with_revision_review(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             &source,
             Some(&new_review),
             self.theme.syntax_highlighter(),
@@ -932,12 +942,22 @@ impl App {
         );
         Self::fetch_diff_files_with_revision_review(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             &fetch_source,
             self.revision_review.as_ref(),
             highlighter,
             self.diff_load_options(),
         )
+    }
+
+    /// Repository root whose `.tuicrignore`/`.gitignore` rules filter every
+    /// local diff and status fetch. Only `--all-files` differs from the backend
+    /// root: it displays paths relative to the launch directory but still
+    /// matches rules from the root.
+    pub(in crate::app) fn ignore_repo_root(&self) -> &Path {
+        self.pristine_repo_root
+            .as_deref()
+            .unwrap_or(&self.vcs_info.root_path)
     }
 
     pub(in crate::app) fn revision_draft_paths(&self) -> &[PathBuf] {
@@ -1322,7 +1342,7 @@ impl App {
         );
         Self::changed_diff_files_for_source(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             &fetch_source,
             self.revision_review.as_ref(),
             self.theme.syntax_highlighter(),
@@ -1391,7 +1411,7 @@ impl App {
         let highlighter = self.theme.syntax_highlighter();
         let diff_files = match Self::get_working_tree_with_commits_diff_with_ignore(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             &ResolvedRevisionRange::from_commit_ids(&selected_ids, RevisionDiffTarget::CommitList),
             highlighter,
             self.path_filter.as_deref(),

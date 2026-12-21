@@ -6,13 +6,24 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::model::{DiffFile, FilePatch};
 
-/// Apply `.tuicrignore` rules from the repository root to a diff file set.
-pub fn filter_diff_files(repo_root: &Path, diff_files: Vec<DiffFile>) -> Vec<DiffFile> {
+/// Apply `.tuicrignore` and `.gitignore` rules from the repository root to a
+/// diff file set whose display paths are relative to `prefix`, the directory
+/// inside the repository the review was launched from.
+pub fn filter_diff_files_under(
+    repo_root: &Path,
+    prefix: &Path,
+    diff_files: Vec<DiffFile>,
+) -> Vec<DiffFile> {
     let mut matcher = Matcher::new(repo_root);
     diff_files
         .into_iter()
-        .filter(|file| !matcher.is_ignored(file.display_path()))
+        .filter(|file| !matcher.is_ignored(&prefix.join(file.display_path())))
         .collect()
+}
+
+/// Apply `.tuicrignore` rules from the repository root to a diff file set.
+pub fn filter_diff_files(repo_root: &Path, diff_files: Vec<DiffFile>) -> Vec<DiffFile> {
+    filter_diff_files_under(repo_root, Path::new(""), diff_files)
 }
 
 /// Apply `.tuicrignore` rules from the repository root to raw file patches,
@@ -397,6 +408,50 @@ mod tests {
         let files = vec![make_diff_file("../escape.rs")];
 
         assert_eq!(filter_diff_files(&repo, files).len(), 1);
+    }
+
+    #[test]
+    fn filters_subdirectory_display_paths_with_repository_root_rules() {
+        let dir = tempdir().expect("failed to create temp dir");
+        fs::write(dir.path().join(".tuicrignore"), "src/\n!src/keep.rs\n")
+            .expect("failed to write .tuicrignore");
+
+        let files = vec![
+            make_diff_file("main.rs"),
+            make_diff_file("keep.rs"),
+            make_diff_file("drop.rs"),
+        ];
+
+        let filtered = filter_diff_files_under(dir.path(), Path::new("src"), files);
+        let kept: Vec<String> = filtered
+            .iter()
+            .map(|f| f.display_path().display().to_string())
+            .collect();
+
+        assert_eq!(kept, vec!["keep.rs"]);
+    }
+
+    #[test]
+    fn filters_subdirectory_display_paths_with_parent_and_nested_gitignore() {
+        let dir = tempdir().expect("failed to create temp dir");
+        fs::write(dir.path().join(".gitignore"), "*.log\n").expect("failed to write .gitignore");
+        fs::create_dir(dir.path().join("src")).expect("failed to create src/");
+        fs::write(dir.path().join("src/.gitignore"), "!keep.log\n")
+            .expect("failed to write src/.gitignore");
+
+        let files = vec![
+            make_diff_file("main.rs"),
+            make_diff_file("keep.log"),
+            make_diff_file("drop.log"),
+        ];
+
+        let filtered = filter_diff_files_under(dir.path(), Path::new("src"), files);
+        let kept: Vec<String> = filtered
+            .iter()
+            .map(|f| f.display_path().display().to_string())
+            .collect();
+
+        assert_eq!(kept, vec!["main.rs", "keep.log"]);
     }
 
     #[test]

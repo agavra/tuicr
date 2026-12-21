@@ -1510,6 +1510,9 @@ pub struct App {
     /// `PRISTINE · N files` chip in the status bar and prevents that chip
     /// from showing in the regular `--file <dir>` directory mode.
     pub is_pristine_mode: bool,
+    /// Repository root for `.tuicrignore`/`.gitignore` matching in
+    /// `--all-files` mode, whose backend root is the launch directory.
+    pub pristine_repo_root: Option<PathBuf>,
     /// `true` when single-file view is active. Renders only the currently
     /// focused file in the diff panel instead of the continuous-scroll
     /// concatenation. Toggled via `:focus` or `<leader>f`.
