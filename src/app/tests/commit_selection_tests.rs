@@ -5,6 +5,7 @@ use crate::vcs::traits::VcsType;
 struct DummyVcs {
     info: VcsInfo,
     range_diff: Vec<DiffFile>,
+    draft_diff: Vec<DiffFile>,
 }
 
 impl VcsBackend for DummyVcs {
@@ -22,6 +23,14 @@ impl VcsBackend for DummyVcs {
         _highlighter: &SyntaxHighlighter,
     ) -> Result<Vec<DiffFile>> {
         Ok(self.range_diff.clone())
+    }
+
+    fn load_revision_draft_diff(
+        &self,
+        _paths: &[PathBuf],
+        _highlighter: &SyntaxHighlighter,
+    ) -> Result<Vec<DiffFile>> {
+        Ok(self.draft_diff.clone())
     }
 
     fn fetch_context_lines(
@@ -50,6 +59,14 @@ fn build_app(commit_list: Vec<CommitInfo>) -> App {
 }
 
 fn build_app_with_range_diff(commit_list: Vec<CommitInfo>, range_diff: Vec<DiffFile>) -> App {
+    build_app_with_range_diff_and_drafts(commit_list, range_diff, Vec::new())
+}
+
+fn build_app_with_range_diff_and_drafts(
+    commit_list: Vec<CommitInfo>,
+    range_diff: Vec<DiffFile>,
+    draft_diff: Vec<DiffFile>,
+) -> App {
     let vcs_info = VcsInfo {
         root_path: PathBuf::from("/tmp"),
         head_commit: "head".to_string(),
@@ -67,6 +84,7 @@ fn build_app_with_range_diff(commit_list: Vec<CommitInfo>, range_diff: Vec<DiffF
         Box::new(DummyVcs {
             info: vcs_info.clone(),
             range_diff,
+            draft_diff,
         }),
         vcs_info,
         Theme::dark(),
@@ -1499,5 +1517,70 @@ fn should_keep_hunk_marks_outside_the_narrowed_view_on_reload() {
     assert!(
         app.session.files[&path].reviewed_hunks.contains(&h2_key),
         "a narrowed reload pruned a hunk mark outside the narrowed view"
+    );
+}
+
+/// `-r … --file` drafts are the same on-disk file in every commit selection,
+/// so an edited draft must reconcile against the whole review on a narrowed
+/// reload, unlike commit files whose narrowed diff is only a subset.
+#[test]
+fn should_reconcile_an_edited_draft_on_a_narrowed_reload() {
+    let draft_path = PathBuf::from("notes.md");
+    let draft_v1 = DiffFile {
+        content_hash: 7,
+        ..commit_only_file(&draft_path, vec![one_line_hunk()])
+    };
+    let draft_v2 = DiffFile {
+        content_hash: 8,
+        ..commit_only_file(&draft_path, vec![one_line_hunk()])
+    };
+    let range_file = DiffFile {
+        content_hash: 20,
+        ..commit_only_file(&PathBuf::from("my_file.txt"), vec![one_line_hunk()])
+    };
+    let commit_ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    let mut app = build_app_with_range_diff_and_drafts(
+        vec![normal_commit("c"), normal_commit("b"), normal_commit("a")],
+        vec![range_file],
+        vec![draft_v2.clone()],
+    );
+    app.review_commits = app.commit_list.clone();
+    app.diff_source = DiffSource::CommitRange(commit_ids.clone());
+    app.revision_review = Some(RevisionReview {
+        range: ResolvedRevisionRange::from_owned_commit_ids(
+            commit_ids,
+            RevisionDiffTarget::CommitList,
+        ),
+        draft_paths: vec![draft_path.clone()],
+        spec: None,
+    });
+    app.session.add_diff_file(&draft_v1);
+    app.session
+        .files
+        .get_mut(&draft_path)
+        .expect("draft registered")
+        .mark_reviewed();
+    assert!(app.session.is_file_reviewed(&draft_path));
+
+    app.commit_selection_range = Some((1, 1));
+    let (count, invalidated) = app.reload_diff_files().unwrap();
+
+    assert_eq!(
+        count, 3,
+        "test setup: the narrowed range file, the commit message and the refreshed draft"
+    );
+    assert_eq!(
+        invalidated, 1,
+        "an edited draft must count as changed since last review"
+    );
+    let draft = &app.session.files[&draft_path];
+    assert_eq!(
+        draft.content_hash,
+        Some(draft_v2.content_hash),
+        "a narrowed reload kept the old draft content hash"
+    );
+    assert!(
+        !draft.reviewed,
+        "a narrowed reload kept the edited draft marked reviewed"
     );
 }

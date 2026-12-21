@@ -1263,8 +1263,12 @@ impl App {
         // Hunk marks are preserved rather than pruned, for the same reason
         // `reload_pr_inline_selection` preserves them: a narrowed selection is
         // a partial view of a wider review, and hunks it does not show are
-        // still reviewed in that wider scope.
-        Self::register_diff_files(&mut self.session, &self.diff_files, true);
+        // still reviewed in that wider scope. Drafts are the exception: they
+        // are the same on-disk file in every selection and still reconcile.
+        let draft_paths = self.revision_draft_paths().to_vec();
+        for file in &self.diff_files {
+            Self::register_diff_file(&mut self.session, &draft_paths, file, true);
+        }
 
         // Reset navigation, rebuild file tree + annotations
         self.reset_diff_state();

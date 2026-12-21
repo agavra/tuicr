@@ -772,6 +772,56 @@ fn should_keep_whole_review_scope_when_a_narrowed_watch_diff_lands_after_reancho
     assert_eq!(app.session.reviewed_count(), 0);
 }
 
+/// A `tuicr -w` review (staged + unstaged) fills the commit pane from history,
+/// and `)` narrows the selection. The watch worker still fetches the whole
+/// worktree source there, because `narrowed_fetch_source` only narrows
+/// commit-range sources. The landed diff is whole-review content, so a real
+/// worktree edit must reconcile instead of being kept out as a partial view.
+#[test]
+fn should_reconcile_a_full_worktree_watch_diff_when_the_commit_pane_is_narrowed() {
+    let whole = make_diff_file("a.rs", 1);
+    let edited = make_diff_file("a.rs", 9);
+    let source = DiffSource::StagedAndUnstaged;
+    let mut app = build_app(vec![whole], source.clone());
+    app.review_commits = vec![watch_commit("c2"), watch_commit("c1")];
+    app.commit_list = app.review_commits.clone();
+    app.commit_selection_range = Some((1, 1));
+    app.toggle_reviewed_for_file_idx(0, false);
+    assert_eq!(app.session.reviewed_count(), 1);
+
+    let request = DiffWatchReloadRequest {
+        diff_source: source,
+        commit_selection_range: Some((1, 1)),
+    };
+    let redraw = deliver(
+        &mut app,
+        request.clone(),
+        DiffWatchReloadEvent::Done {
+            request,
+            result: Ok(Some(vec![edited.clone()])),
+            change_status: None,
+            commits: None,
+        },
+    );
+
+    assert!(redraw);
+    let review = &app.session.files[&PathBuf::from("a.rs")];
+    assert_eq!(
+        review.content_hash,
+        Some(edited.content_hash),
+        "a full worktree watch fetch kept the stale whole-review content hash"
+    );
+    assert!(
+        !review.reviewed,
+        "a real worktree edit kept the stale reviewed mark"
+    );
+    assert_eq!(app.session.reviewed_count(), 0);
+    assert_eq!(
+        app.message.as_ref().map(|m| m.content.as_str()),
+        Some("Reloaded 2 files, 1 changed since last review")
+    );
+}
+
 /// Hunk-level marks are the other way a file gets marked reviewed, and they
 /// are keyed by hunk content rather than by position. An edited hunk
 /// produces a different key, so the stale one is dropped; an untouched hunk
