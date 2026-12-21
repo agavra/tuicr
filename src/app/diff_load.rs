@@ -978,6 +978,114 @@ impl App {
         Ok(files)
     }
 
+    /// Like [`Self::append_revision_drafts`], for drafts saved with a review:
+    /// a draft that was deleted, became tracked, or now overlaps the revision
+    /// diff is skipped and reported as a warning rather than failing the whole
+    /// resume. Returns the files, the draft paths that loaded, and one skipped
+    /// message per unavailable draft.
+    ///
+    /// Callers keep the saved path list as-is, including skipped drafts, so
+    /// the next resume tries them again and repeats the warning; their stored
+    /// `FileReview` entries and comments stay in the session and export.
+    pub(in crate::app) fn append_resumed_revision_drafts(
+        diff: Result<Vec<DiffFile>>,
+        vcs: &dyn VcsBackend,
+        draft_paths: &[PathBuf],
+        highlighter: &SyntaxHighlighter,
+    ) -> Result<(Vec<DiffFile>, Vec<PathBuf>, Vec<String>)> {
+        if draft_paths.is_empty() {
+            return Ok((diff?, Vec::new(), Vec::new()));
+        }
+        let mut files = match diff {
+            Err(TuicrError::NoChanges) => Vec::new(),
+            other => other?,
+        };
+        let mut loaded_paths = Vec::new();
+        let mut skipped = Vec::new();
+        for path in draft_paths {
+            let drafts = match vcs.load_revision_draft_diff(std::slice::from_ref(path), highlighter)
+            {
+                Ok(drafts) => drafts,
+                Err(TuicrError::InvalidInput(_)) => {
+                    skipped.push(format!(
+                        "'{}' (no longer an untracked regular file in the checkout; saved comments kept)",
+                        path.display()
+                    ));
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            if drafts.iter().any(|draft| {
+                let draft_path = draft.display_path();
+                files.iter().any(|file| {
+                    file.old_path.as_ref() == Some(draft_path)
+                        || file.new_path.as_ref() == Some(draft_path)
+                })
+            }) {
+                skipped.push(format!(
+                    "'{}' (overlaps a path in the revision diff; saved comments kept)",
+                    path.display()
+                ));
+                continue;
+            }
+            loaded_paths.push(path.clone());
+            files.extend(drafts);
+        }
+        Ok((files, loaded_paths, skipped))
+    }
+
+    /// Record saved drafts that an explicit `--file` list stopped naming.
+    /// Paths the active list names again leave the replaced list so their
+    /// stored review is live again.
+    pub(in crate::app) fn update_replaced_revision_drafts(
+        replaced: &mut Vec<PathBuf>,
+        saved: &[PathBuf],
+        active: &[PathBuf],
+    ) {
+        for path in saved {
+            if !active.contains(path) && !replaced.contains(path) {
+                replaced.push(path.clone());
+            }
+        }
+        replaced.retain(|path| !active.contains(path));
+    }
+
+    /// Status-line warning for saved drafts skipped by
+    /// [`Self::append_resumed_revision_drafts`] and drafts an explicit
+    /// `--file` list replaced (whose stored comments remain in the session).
+    pub(in crate::app) fn revision_draft_warning(
+        skipped: &[String],
+        replaced: &[PathBuf],
+    ) -> Option<String> {
+        let skipped = match skipped {
+            [] => None,
+            [only] => Some(format!("Skipped saved draft {only}")),
+            many => Some(format!(
+                "Skipped {} saved drafts: {}",
+                many.len(),
+                many.join(", ")
+            )),
+        };
+        let replaced = match replaced {
+            [] => None,
+            [only] => Some(format!(
+                "Replaced saved draft '{}' (saved comments remain in the session and export)",
+                only.display()
+            )),
+            many => Some(format!(
+                "Replaced saved drafts {} (saved comments remain in the session and export)",
+                many.iter()
+                    .map(|path| format!("'{}'", path.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        };
+        match (skipped, replaced) {
+            (Some(skipped), Some(replaced)) => Some(format!("{skipped}; {replaced}")),
+            (skipped, replaced) => skipped.or(replaced),
+        }
+    }
+
     pub(in crate::app) fn fetch_diff_files_with_revision_review(
         vcs: &dyn VcsBackend,
         root: &Path,
@@ -2656,6 +2764,49 @@ mod tests {
                 .map(|file| !file.hunks.is_empty())
                 .unwrap_or(false),
             "watch reload must keep the rs=false override"
+        );
+    }
+
+    #[test]
+    fn should_track_replaced_drafts_and_forget_reactivated_ones() {
+        let mut replaced = Vec::new();
+        App::update_replaced_revision_drafts(
+            &mut replaced,
+            &[PathBuf::from("alpha.txt"), PathBuf::from("beta.txt")],
+            &[PathBuf::from("beta.txt"), PathBuf::from("gamma.txt")],
+        );
+        assert_eq!(replaced, [PathBuf::from("alpha.txt")]);
+
+        App::update_replaced_revision_drafts(
+            &mut replaced,
+            &[PathBuf::from("beta.txt"), PathBuf::from("gamma.txt")],
+            &[PathBuf::from("alpha.txt")],
+        );
+        assert_eq!(
+            replaced,
+            [PathBuf::from("beta.txt"), PathBuf::from("gamma.txt")],
+            "active alpha leaves the replaced list; newly replaced beta/gamma join it"
+        );
+    }
+
+    #[test]
+    fn should_warn_about_replaced_drafts_with_or_without_skipped_ones() {
+        let replaced = vec![PathBuf::from("alpha.txt")];
+        assert_eq!(
+            App::revision_draft_warning(&[], &replaced).as_deref(),
+            Some(
+                "Replaced saved draft 'alpha.txt' (saved comments remain in the session and export)"
+            )
+        );
+        let combined =
+            App::revision_draft_warning(&["'gone.txt' (missing)".to_string()], &replaced)
+                .expect("combined warning");
+        assert!(
+            combined.contains("Skipped saved draft 'gone.txt' (missing)")
+                && combined.contains(
+                    "Replaced saved draft 'alpha.txt' (saved comments remain in the session and export)"
+                ),
+            "unexpected combined warning: {combined}"
         );
     }
 }

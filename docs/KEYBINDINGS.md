@@ -468,7 +468,13 @@ The Sessions tab lists saved reviews for the current checkout, so you can pick o
 instead of retyping the commit range it was opened with. Rows show the review target,
 comment count, reviewed files, and age. Reviews with no comments and no reviewed files
 are omitted; press `a` to show them. Selecting a saved PR review re-fetches it from the
-forge, the same as opening it from the Pull Requests tab.
+forge, the same as opening it from the Pull Requests tab. A saved `-r --file` review
+restores its draft files too; a draft that has since been deleted, become tracked, or
+overlaps the range diff is skipped with a warning on each resume, and its saved path and
+comments stay with the review until the file is back. Opening the range with explicit
+`--file` paths replaces the saved draft list with those live paths; the replaced
+draft's saved comments stay in the session and export, and each open or resume warns
+that they remain.
 
 Opening a different local target (a commit selection on the Local tab, or a saved review
 on the Sessions tab) first saves the review on screen, so its unsaved marks and comments

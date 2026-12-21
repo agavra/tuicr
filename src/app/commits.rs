@@ -546,7 +546,7 @@ impl App {
                     return Ok(());
                 };
                 let ordered_ids = commits.iter().map(|c| c.id.clone()).collect();
-                self.load_commit_range_selection(ordered_ids, commits)
+                self.load_commit_range_selection(ordered_ids, commits, Some(&session))
             }
             SessionDiffSource::WorkingTree => self.load_working_tree_selection(),
             SessionDiffSource::Unstaged => self.load_unstaged_selection(false),
@@ -1130,51 +1130,141 @@ impl App {
             return self.load_unstaged_selection(true).map(|_| ());
         }
 
-        self.load_commit_range_selection(selected_ids, selected_commits)
+        self.load_commit_range_selection(selected_ids, selected_commits, None)
             .map(|_| ())
     }
 
     /// Load a commit-range review from ids ordered oldest-to-newest, together
     /// with the commit rows that produced them. Installs the matching persisted
     /// session and resets the commit selector and navigation state.
+    ///
+    /// `saved_session` is the Sessions row being resumed; `None` for Local
+    /// selector confirms, which keep the live review's saved drafts when it
+    /// already covers this exact range, so explicit `--file` paths win over a
+    /// stale session file, and otherwise adopt the saved list of the session
+    /// this range resolves to.
     fn load_commit_range_selection(
         &mut self,
         selected_ids: Vec<String>,
         selected_commits: Vec<CommitInfo>,
+        saved_session: Option<&ReviewSession>,
     ) -> Result<bool> {
-        // Get the diff for the selected commits
-        let highlighter = self.theme.syntax_highlighter();
-        let diff_files = match Self::get_commit_range_diff_with_ignore(
-            self.vcs.as_ref(),
-            &self.vcs_info.root_path,
-            &ResolvedRevisionRange::from_commit_ids(&selected_ids, RevisionDiffTarget::CommitList),
-            highlighter,
-            self.path_filter.as_deref(),
-        ) {
-            Ok(diff_files) => diff_files,
-            Err(TuicrError::NoChanges) => {
-                self.set_message("No changes in selected commits");
-                return Ok(false);
-            }
-            Err(e) => return Err(e),
+        let range = ResolvedRevisionRange::from_owned_commit_ids(
+            selected_ids.clone(),
+            RevisionDiffTarget::CommitList,
+        );
+        let live_saved_drafts = matches!(
+            &self.diff_source,
+            DiffSource::CommitRange(ids) if ids == &selected_ids
+        )
+        .then(|| {
+            (
+                self.session.revision_draft_paths.clone(),
+                self.session.revision_replaced_draft_paths.clone(),
+            )
+        })
+        .filter(|(paths, _)| !paths.is_empty());
+        let (saved_drafts, mut replaced_drafts, adopted_live_drafts) = match saved_session {
+            Some(session) => (
+                session.revision_draft_paths.clone(),
+                session.revision_replaced_draft_paths.clone(),
+                false,
+            ),
+            None => match live_saved_drafts {
+                Some((paths, replaced)) => (paths, replaced, true),
+                None => {
+                    let session =
+                        Self::load_or_create_commit_range_session(&self.vcs_info, &selected_ids);
+                    (
+                        session.revision_draft_paths,
+                        session.revision_replaced_draft_paths,
+                        false,
+                    )
+                }
+            },
         };
 
+        // Get the diff for the selected commits, then the still-valid drafts.
+        let highlighter = self.theme.syntax_highlighter();
+        let committed = Self::get_commit_range_diff_with_ignore(
+            self.vcs.as_ref(),
+            &self.vcs_info.root_path,
+            &range,
+            highlighter,
+            self.path_filter.as_deref(),
+        );
+        let (diff_files, loaded_drafts, skipped_drafts) = if saved_drafts.is_empty() {
+            match committed {
+                Ok(diff_files) => (diff_files, Vec::new(), Vec::new()),
+                Err(TuicrError::NoChanges) => {
+                    self.set_message("No changes in selected commits");
+                    return Ok(false);
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            Self::append_resumed_revision_drafts(
+                committed,
+                self.vcs.as_ref(),
+                &saved_drafts,
+                highlighter,
+            )?
+        };
+        if diff_files.is_empty() {
+            if let Some(warning) = Self::revision_draft_warning(&skipped_drafts, &replaced_drafts) {
+                self.set_warning(warning);
+            } else {
+                self.set_message("No changes in selected commits");
+            }
+            return Ok(false);
+        }
+
         self.save_outgoing_session()?;
-        self.session = Self::load_or_create_commit_range_session(&self.vcs_info, &selected_ids);
+        let mut session = Self::load_or_create_commit_range_session(&self.vcs_info, &selected_ids);
+        let session_existed = crate::persistence::storage::session_path(&session)
+            .ok()
+            .is_some_and(|path| path.exists());
+        let stale_saved_drafts = session.revision_draft_paths.clone();
+        let stale_replaced_drafts = session.revision_replaced_draft_paths.clone();
+        let drafts_changed = stale_saved_drafts != saved_drafts;
+        if saved_session.is_none() {
+            Self::update_replaced_revision_drafts(
+                &mut replaced_drafts,
+                &stale_saved_drafts,
+                &saved_drafts,
+            );
+        }
+        let replaced_changed = replaced_drafts != stale_replaced_drafts;
+        // Keep skipped saved drafts and replaced drafts on the session;
+        // `revision_review` holds only the drafts active in this view.
+        session.revision_draft_paths = saved_drafts.clone();
+        session.revision_replaced_draft_paths = replaced_drafts.clone();
+        self.session = session;
 
         // Add files to session
         for file in &diff_files {
             self.session.add_diff_file(file);
         }
         self.reset_persisted_session_tracking()?;
+        if adopted_live_drafts
+            && (drafts_changed || replaced_changed)
+            && session_existed
+            && let Err(e) = self.save_current_session_merging_external()
+        {
+            self.set_warning(format!("Failed to save review session: {e}"));
+        }
 
         // Update app state
         self.diff_files = diff_files;
-        if !self.revision_draft_paths().is_empty() {
+        if !saved_drafts.is_empty() || !self.revision_draft_paths().is_empty() {
             self.diff_watch_reload = None;
         }
+        self.revision_review = (!loaded_drafts.is_empty()).then_some(RevisionReview {
+            range,
+            draft_paths: loaded_drafts,
+            spec: None,
+        });
         self.diff_source = DiffSource::CommitRange(selected_ids);
-        self.revision_review = None;
         self.input_mode = InputMode::Normal;
 
         // Reset navigation state
@@ -1184,6 +1274,9 @@ impl App {
         // Newest-first display order
         let review_commits = selected_commits.into_iter().rev().collect();
         self.install_review_commits(review_commits, self.commit_selection_start)?;
+        if let Some(warning) = Self::revision_draft_warning(&skipped_drafts, &replaced_drafts) {
+            self.set_warning(warning);
+        }
         Ok(true)
     }
 

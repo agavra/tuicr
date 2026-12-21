@@ -12,7 +12,7 @@ use crate::handler::{
 use crate::input::Action;
 use crate::model::FileStatus;
 use crate::review_store::{SessionKind, SessionSummary};
-use crate::vcs::traits::{ResolvedRevisionRange, VcsType};
+use crate::vcs::traits::{ResolvedRevisionRange, RevisionDiffTarget, VcsType};
 use std::sync::{Arc, Mutex};
 
 /// Redirects persisted-session storage to a temp dir for the current thread.
@@ -43,11 +43,13 @@ struct VcsCalls {
     unstaged: usize,
     staged: usize,
     unstaged_changes: bool,
+    draft_loads: Vec<Vec<PathBuf>>,
 }
 
 struct RecordingVcs {
     info: VcsInfo,
     commits: Vec<CommitInfo>,
+    drafts: Vec<DiffFile>,
     calls: Arc<Mutex<VcsCalls>>,
 }
 
@@ -127,6 +129,31 @@ impl VcsBackend for RecordingVcs {
         Ok(vec![diff_file("ranged.py")])
     }
 
+    fn supports_revision_drafts(&self) -> bool {
+        true
+    }
+
+    fn load_revision_draft_diff(
+        &self,
+        paths: &[PathBuf],
+        _highlighter: &SyntaxHighlighter,
+    ) -> Result<Vec<DiffFile>> {
+        self.calls.lock().unwrap().draft_loads.push(paths.to_vec());
+        let mut files = Vec::new();
+        for path in paths {
+            match self.drafts.iter().find(|file| file.display_path() == path) {
+                Some(file) => files.push(file.clone()),
+                None => {
+                    return Err(TuicrError::InvalidInput(format!(
+                        "Draft file '{}': expected an untracked file in the Git checkout",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        Ok(files)
+    }
+
     fn fetch_context_lines(
         &self,
         _file_path: &Path,
@@ -161,6 +188,15 @@ fn diff_file(path: &str) -> DiffFile {
     }
 }
 
+fn draft_file(path: &str) -> DiffFile {
+    DiffFile {
+        old_path: None,
+        new_path: Some(PathBuf::from(path)),
+        status: FileStatus::Added,
+        ..diff_file(path)
+    }
+}
+
 fn commit(id: &str) -> CommitInfo {
     CommitInfo {
         id: id.to_string(),
@@ -175,6 +211,13 @@ fn commit(id: &str) -> CommitInfo {
 
 /// App over `commits` (newest-first, as the selector displays them).
 fn build_app(commits: Vec<CommitInfo>) -> (App, Arc<Mutex<VcsCalls>>) {
+    build_app_with_drafts(commits, Vec::new())
+}
+
+fn build_app_with_drafts(
+    commits: Vec<CommitInfo>,
+    drafts: Vec<DiffFile>,
+) -> (App, Arc<Mutex<VcsCalls>>) {
     let vcs_info = VcsInfo {
         root_path: PathBuf::from("/tmp"),
         head_commit: commits.first().map(|c| c.id.clone()).unwrap_or_default(),
@@ -192,6 +235,7 @@ fn build_app(commits: Vec<CommitInfo>) -> (App, Arc<Mutex<VcsCalls>>) {
         Box::new(RecordingVcs {
             info: vcs_info.clone(),
             commits: commits.clone(),
+            drafts,
             calls: Arc::clone(&calls),
         }),
         vcs_info,
@@ -266,6 +310,358 @@ fn should_pass_stored_commit_order_through_unchanged_when_resuming() {
             "ccc".to_string()
         ]),
         "resume must not reverse the stored range"
+    );
+}
+
+#[test]
+fn should_restore_saved_draft_files_when_resuming_a_range_session() {
+    // given a saved `-r … --file` review whose draft is still on disk
+    let _reviews = TestReviewsDir::new();
+    let (mut app, calls) = build_app_with_drafts(
+        vec![commit("ccc"), commit("bbb"), commit("aaa")],
+        vec![draft_file("notes-draft.txt")],
+    );
+    let mut saved = range_session(&["aaa", "bbb", "ccc"], Some("main"));
+    saved.revision_draft_paths = vec![PathBuf::from("notes-draft.txt")];
+    stage_session(&mut app, saved);
+
+    // when resumed through the production entry point
+    app.sessions_tab_select().expect("resume should succeed");
+
+    // then the draft file and its path are back alongside the committed diff
+    let paths: Vec<PathBuf> = app
+        .diff_files
+        .iter()
+        .map(|file| file.display_path().clone())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![PathBuf::from("ranged.py"), PathBuf::from("notes-draft.txt")]
+    );
+    assert_eq!(
+        app.revision_draft_paths(),
+        [PathBuf::from("notes-draft.txt")]
+    );
+    assert_eq!(
+        app.session.revision_draft_paths,
+        [PathBuf::from("notes-draft.txt")]
+    );
+    assert_eq!(
+        calls.lock().unwrap().draft_loads,
+        vec![vec![PathBuf::from("notes-draft.txt")]]
+    );
+    // Comments on a restored draft stay unscoped across commit selections.
+    app.commit_selection_range = Some((1, 1));
+    assert_eq!(
+        app.commit_id_for_new_comment_on(Path::new("notes-draft.txt")),
+        None
+    );
+}
+
+#[test]
+fn should_keep_other_drafts_and_warn_when_a_saved_draft_is_gone() {
+    // given a saved review with one draft that vanished (and had a comment)
+    // and one still present
+    let _reviews = TestReviewsDir::new();
+    let (mut app, _calls) = build_app_with_drafts(
+        vec![commit("ccc"), commit("bbb"), commit("aaa")],
+        vec![draft_file("notes-draft.txt")],
+    );
+    let mut saved = range_session(&["aaa", "bbb", "ccc"], Some("main"));
+    saved.revision_draft_paths = vec![
+        PathBuf::from("gone-draft.txt"),
+        PathBuf::from("notes-draft.txt"),
+    ];
+    saved.add_diff_file(&draft_file("gone-draft.txt"));
+    saved
+        .get_file_mut(&PathBuf::from("gone-draft.txt"))
+        .expect("gone draft registered")
+        .add_file_comment(crate::model::Comment::new(
+            "Gone draft comment".to_string(),
+            crate::model::CommentType::default(),
+            None,
+        ));
+    stage_session(&mut app, saved);
+
+    // when resumed
+    app.sessions_tab_select().expect("resume should succeed");
+
+    // then only the valid draft is active, the missing path stays saved with
+    // its stored comment, and the warning explains that comments are kept
+    let paths: Vec<PathBuf> = app
+        .diff_files
+        .iter()
+        .map(|file| file.display_path().clone())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![PathBuf::from("ranged.py"), PathBuf::from("notes-draft.txt")]
+    );
+    assert_eq!(
+        app.revision_draft_paths(),
+        [PathBuf::from("notes-draft.txt")]
+    );
+    assert_eq!(
+        app.session.revision_draft_paths,
+        [
+            PathBuf::from("gone-draft.txt"),
+            PathBuf::from("notes-draft.txt")
+        ]
+    );
+    assert_eq!(
+        app.session.files[Path::new("gone-draft.txt")].comment_count(),
+        1
+    );
+    let message = app
+        .message
+        .as_ref()
+        .expect("expected a missing-draft warning");
+    assert_eq!(message.message_type, MessageType::Warning);
+    assert!(
+        message.content.contains("Skipped saved draft")
+            && message.content.contains("gone-draft.txt")
+            && message.content.contains("saved comments kept"),
+        "unexpected warning: {:?}",
+        message.content
+    );
+}
+
+#[test]
+fn should_keep_skipped_saved_draft_on_save_and_restore_it_when_available() {
+    // given a saved review whose missing draft was resumed, warned and saved
+    let _reviews = TestReviewsDir::new();
+    let (mut app, _calls) = build_app_with_drafts(
+        vec![commit("ccc"), commit("bbb"), commit("aaa")],
+        vec![draft_file("notes-draft.txt")],
+    );
+    let mut saved = range_session(&["aaa", "bbb", "ccc"], Some("main"));
+    saved.revision_draft_paths = vec![
+        PathBuf::from("gone-draft.txt"),
+        PathBuf::from("notes-draft.txt"),
+    ];
+    saved.add_diff_file(&draft_file("gone-draft.txt"));
+    saved
+        .get_file_mut(&PathBuf::from("gone-draft.txt"))
+        .expect("gone draft registered")
+        .add_file_comment(crate::model::Comment::new(
+            "Gone draft comment".to_string(),
+            crate::model::CommentType::default(),
+            None,
+        ));
+    stage_session(&mut app, saved);
+    app.sessions_tab_select().expect("resume should succeed");
+    app.save_current_session_merging_external()
+        .expect("save skipped review");
+
+    let scene_path = app.session_path.clone().expect("session path");
+    let disk = crate::persistence::storage::load_session(&scene_path).expect("load saved");
+    assert_eq!(
+        disk.revision_draft_paths,
+        [
+            PathBuf::from("gone-draft.txt"),
+            PathBuf::from("notes-draft.txt")
+        ]
+    );
+    assert_eq!(disk.files[Path::new("gone-draft.txt")].comment_count(), 1);
+
+    // when the skipped draft is back on disk and the review is resumed again
+    let (mut restored, _calls) = build_app_with_drafts(
+        vec![commit("ccc"), commit("bbb"), commit("aaa")],
+        vec![draft_file("gone-draft.txt"), draft_file("notes-draft.txt")],
+    );
+    stage_session(&mut restored, disk);
+    restored.sessions_tab_select().expect("resume restored");
+
+    // then every saved draft loads again with its comment and no warning
+    let paths: Vec<PathBuf> = restored
+        .diff_files
+        .iter()
+        .map(|file| file.display_path().clone())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            PathBuf::from("ranged.py"),
+            PathBuf::from("gone-draft.txt"),
+            PathBuf::from("notes-draft.txt")
+        ]
+    );
+    assert_eq!(
+        restored.session.revision_draft_paths,
+        [
+            PathBuf::from("gone-draft.txt"),
+            PathBuf::from("notes-draft.txt")
+        ]
+    );
+    assert_eq!(
+        restored.session.files[Path::new("gone-draft.txt")].comment_count(),
+        1
+    );
+    assert!(
+        restored
+            .message
+            .as_ref()
+            .is_none_or(|message| message.message_type != MessageType::Warning),
+        "unexpected warning once the draft was back: {:?}",
+        restored.message
+    );
+}
+
+#[test]
+fn should_keep_live_explicit_drafts_when_confirming_the_same_range() {
+    // given a range review saved with alpha.txt whose live view names beta.txt
+    // (as reopening `-r … --file beta.txt` does) before the session is saved
+    let _reviews = TestReviewsDir::new();
+    let (mut app, calls) = build_app_with_drafts(
+        vec![commit("ccc"), commit("bbb"), commit("aaa")],
+        vec![draft_file("alpha.txt"), draft_file("beta.txt")],
+    );
+    let mut saved = range_session(&["aaa", "bbb", "ccc"], Some("main"));
+    saved.revision_draft_paths = vec![PathBuf::from("alpha.txt")];
+    saved.add_diff_file(&draft_file("alpha.txt"));
+    saved
+        .get_file_mut(&PathBuf::from("alpha.txt"))
+        .expect("alpha draft registered")
+        .add_file_comment(crate::model::Comment::new(
+            "Alpha comment".to_string(),
+            crate::model::CommentType::default(),
+            None,
+        ));
+    stage_session(&mut app, saved);
+    app.sessions_tab_select().expect("resume range");
+    let session_path = app.session_path.clone().expect("session path");
+
+    app.session.revision_draft_paths = vec![PathBuf::from("beta.txt")];
+    app.session.revision_replaced_draft_paths = vec![PathBuf::from("alpha.txt")];
+    app.revision_review = Some(RevisionReview {
+        range: ResolvedRevisionRange::from_owned_commit_ids(
+            vec!["aaa".to_string(), "bbb".to_string(), "ccc".to_string()],
+            RevisionDiffTarget::CommitList,
+        ),
+        draft_paths: vec![PathBuf::from("beta.txt")],
+        spec: None,
+    });
+    assert_eq!(
+        crate::persistence::storage::load_session(&session_path)
+            .expect("load stale session")
+            .revision_draft_paths,
+        [PathBuf::from("alpha.txt")]
+    );
+
+    // when the same commits are confirmed from the Local commit selector
+    app.commit_list = vec![commit("ccc"), commit("bbb"), commit("aaa")];
+    app.commit_list_cursor = 0;
+    app.commit_selection_range = Some((0, 2));
+    app.confirm_commit_selection().expect("confirm range");
+
+    // then the live explicit draft stays active and the session file catches up
+    let paths: Vec<PathBuf> = app
+        .diff_files
+        .iter()
+        .map(|file| file.display_path().clone())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![PathBuf::from("ranged.py"), PathBuf::from("beta.txt")]
+    );
+    assert_eq!(app.revision_draft_paths(), [PathBuf::from("beta.txt")]);
+    assert_eq!(
+        app.session.revision_draft_paths,
+        [PathBuf::from("beta.txt")]
+    );
+    assert_eq!(
+        app.session.revision_replaced_draft_paths,
+        [PathBuf::from("alpha.txt")]
+    );
+    assert_eq!(
+        app.session.files[Path::new("alpha.txt")].comment_count(),
+        1,
+        "the replaced draft's saved comment stays in the session"
+    );
+    let saved =
+        crate::persistence::storage::load_session(&session_path).expect("load saved session");
+    assert_eq!(saved.revision_draft_paths, [PathBuf::from("beta.txt")]);
+    assert_eq!(
+        saved.revision_replaced_draft_paths,
+        [PathBuf::from("alpha.txt")]
+    );
+    assert_eq!(saved.files[Path::new("alpha.txt")].comment_count(), 1);
+    let message = app
+        .message
+        .as_ref()
+        .expect("expected a replaced-draft warning");
+    assert_eq!(message.message_type, MessageType::Warning);
+    assert!(
+        message.content.contains("Replaced saved draft 'alpha.txt'")
+            && message
+                .content
+                .contains("saved comments remain in the session and export"),
+        "unexpected warning: {:?}",
+        message.content
+    );
+    assert_eq!(
+        calls.lock().unwrap().draft_loads.last(),
+        Some(&vec![PathBuf::from("beta.txt")])
+    );
+}
+
+#[test]
+fn should_warn_about_replaced_drafts_when_resuming_and_keep_their_comments() {
+    // given a saved range review whose explicit `--file` list replaced alpha.txt
+    let _reviews = TestReviewsDir::new();
+    let (mut app, _calls) = build_app_with_drafts(
+        vec![commit("ccc"), commit("bbb"), commit("aaa")],
+        vec![draft_file("beta.txt")],
+    );
+    let mut saved = range_session(&["aaa", "bbb", "ccc"], Some("main"));
+    saved.revision_draft_paths = vec![PathBuf::from("beta.txt")];
+    saved.revision_replaced_draft_paths = vec![PathBuf::from("alpha.txt")];
+    saved.add_diff_file(&draft_file("alpha.txt"));
+    saved
+        .get_file_mut(&PathBuf::from("alpha.txt"))
+        .expect("replaced draft registered")
+        .add_file_comment(crate::model::Comment::new(
+            "Alpha comment".to_string(),
+            crate::model::CommentType::default(),
+            None,
+        ));
+    stage_session(&mut app, saved);
+
+    // when resumed through the Sessions tab
+    app.sessions_tab_select().expect("resume should succeed");
+
+    // then only the live draft is shown, the replaced draft's comment stays
+    // stored, and the warning explains that it remains in the session/export
+    let paths: Vec<PathBuf> = app
+        .diff_files
+        .iter()
+        .map(|file| file.display_path().clone())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![PathBuf::from("ranged.py"), PathBuf::from("beta.txt")]
+    );
+    assert_eq!(
+        app.session.revision_draft_paths,
+        [PathBuf::from("beta.txt")]
+    );
+    assert_eq!(
+        app.session.revision_replaced_draft_paths,
+        [PathBuf::from("alpha.txt")]
+    );
+    assert_eq!(app.session.files[Path::new("alpha.txt")].comment_count(), 1);
+    let message = app
+        .message
+        .as_ref()
+        .expect("expected a replaced-draft warning");
+    assert_eq!(message.message_type, MessageType::Warning);
+    assert!(
+        message.content.contains("Replaced saved draft 'alpha.txt'")
+            && message
+                .content
+                .contains("saved comments remain in the session and export"),
+        "unexpected warning: {:?}",
+        message.content
     );
 }
 

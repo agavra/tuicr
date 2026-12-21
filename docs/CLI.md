@@ -178,9 +178,17 @@ Paths are relative to the invocation directory or absolute. Each path must
 point to an untracked regular file inside the Git checkout. Git-ignored files
 are eligible when named explicitly. The files appear in the sidebar, and
 their comments export with code comments from the same review. The files and
-their comments stay visible whichever commits are selected. After
-editing a file on disk, use `:e` to reread it. Existing comments keep their
-original line numbers.
+their comments stay visible whichever commits are selected. The draft paths
+are saved with the review, so reopening the range or resuming the review from
+the Sessions tab restores them; an explicit `--file` list replaces the saved
+drafts with those live paths. A replaced draft's saved comments stay in the
+review session and export (the Sessions row still counts them), and opening or
+resuming the review warns that they remain. A saved draft that was deleted,
+became tracked, or overlaps the revision diff is skipped with a warning on
+every reopen or resume; its saved path and comments stay with the review, so
+restoring the file brings the draft and its comments back. After editing a
+file on disk, use `:e` to reread it. Existing comments keep their original line
+numbers.
 
 You can also use this to review a draft PR description saved in a local file.
 

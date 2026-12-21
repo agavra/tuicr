@@ -322,25 +322,77 @@ impl App {
                 return Ok(app);
             }
 
-            let draft_paths = if draft_paths.is_empty() {
-                Vec::new()
+            let mut session =
+                Self::load_or_create_revision_session(&vcs_info, &commit_ids, revisions);
+            let saved_draft_paths = session.revision_draft_paths.clone();
+            let saved_replaced_draft_paths = session.revision_replaced_draft_paths.clone();
+            let existing_session_path = crate::persistence::storage::session_path(&session)
+                .ok()
+                .filter(|path| path.exists());
+            let mut explicit_drafts_changed = false;
+            let (revision_review, diff_files, draft_warnings) = if !draft_paths.is_empty() {
+                let draft_paths = vcs.resolve_revision_draft_paths(draft_paths)?;
+                explicit_drafts_changed = saved_draft_paths != draft_paths;
+                Self::update_replaced_revision_drafts(
+                    &mut session.revision_replaced_draft_paths,
+                    &saved_draft_paths,
+                    &draft_paths,
+                );
+                session.revision_draft_paths = draft_paths.clone();
+                let revision_review = RevisionReview {
+                    range: revision_range,
+                    draft_paths,
+                    spec: Some(revisions.to_string()),
+                };
+                let diff_files = Self::fetch_diff_files_with_revision_review(
+                    vcs.as_ref(),
+                    &vcs_info.root_path,
+                    &DiffSource::CommitRange(commit_ids.clone()),
+                    Some(&revision_review),
+                    highlighter,
+                    diff_load_options,
+                )?;
+                (revision_review, diff_files, Vec::new())
+            } else if !session.revision_draft_paths.is_empty() {
+                let saved_drafts = session.revision_draft_paths.clone();
+                let diff_files = Self::fetch_diff_files_for_source(
+                    vcs.as_ref(),
+                    &vcs_info.root_path,
+                    &DiffSource::CommitRange(commit_ids.clone()),
+                    Some(&revision_range),
+                    highlighter,
+                    diff_load_options,
+                );
+                let (diff_files, loaded_paths, skipped) = Self::append_resumed_revision_drafts(
+                    diff_files,
+                    vcs.as_ref(),
+                    &saved_drafts,
+                    highlighter,
+                )?;
+                // Keep the saved list (including skipped drafts) on the session;
+                // only the loaded ones are active in this view.
+                let revision_review = RevisionReview {
+                    range: revision_range,
+                    draft_paths: loaded_paths,
+                    spec: Some(revisions.to_string()),
+                };
+                (revision_review, diff_files, skipped)
             } else {
-                vcs.resolve_revision_draft_paths(draft_paths)?
+                let revision_review = RevisionReview {
+                    range: revision_range,
+                    draft_paths: Vec::new(),
+                    spec: Some(revisions.to_string()),
+                };
+                let diff_files = Self::fetch_diff_files_with_revision_review(
+                    vcs.as_ref(),
+                    &vcs_info.root_path,
+                    &DiffSource::CommitRange(commit_ids.clone()),
+                    Some(&revision_review),
+                    highlighter,
+                    diff_load_options,
+                )?;
+                (revision_review, diff_files, Vec::new())
             };
-            let revision_review = RevisionReview {
-                range: revision_range,
-                draft_paths,
-                spec: Some(revisions.to_string()),
-            };
-            let diff_files = Self::fetch_diff_files_with_revision_review(
-                vcs.as_ref(),
-                &vcs_info.root_path,
-                &DiffSource::CommitRange(commit_ids.clone()),
-                Some(&revision_review),
-                highlighter,
-                diff_load_options,
-            )?;
-            let session = Self::load_or_create_revision_session(&vcs_info, &commit_ids, revisions);
             // Get commit info for the inline commit selector
             let review_commits = crate::profile::time_with(
                 "startup.selected_commit_info",
@@ -349,6 +401,8 @@ impl App {
             )?;
             // Reverse to newest-first display order
             let review_commits: Vec<CommitInfo> = review_commits.into_iter().rev().collect();
+            let replaced_draft_paths = session.revision_replaced_draft_paths.clone();
+            let replaced_drafts_changed = replaced_draft_paths != saved_replaced_draft_paths;
 
             let mut app = Self::build(
                 vcs,
@@ -368,6 +422,23 @@ impl App {
             app.revision_review = Some(revision_review);
 
             app.install_review_commits(review_commits, options.commit_selection)?;
+            // Explicit `--file` paths replace the saved draft list; keep the
+            // existing session file in step so a later resume or selector
+            // confirm reads the live list instead of an older saved one.
+            let mut notice = Self::revision_draft_warning(&draft_warnings, &replaced_draft_paths);
+            if (explicit_drafts_changed || replaced_drafts_changed)
+                && existing_session_path.is_some()
+                && let Err(e) = app.save_current_session_merging_external()
+            {
+                let save_failure = format!("Failed to save review session: {e}");
+                notice = Some(match notice {
+                    Some(warning) => format!("{save_failure}; {warning}"),
+                    None => save_failure,
+                });
+            }
+            if let Some(warning) = notice {
+                app.set_warning(warning);
+            }
 
             Ok(app)
         } else if options.working_tree {
