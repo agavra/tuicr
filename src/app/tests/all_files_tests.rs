@@ -5,9 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::app::App;
 use crate::app::init::pristine_paths_and_session_key;
 use crate::error::TuicrError;
-use crate::vcs::{GitBackendPreference, VcsDiffOptions};
+use crate::syntax::SyntaxHighlighter;
+use crate::vcs::{FileBackend, GitBackendPreference, VcsBackend, VcsDiffOptions};
 
 const PREFERENCES: [GitBackendPreference; 2] =
     [GitBackendPreference::Libgit2, GitBackendPreference::Cli];
@@ -67,7 +69,7 @@ fn write(root: &Path, rel: &str, contents: &str) {
 fn key_for(
     cwd: &Path,
     preference: GitBackendPreference,
-) -> crate::error::Result<(Vec<PathBuf>, String)> {
+) -> crate::error::Result<(Vec<PathBuf>, String, PathBuf)> {
     pristine_paths_and_session_key(cwd, preference, VcsDiffOptions::default())
 }
 
@@ -87,9 +89,10 @@ fn should_key_a_subdirectory_launch_by_its_own_tracked_paths() {
     let expected_paths = vec![src.join("lib.rs"), src.join("nested/mod.rs")];
     let expected_key = legacy_key(&root, &expected_paths);
     for preference in PREFERENCES {
-        let (paths, key) = key_for(&src, preference).expect("subdirectory launch");
+        let (paths, key, repo_root) = key_for(&src, preference).expect("subdirectory launch");
         assert_eq!(paths, expected_paths, "{preference:?}");
         assert_eq!(key, expected_key, "{preference:?}");
+        assert_eq!(repo_root, root, "{preference:?}");
     }
 
     let root_paths = vec![
@@ -98,10 +101,53 @@ fn should_key_a_subdirectory_launch_by_its_own_tracked_paths() {
         root.join("src/nested/mod.rs"),
     ];
     for preference in PREFERENCES {
-        let (paths, key) = key_for(&root, preference).expect("root launch");
+        let (paths, key, repo_root) = key_for(&root, preference).expect("root launch");
         assert_eq!(paths, root_paths, "{preference:?}");
         assert_eq!(key, legacy_key(&root, &root_paths), "{preference:?}");
+        assert_eq!(repo_root, root, "{preference:?}");
         assert_ne!(key, expected_key, "a subdirectory keys its own session");
+    }
+}
+
+#[test]
+fn should_filter_a_subdirectory_launch_with_repository_root_rules() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    git(&root, &["init", "-q"]);
+    write(&root, "README.md", "readme\n");
+    write(&root, "src/lib.rs", "pub fn f() {}\n");
+    write(&root, "src/main.rs", "fn main() {}\n");
+    write(&root, "src/generated/drop.rs", "// drop\n");
+    write(&root, "src/generated/keep.rs", "// keep\n");
+    write(&root, "src/scratch.log", "log\n");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    write(
+        &root,
+        ".tuicrignore",
+        "src/generated/\n!src/generated/keep.rs\n",
+    );
+    write(&root, ".gitignore", "*.log\n");
+    let src = root.join("src");
+    let highlighter = SyntaxHighlighter::default();
+
+    for preference in PREFERENCES {
+        let (paths, _, repo_root) = key_for(&src, preference).expect("subdirectory launch");
+        let vcs = FileBackend::new_pristine(paths, src.clone()).expect("pristine backend");
+        let diff_files = vcs
+            .get_working_tree_diff(&highlighter)
+            .expect("pristine diff");
+        let filtered = App::filter_ignored_diff_files(&vcs, &repo_root, diff_files);
+        let mut kept: Vec<String> = filtered
+            .iter()
+            .map(|file| file.display_path().to_string_lossy().into_owned())
+            .collect();
+        kept.sort();
+        assert_eq!(
+            kept,
+            ["generated/keep.rs", "lib.rs", "main.rs"],
+            "{preference:?}"
+        );
     }
 }
 
@@ -141,9 +187,10 @@ fn should_keep_git_paths_and_key_in_a_colocated_jj_repository() {
     let expected_key = legacy_key(&root, &expected_paths);
 
     for preference in PREFERENCES {
-        let (paths, key) = key_for(&root, preference).expect("colocated jj+git launch");
+        let (paths, key, repo_root) = key_for(&root, preference).expect("colocated jj+git launch");
         assert_eq!(paths, expected_paths, "{preference:?}");
         assert_eq!(key, expected_key, "{preference:?}");
+        assert_eq!(repo_root, root, "{preference:?}");
     }
 }
 

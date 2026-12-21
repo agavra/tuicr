@@ -52,7 +52,8 @@ impl App {
             let vcs_info = vcs.info().clone();
             let highlighter = theme.syntax_highlighter();
             let diff_files = vcs.get_working_tree_diff(highlighter)?;
-            let diff_files = Self::filter_ignored_diff_files(&vcs_info.root_path, diff_files);
+            let diff_files =
+                Self::filter_ignored_diff_files(vcs.as_ref(), &vcs_info.root_path, diff_files);
             if diff_files.is_empty() {
                 return Err(TuicrError::NoChanges);
             }
@@ -126,7 +127,7 @@ impl App {
                 .map_err(|_| TuicrError::NotARepository)?
                 .canonicalize()
                 .map_err(|_| TuicrError::NotARepository)?;
-            let (paths, base_commit) = pristine_paths_and_session_key(
+            let (paths, base_commit, repo_root) = pristine_paths_and_session_key(
                 &cwd,
                 options.git_backend_preference,
                 crate::vcs::VcsDiffOptions {
@@ -144,7 +145,7 @@ impl App {
             // but `.tuicrignore` is tuicr-specific. Run the same post-VCS
             // filter every other mode uses so users can elide tracked-but-
             // boring files (lockfiles, generated docs) from the review surface.
-            let diff_files = Self::filter_ignored_diff_files(&cwd, diff_files);
+            let diff_files = Self::filter_ignored_diff_files(vcs.as_ref(), &repo_root, diff_files);
             if diff_files.is_empty() {
                 return Err(TuicrError::NoChanges);
             }
@@ -166,6 +167,7 @@ impl App {
             )?;
 
             app.is_pristine_mode = true;
+            app.pristine_repo_root = Some(repo_root);
             app.focused_panel = FocusedPanel::Diff;
             // Force unified view: pristine mode has no diff, so side-by-side
             // would render two identical panes. The `:diff` command is gated
@@ -662,6 +664,7 @@ impl App {
             file_list_position: FileListPosition::default(),
             compact_folders: false,
             is_pristine_mode: false,
+            pristine_repo_root: None,
             is_single_file_view: false,
             revealed_reviewed_file: None,
             revealed_reviewed_hunk: None,
@@ -1115,20 +1118,29 @@ pub(in crate::app) fn checkout_root_for_launch_dir(
         .map(|vcs| vcs.info().root_path.clone())
 }
 
-/// `--all-files` paths under `cwd` and their `pristine:{head}:{path_hash}`
-/// session key. `path_hash` is FNV-1a over each absolute path followed by a
-/// newline, so a launch from a subdirectory keys its own session. A backend
+/// `--all-files` paths under `cwd`, their `pristine:{head}:{path_hash}`
+/// session key, and the repository root. `path_hash` is FNV-1a over each
+/// absolute path followed by a newline, so a launch from a subdirectory keys
+/// its own session. `cwd` remains the display-path root; the repository root
+/// is where `.tuicrignore` and `.gitignore` rules are matched from. A backend
 /// without the capability keeps the `NotARepository` exit path.
 pub(in crate::app) fn pristine_paths_and_session_key(
     cwd: &std::path::Path,
     git_backend_preference: GitBackendPreference,
     diff_options: crate::vcs::VcsDiffOptions,
-) -> Result<(Vec<PathBuf>, String)> {
+) -> Result<(Vec<PathBuf>, String, PathBuf)> {
     let vcs = crate::vcs::detect_tracked_paths_vcs(cwd, git_backend_preference, diff_options)?;
     let paths = vcs.list_tracked_paths(cwd).map_err(|error| match error {
         TuicrError::UnsupportedOperation(_) => TuicrError::NotARepository,
         other => other,
     })?;
+    // Match the canonical `cwd` so `strip_prefix(repo_root)` works even when
+    // discovery reports the repository through a symlinked path.
+    let repo_root = vcs
+        .info()
+        .root_path
+        .canonicalize()
+        .unwrap_or_else(|_| vcs.info().root_path.clone());
 
     let mut joined = Vec::new();
     for path in &paths {
@@ -1137,5 +1149,9 @@ pub(in crate::app) fn pristine_paths_and_session_key(
     }
     let path_hash = crate::hash::fnv1a_64(&joined);
     let head_or_none = vcs.short_head_id();
-    Ok((paths, format!("pristine:{head_or_none}:{path_hash:016x}")))
+    Ok((
+        paths,
+        format!("pristine:{head_or_none}:{path_hash:016x}"),
+        repo_root,
+    ))
 }
