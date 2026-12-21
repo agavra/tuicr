@@ -842,7 +842,7 @@ impl App {
         self.revision_review = Some(new_review);
         self.diff_source = source;
 
-        let (file_count, _) = self.apply_diff_files(diff_files);
+        let (file_count, _) = self.apply_diff_files(diff_files, false);
         // Show the whole refreshed range; keeping a stale per-commit subrange
         // would hide the commits this reload was asked to pick up.
         self.install_review_commits(review_commits, CommitSelectionStart::All)?;
@@ -1186,6 +1186,11 @@ impl App {
     /// where `invalidated_count` is the number of previously reviewed files
     /// whose content changed.
     ///
+    /// `preserve_scope` marks `diff_files` as a narrowed view of the review
+    /// (a strict commit selection): existing session entries keep their
+    /// whole-review `content_hash`, `reviewed` flag and hunk marks, and
+    /// `invalidated_count` is 0.
+    ///
     /// The cursor-capture at the top reads `self.diff_files` and
     /// `self.diff_state` as they stood before this call. The synchronous
     /// callers get that for free: the fetch that produced `diff_files` took
@@ -1193,7 +1198,11 @@ impl App {
     /// worker fetches off-thread, so it has no such guarantee. Callers
     /// reached from a background result must check relevance first, which
     /// `poll_diff_watch_changes` does via `diff_watch_result_is_stale`.
-    fn apply_diff_files(&mut self, diff_files: Vec<DiffFile>) -> (usize, usize) {
+    fn apply_diff_files(
+        &mut self,
+        diff_files: Vec<DiffFile>,
+        preserve_scope: bool,
+    ) -> (usize, usize) {
         let current_path = self.current_file_path().cloned();
         let prev_file_idx = self.diff_state.current_file_idx;
         let prev_cursor_line = self.diff_state.cursor_line;
@@ -1210,7 +1219,12 @@ impl App {
 
         let mut invalidated = 0;
         for file in &diff_files {
-            if self.session.add_diff_file(file) {
+            let file_invalidated = if preserve_scope {
+                self.session.add_diff_file_preserving_hunks(file)
+            } else {
+                self.session.add_diff_file(file)
+            };
+            if file_invalidated {
                 invalidated += 1;
             }
         }
@@ -1292,7 +1306,7 @@ impl App {
             // A watch tick that read an earlier draft must not overwrite the reload.
             self.diff_watch_reload = None;
         }
-        let (count, applied_invalidated) = self.apply_diff_files(diff_files);
+        let (count, applied_invalidated) = self.apply_diff_files(diff_files, !full_reload);
         Ok((
             count,
             if full_reload {
@@ -1666,6 +1680,12 @@ impl App {
             return false;
         }
 
+        // The worker fetched a narrowed diff iff the selection was strict.
+        // Judge that before `apply_fetched_commits` can re-anchor the selection.
+        let preserve_scope = Self::is_strict_commit_selection(
+            request.commit_selection_range,
+            self.review_commits.len(),
+        );
         let commit_pane_changed = self.apply_fetched_commits(commits, change_status);
 
         // Every arm yields rather than returning early, so a tick that changed
@@ -1687,7 +1707,7 @@ impl App {
                 } else if diff_files.is_empty() {
                     false
                 } else {
-                    self.apply_watched_diff(diff_files)
+                    self.apply_watched_diff(diff_files, preserve_scope)
                 }
             }
             Err(err) => {
@@ -1712,14 +1732,14 @@ impl App {
     /// this compares against what is on screen now. Applying anyway would clear
     /// expanded gaps and print a second "Reloaded" message with nothing new to
     /// show.
-    fn apply_watched_diff(&mut self, diff_files: Vec<DiffFile>) -> bool {
+    fn apply_watched_diff(&mut self, diff_files: Vec<DiffFile>, preserve_scope: bool) -> bool {
         let staged_markers = self.vcs_open_options.staged_markers;
         if diff_files_fingerprint(&diff_files, staged_markers)
             == diff_files_fingerprint(&self.diff_files, staged_markers)
         {
             return false;
         }
-        let (count, invalidated) = self.apply_diff_files(diff_files);
+        let (count, invalidated) = self.apply_diff_files(diff_files, preserve_scope);
         match invalidated {
             0 => self.set_message(format!("Reloaded {count} files")),
             changed => self.set_message(format!(
