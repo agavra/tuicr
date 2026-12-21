@@ -1693,6 +1693,14 @@ impl App {
         let Some(draft) = self.pending_draft_state.take() else {
             return;
         };
+        // Recheck at dispatch: a same-head reload landing while the prompt is
+        // open may have marked the PR read-only since `begin_set_draft_state`.
+        if let DiffSource::PullRequest(pr) = &self.diff_source
+            && let Some(reason) = pr.read_only_reason()
+        {
+            self.set_warning(format!("Cannot change draft state: PR is {reason}"));
+            return;
+        }
         let Some(details) = self.open_pr_details() else {
             return;
         };
