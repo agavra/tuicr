@@ -42,6 +42,7 @@ show_reviewed = true
 mouse = true
 mouse_scroll_lines = 3
 leader = ","
+shortcut_map = ["олсйб", "jkcq,"]
 editor = "nvim"
 comment_vim = false
 q_quits = false
@@ -140,6 +141,7 @@ count = true
 | `mouse`                    | `true`       | Wheel scrolling, clicks, and drag-to-select.                                                                                                               |
 | `mouse_scroll_lines`       | `3`          | Lines scrolled per mouse wheel tick in the diff, file list, comment list, help, and summary views; the commit list moves its cursor this many rows. Must be between 1 and 100; other values are ignored with a startup warning. |
 | `leader`                   | `;`          | Single-character prefix for panel focus, sidebar toggles, and review-comment shortcuts, written `<leader>` in [`[keys]`](#keys). Invalid multi-character values are ignored with a startup warning. |
+| `shortcut_map`             | (none)       | Translate shortcut characters from another [keyboard layout](#keyboard-layouts) while keeping typed text literal. |
 | `editor`                   | `$EDITOR`    | Editor command for the `e` / `:edit` handoff, split with shell-like quoting rules (e.g. `"code -w"`). A leading `~/` in the executable path expands against the home directory. Include `{file}` and/or `{line}` placeholders to control argument placement for any editor or wrapper (e.g. `"tuicr-editor --line {line} {file}"` or `"zed {file}:{line}"`); `{line}` defaults to `1` when no line is focused, and the file path is appended when `{file}` is omitted. Never put `{file}` inside an argument parsed as a command or script (`sh -c`, vim `+cmd`/`-c`, `emacs --eval`); pass it as its own argument (e.g. `sh -c '… "$1"' _ {file}`) so untrusted PR file names are never executed. Falls back to `$EDITOR`, then `vi`. |
 | `comment_vim`              | `false`      | Vim modal editing in the comment box; toggle at runtime with `:vim`. When off, default emacs/readline bindings.                                            |
 | `q_quits`                  | `false`      | Restore bare `q` as a quit key in review modes. `:q`, `ZZ`, and `ZQ` work regardless of this setting. Binds `q` to `quit` in review panes, visual selection, the target selector, and the submit picker. A [`[keys]`](#keys) binding for `q` wins in its context. |
@@ -196,6 +198,35 @@ action name, or to `"none"` to remove a binding.
 `H`/`L` jump to the top/bottom of the diff viewport by default. `M` is
 already previous comment there; binding `go-to-viewport-middle` to `M` under
 `[keys.diff]` replaces it for the diff only.
+
+### Keyboard layouts
+
+Set `shortcut_map` at the top level, before any tables, to use the same
+shortcuts with another keyboard layout. For example, this maps Russian
+letters to the keys at the same positions on a US keyboard.
+
+```toml
+shortcut_map = [
+  "ёйцукенгшщзхъфывапролджэячсмитьбюЁЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮ",
+  "`qwertyuiop[]asdfghjkl;'zxcvbnm,.~QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<>",
+]
+```
+
+The two strings pair characters by position. Include shifted characters
+separately. If either string is empty, their lengths differ, or a character
+repeats in the first string, tuicr warns at startup and ignores the map.
+
+tuicr translates each key once before looking up its binding. Modifiers
+stay the same except when an uppercase letter maps to ASCII punctuation
+and Shift is the only modifier. For example, `Э` becomes a plain `"`.
+With the default leader, `жу` runs `;e`, even if you have a binding for
+`ж`. Help and hints still show the configured bindings.
+
+This also applies in Vim Normal and Visual modes in the comment box.
+The target character after `f` or `t` stays literal, including in `df`, `dt`,
+`cf` and `ct`. Comments in Insert mode, searches, filters, command lines
+and pasted text keep their original characters. The terminal sends
+characters, so a key shared by two layouts always gets the same translation.
 
 ### Key notation
 
