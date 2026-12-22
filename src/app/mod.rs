@@ -1550,6 +1550,8 @@ pub struct App {
     pub up_released_since_arm: bool,
     pub cursor_line_highlight: bool,
     pub leader_key: char,
+    /// Layout translation for shortcut keys only.
+    pub shortcut_map: HashMap<char, char>,
     /// The key bindings in effect.
     pub keymap: crate::input::Keymap,
     /// Keys typed so far of an unfinished sequence such as `z` or `<leader>`.

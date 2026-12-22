@@ -55,6 +55,37 @@ pub fn clear_expired_ctrl_c(app: &mut App) -> bool {
     expired
 }
 
+/// Translate once per stroke, before resolving counts, prefixes and bindings.
+/// Text inputs keep the terminal's characters, including AltGr input.
+fn shortcut_key(app: &App, mut key: KeyEvent) -> KeyEvent {
+    let KeyCode::Char(c) = key.code else {
+        return key;
+    };
+    let Some(&mapped) = app.shortcut_map.get(&c) else {
+        return key;
+    };
+    // Ctrl-c is reserved even if the layout translates plain c.
+    if c == 'c' && key.modifiers.contains(KeyModifiers::CONTROL) {
+        return key;
+    }
+    let vim_shortcut = app.input_mode == InputMode::Comment
+        && !app.comment_vim_command_active()
+        && app
+            .comment_vim_editor
+            .as_ref()
+            .is_some_and(|editor| editor.uses_shortcuts());
+    if app.key_context().is_some() || vim_shortcut {
+        key.code = KeyCode::Char(mapped);
+        // Crossterm adds Shift to uppercase letters. Punctuation such as
+        // the double quote in ci" arrives without it on the target layout.
+        if c.is_uppercase() && mapped.is_ascii_punctuation() && key.modifiers == KeyModifiers::SHIFT
+        {
+            key.modifiers = KeyModifiers::NONE;
+        }
+    }
+    key
+}
+
 /// Handle a key release.
 ///
 /// Down/Up Release flips the `*_released_since_arm` flag so the
@@ -65,6 +96,7 @@ pub fn clear_expired_ctrl_c(app: &mut App) -> bool {
 /// `supports_keyboard_enhancement` is false and `cursor_down` /
 /// `cursor_up` never walk: j/k stop at the file's edges.
 pub fn handle_key_release(app: &mut App, key: KeyEvent) {
+    let key = shortcut_key(app, key);
     if matches!(key.code, KeyCode::Down | KeyCode::Char('j')) {
         app.down_released_since_arm = true;
     }
@@ -77,6 +109,7 @@ pub fn handle_key_release(app: &mut App, key: KeyEvent) {
 ///
 /// Returns `true` when the frame must be drawn before the next queued key is read.
 pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
+    let key = shortcut_key(app, key);
     // Handle Ctrl+C twice to exit (works across all input modes)
     // In Comment mode, first Ctrl+C also cancels the comment
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -476,7 +509,9 @@ pub fn map_normal_path_key(app: &App, key: KeyEvent) -> Action {
     let Some(context) = app.key_context() else {
         return map_text_key(app, key);
     };
-    let action = app.keymap.action(context, &[KeyChord::from(key)]);
+    let action = app
+        .keymap
+        .action(context, &[KeyChord::from(shortcut_key(app, key))]);
     quit_key_action(app, action.unwrap_or(Action::None))
 }
 

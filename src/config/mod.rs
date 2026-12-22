@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -335,6 +335,9 @@ pub struct AppConfig {
     /// Defaults to 4 (matching diff tab expansion).
     pub comment_tab_width: Option<usize>,
     pub leader: Option<char>,
+    /// Characters to translate before resolving shortcuts.
+    #[serde(skip)]
+    pub shortcut_map: HashMap<char, char>,
     pub editor: Option<String>,
     pub transparent_background: Option<bool>,
     pub scroll_offset: Option<usize>,
@@ -433,6 +436,7 @@ const KNOWN_KEYS: &[&str] = &[
     "copy_on_quit",
     "comment_tab_width",
     "leader",
+    "shortcut_map",
     "editor",
     "transparent_background",
     "scroll_offset",
@@ -595,6 +599,23 @@ fn read_leader(table: &toml::Table, warnings: &mut Vec<String>) -> Option<char> 
             None
         }
     }
+}
+
+/// Pair characters by position, rejecting the whole map if a key is ambiguous.
+fn parse_shortcut_map(value: &Value, warnings: &mut Vec<String>) -> HashMap<char, char> {
+    if let Some([Value::String(from), Value::String(to)]) = value.as_array().map(Vec::as_slice)
+        && !from.is_empty()
+        && from.chars().count() == to.chars().count()
+    {
+        let map: HashMap<_, _> = from.chars().zip(to.chars()).collect();
+        if map.len() == from.chars().count() {
+            return map;
+        }
+    }
+    warnings.push(
+        "Warning: Config key 'shortcut_map' expects two nonempty strings of equal length with unique source characters; ignoring value".into(),
+    );
+    HashMap::new()
 }
 
 /// Read a boolean value from the table, pushing a warning if the type is wrong.
@@ -892,6 +913,10 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
         ),
         comment_tab_width: read_usize(table, "comment_tab_width", &mut warnings),
         leader: read_leader(table, &mut warnings),
+        shortcut_map: table
+            .get("shortcut_map")
+            .map(|value| parse_shortcut_map(value, &mut warnings))
+            .unwrap_or_default(),
         editor: read_string(table, "editor", &mut warnings),
         transparent_background: read_bool(table, "transparent_background", &mut warnings),
         scroll_offset: read_usize(table, "scroll_offset", &mut warnings),
@@ -2585,6 +2610,28 @@ mod tests {
             None
         );
         assert_eq!(outcome.warnings.len(), 1);
+    }
+
+    #[test]
+    fn should_pair_shortcut_map_by_character_and_reject_ambiguous_maps() {
+        let valid = parse_config(r#"shortcut_map = ["ожО", "j;J"]"#);
+        assert!(valid.warnings.is_empty());
+        assert_eq!(
+            valid.config.unwrap().shortcut_map,
+            HashMap::from([('о', 'j'), ('ж', ';'), ('О', 'J')])
+        );
+
+        for value in [
+            r#""ru""#,
+            r#"["", ""]"#,
+            r#"["о", "jk"]"#,
+            r#"["оо", "jk"]"#,
+        ] {
+            let invalid = parse_config(&format!("shortcut_map = {value}"));
+            assert!(invalid.config.unwrap().shortcut_map.is_empty());
+            assert_eq!(invalid.warnings.len(), 1);
+            assert!(invalid.warnings[0].contains("shortcut_map"));
+        }
     }
 
     // leader

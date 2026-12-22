@@ -673,6 +673,7 @@ impl App {
             up_released_since_arm: false,
             cursor_line_highlight: true,
             leader_key: crate::config::DEFAULT_LEADER_KEY,
+            shortcut_map: HashMap::new(),
             keymap: crate::input::Keymap::with_defaults(crate::config::DEFAULT_LEADER_KEY),
             pending_keys: Vec::new(),
             scroll_offset: 0,
