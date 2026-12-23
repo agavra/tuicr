@@ -354,6 +354,10 @@ pub struct AppConfig {
     /// used as the "viewer" identity for per-author coloring in the comment
     /// pane. Defaults to `"user"` when unset.
     pub username: Option<String>,
+    /// Default for `--remote`: the Git remote whose repository PR operations
+    /// use, without a fork-parent lookup. `--remote` and `--repo-url` win, and
+    /// a checkout where it does not resolve behaves as if the key were unset.
+    pub remote: Option<String>,
     /// Ordered list of clipboard mechanisms to try for `:clip` / visual yank,
     /// e.g. `["arboard", "osc52"]`. Overrides the automatic per-environment
     /// detection. Allowed values: `"arboard"`, `"pbcopy"`, `"subprocess"`
@@ -442,6 +446,7 @@ const KNOWN_KEYS: &[&str] = &[
     "no_update_check",
     "single_file_view",
     "username",
+    "remote",
     "clipboard",
     "clipboard_command",
     "forge",
@@ -906,6 +911,7 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
         no_update_check: read_bool(table, "no_update_check", &mut warnings),
         single_file_view: read_bool(table, "single_file_view", &mut warnings),
         username: read_string(table, "username", &mut warnings),
+        remote: read_non_empty_string(table, "remote", &mut warnings),
         clipboard_command: read_non_empty_string(table, "clipboard_command", &mut warnings),
         clipboard: read_enum_list(
             table,
@@ -1543,6 +1549,26 @@ mod tests {
             None
         );
         assert_eq!(outcome.warnings.len(), 2);
+    }
+
+    #[test]
+    fn should_parse_remote() {
+        let outcome = parse_config("remote = \"origin\"\n");
+        assert_eq!(
+            outcome.config.and_then(|cfg| cfg.remote),
+            Some("origin".to_string())
+        );
+        assert!(outcome.warnings.is_empty());
+    }
+
+    #[test]
+    fn should_warn_and_ignore_blank_remote() {
+        let outcome = parse_config("remote = \"\"\n");
+        assert_eq!(outcome.config.and_then(|cfg| cfg.remote), None);
+        assert_eq!(
+            outcome.warnings,
+            ["Warning: Config key 'remote' cannot be empty; ignoring value"]
+        );
     }
 
     #[test]
