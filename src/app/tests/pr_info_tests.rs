@@ -673,3 +673,13 @@ fn single_file_view_config_sole_pane_header_names_first_file_on_first_frame() {
         "first-frame header still shows the overview:\n{header}"
     );
 }
+
+#[test]
+fn should_match_an_issue_comment_once_in_diff_search() {
+    let mut app = build_pr_app();
+    app.search_buffer = "looks good".to_string();
+
+    assert!(app.search_in_diff_from_cursor());
+
+    assert_eq!(app.search_match_position(), Some((1, 1)));
+}

@@ -425,3 +425,67 @@ fn should_match_remote_thread_and_review_summary_by_the_github_badge_on_github()
     );
     assert!(!search(&mut app, "gitlab a\\.rs"));
 }
+
+fn assert_one_match_per_comment(app: &mut App, pattern: &str, expected: usize) {
+    assert!(search(app, pattern));
+    assert_eq!(app.search_matches.len(), expected);
+    for &idx in &app.search_matches {
+        assert_eq!(app.line_annotations[idx], app.line_annotations[idx + 1]);
+        assert_ne!(app.line_annotations[idx], app.line_annotations[idx - 1]);
+    }
+}
+
+#[test]
+fn should_match_each_local_comment_once_on_its_first_row() {
+    let mut app = app_with(vec![file("a.rs", &["plain line", "tail"])]);
+    let comment = || Comment::new("first\nneedle\nlast".into(), CommentType::None, None);
+    app.session.review_comments = vec![comment(), comment()];
+    let review = app
+        .session
+        .get_file_mut(&PathBuf::from("a.rs"))
+        .expect("registered file");
+    review.add_file_comment(comment());
+    review.add_line_comment(1, comment());
+    review.add_line_comment(1, comment());
+
+    for mode in [DiffViewMode::Unified, DiffViewMode::SideBySide] {
+        app.diff_view_mode = mode;
+        app.rebuild_annotations();
+        assert_one_match_per_comment(&mut app, "needle", 5);
+    }
+}
+
+#[test]
+fn should_match_a_remote_thread_and_review_summary_once_on_their_first_row() {
+    let mut app = forge_app(crate::forge::traits::ForgeRepository::github(
+        "github.com",
+        "octo",
+        "demo",
+    ));
+    let reply = app.forge_review_threads[0].comments[0].clone();
+    app.forge_review_threads[0].comments.push(reply);
+    app.rebuild_annotations();
+
+    assert_one_match_per_comment(&mut app, "thread body", 1);
+    assert_one_match_per_comment(&mut app, "overall lgtm", 1);
+}
+
+#[test]
+fn should_find_the_comment_under_the_cursor_when_searching_from_inside_it() {
+    let mut app = forge_app(crate::forge::traits::ForgeRepository::github(
+        "github.com",
+        "octo",
+        "demo",
+    ));
+    for pattern in ["thread body", "overall lgtm"] {
+        assert!(search(&mut app, pattern));
+        let first_row = app.search_matches[0];
+        app.diff_state.cursor_line = first_row + 1;
+        app.message = None;
+
+        assert!(search(&mut app, pattern));
+
+        assert_eq!(app.diff_state.cursor_line, first_row);
+        assert_eq!(message(&app), None);
+    }
+}

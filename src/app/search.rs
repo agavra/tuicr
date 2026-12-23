@@ -36,6 +36,17 @@ fn find_search_match(
     }
 }
 
+fn is_same_comment(a: &AnnotatedLine, b: &AnnotatedLine) -> bool {
+    match (a, b) {
+        (
+            AnnotatedLine::IssueComment { comment_idx: a },
+            AnnotatedLine::IssueComment { comment_idx: b },
+        ) => a == b,
+        _ => App::comment_navigator_key(a)
+            .is_some_and(|key| App::comment_navigator_key(b) == Some(key)),
+    }
+}
+
 impl HelpState {
     fn search(&mut self, pattern: &str, forward: bool, include_current: bool) -> bool {
         let start_idx = self.current_match_line.unwrap_or(self.scroll_offset);
@@ -159,7 +170,12 @@ impl App {
         }
 
         self.search_highlight_visible = true;
-        let cursor = self.diff_state.cursor_line;
+        let mut cursor = self.diff_state.cursor_line;
+        if include_current {
+            while self.continues_comment(cursor) {
+                cursor -= 1;
+            }
+        }
         let match_idx = if forward {
             let idx = self.search_matches.partition_point(|&line| {
                 if include_current {
@@ -192,6 +208,14 @@ impl App {
         self.move_cursor_to_search_match(match_idx)
     }
 
+    fn continues_comment(&self, line_idx: usize) -> bool {
+        line_idx > 0
+            && self
+                .line_annotations
+                .get(line_idx - 1..=line_idx)
+                .is_some_and(|rows| is_same_comment(&rows[0], &rows[1]))
+    }
+
     fn move_cursor_to_search_match(&mut self, match_idx: usize) -> bool {
         let Some(&line_idx) = self.search_matches.get(match_idx) else {
             return false;
@@ -219,16 +243,18 @@ impl App {
         };
         let mut matches = Vec::new();
         let mut pr_info_lines = None;
-        let mut last_thread_match: Option<(usize, bool)> = None;
-        for line_idx in 0..self.line_annotations.len() {
-            let matched = match self.line_annotations.get(line_idx) {
-                Some(AnnotatedLine::SideBySideLine {
+        for (line_idx, annotation) in self.line_annotations.iter().enumerate() {
+            if self.continues_comment(line_idx) {
+                continue;
+            }
+            let matched = match annotation {
+                AnnotatedLine::SideBySideLine {
                     file_idx,
                     hunk_idx,
                     del_line_idx,
                     add_line_idx,
                     ..
-                }) => self
+                } => self
                     .diff_files
                     .get(*file_idx)
                     .and_then(|file| file.hunks.get(*hunk_idx))
@@ -238,15 +264,9 @@ impl App {
                             .filter_map(|idx| idx.and_then(|idx| hunk.lines.get(idx)))
                             .any(|line| needle.is_match(&line.content))
                     }),
-                Some(AnnotatedLine::RemoteThreadLine { thread_idx, .. }) => match last_thread_match
-                {
-                    Some((last_idx, last_matched)) if last_idx == *thread_idx => last_matched,
-                    _ => {
-                        let matched = self.thread_matches_search(*thread_idx, needle);
-                        last_thread_match = Some((*thread_idx, matched));
-                        matched
-                    }
-                },
+                AnnotatedLine::RemoteThreadLine { thread_idx, .. } => {
+                    self.thread_matches_search(*thread_idx, needle)
+                }
                 _ => self
                     .line_text_for_search(line_idx, &mut pr_info_lines)
                     .is_some_and(|text| needle.is_match(&text)),
