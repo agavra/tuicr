@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Diff search counts a matching comment once, however many rows its box takes, and `n` leaves it in one step.
+# Diff search counts a matching comment once, however many rows its box takes, and `n` leaves it in one step (#1114).
 # Baseline: every row of the box, borders included, was a match, so the counter read too high and `n` crawled through.
 from e2e import Scenario, scenario
 
