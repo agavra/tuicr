@@ -74,7 +74,8 @@ word, `^fn\s+` finds function declarations, and `foo\.bar` matches a literal dot
 Plain-text searches keep their existing Unicode case folding. The same compiled
 pattern drives navigation and highlighting in both diff layouts; side-by-side
 columns are matched independently. Zero-width matches (such as `^`) are navigable
-but have no characters to highlight. An invalid expression reports an error
+but have no characters to highlight. A matching comment or review thread counts as
+one match, and the cursor lands on its first row. An invalid expression reports an error
 without moving the cursor or replacing the previous valid search; `n` / `N` can
 still repeat that search. File-tree and help `/` searches remain text searches.
 

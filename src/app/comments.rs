@@ -56,7 +56,9 @@ impl App {
         (idx < total).then_some(idx)
     }
 
-    fn comment_navigator_key(annotation: &AnnotatedLine) -> Option<CommentNavigatorKey> {
+    pub(in crate::app) fn comment_navigator_key(
+        annotation: &AnnotatedLine,
+    ) -> Option<CommentNavigatorKey> {
         match annotation {
             AnnotatedLine::ReviewComment { comment_idx } => Some(CommentNavigatorKey::Review {
                 comment_idx: *comment_idx,
