@@ -223,21 +223,26 @@ fn main() -> anyhow::Result<()> {
         .and_then(|cfg| cfg.include_untracked)
         .unwrap_or(true);
 
-    let repo_url_override = match cli_args.remote.as_deref() {
-        Some(name) => {
-            let vcs = tuicr::vcs::GitBackend::discover(
-                git_backend_preference,
-                tuicr::vcs::VcsDiffOptions {
-                    whitespace_mode: diff_whitespace_mode.clone(),
-                    include_untracked,
-                },
-            )?;
-            Some(tuicr::forge::resolve_remote_repository(&vcs, name)?)
-        }
-        None => cli_args
-            .repo_url
-            .as_deref()
-            .and_then(tuicr::forge::parse_any_remote_url),
+    let resolve_remote = |name: &str| {
+        let vcs = tuicr::vcs::GitBackend::discover(
+            git_backend_preference,
+            tuicr::vcs::VcsDiffOptions {
+                whitespace_mode: diff_whitespace_mode.clone(),
+                include_untracked,
+            },
+        )?;
+        tuicr::forge::resolve_remote_repository(&vcs, name)
+    };
+    let repo_url_override = match (cli_args.remote.as_deref(), cli_args.repo_url.as_deref()) {
+        (Some(name), _) => Some(resolve_remote(name)?),
+        (None, Some(url)) => tuicr::forge::parse_any_remote_url(url),
+        // The config applies to every checkout, so one without this remote
+        // keeps the default repository instead of failing to start.
+        (None, None) => config_outcome
+            .config
+            .as_ref()
+            .and_then(|cfg| cfg.remote.as_deref())
+            .and_then(|name| resolve_remote(name).ok()),
     };
 
     let commit_order = match config_outcome
