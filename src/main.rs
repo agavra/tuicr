@@ -484,6 +484,7 @@ fn main() -> anyhow::Result<()> {
         app.export = cfg.resolved_export();
         startup_warnings.extend(app.apply_clipboard_config(cfg.clipboard.as_deref()));
         app.clipboard_command = cfg.clipboard_command.clone();
+        app.handoff_program = cfg.handoff_program.clone();
         app.apply_generated_config(&cfg.generated.clone().unwrap_or_default());
         if cfg.cursor_line == Some(false) {
             app.cursor_line_highlight = false;
@@ -557,6 +558,7 @@ fn main() -> anyhow::Result<()> {
         app.poll_pr_draft_delete_events();
         app.poll_pr_draft_state_events();
         needs_redraw |= app.poll_editor_launches();
+        needs_redraw |= app.poll_handoff();
         needs_redraw |= app.poll_persisted_session_changes();
         needs_redraw |= app.poll_active_session_heartbeat();
         needs_redraw |= app.poll_diff_watch_changes();

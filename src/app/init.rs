@@ -568,6 +568,8 @@ impl App {
             cursor_side: LineSide::New,
             clipboard_override: None,
             clipboard_command: None,
+            handoff_program: None,
+            handoff_child: None,
             file_list_state: FileListState::default(),
             comment_navigator_state: CommentNavigatorState::default(),
             diff_state: DiffState::default(),

@@ -756,6 +756,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                keys(K::Diff, &[A::Handoff]),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Save and hand off the review"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 keys(K::Diff, &[A::ExportToClipboard]),
                 Style::default().add_modifier(Modifier::BOLD),
             ),
@@ -943,6 +950,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw("Open focused file in editor config / $EDITOR"),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "  :handoff  ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Save and hand off the review"),
         ]),
         Line::from(vec![
             Span::styled(

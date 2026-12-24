@@ -81,6 +81,7 @@ pub enum Action {
     WriteQuit,
     /// Save, copy the review without asking, then quit (`ZZ`).
     ExportQuit,
+    Handoff,
     Reload,
     CopyUrl,
     /// Open the pull request in the default browser (`:open-url`).
@@ -406,6 +407,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::Write, "write", Ignore, "Save the session").cmd(&["w", "write"]),
     spec(A::WriteQuit, "write-quit", Ignore, "Save and quit, asking to copy the review if comments exist").cmd(&["x", "wq"]),
     spec(A::ExportQuit, "export-quit", Ignore, "Save, copy the review if comments exist, and quit"),
+    spec(A::Handoff, "handoff", Ignore, "Save and hand off the review").cmd(&["handoff"]),
     spec(A::Reload, "reload", Ignore, "Reload the diff and comments (PR mode: refetch the PR)").cmd(&["e", "reload"]),
     // Review
     spec(A::ToggleReviewed, "toggle-reviewed", Ignore, "Toggle file reviewed"),

@@ -1296,6 +1296,8 @@ pub struct App {
     pub(crate) clipboard_override: Option<Vec<crate::output::markdown::CopyMethod>>,
     /// `clipboard_command` config key, tried before any other method.
     pub clipboard_command: Option<String>,
+    pub handoff_program: Option<String>,
+    pub(crate) handoff_child: Option<std::process::Child>,
 
     pub file_list_state: FileListState,
     pub comment_navigator_state: CommentNavigatorState,

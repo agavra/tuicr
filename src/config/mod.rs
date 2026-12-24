@@ -364,6 +364,8 @@ pub struct AppConfig {
     /// `clipboard`. A command that fails or runs past 5 seconds is killed and
     /// tuicr falls back to the normal order with a status-bar warning.
     pub clipboard_command: Option<String>,
+    /// Absolute path to the program launched by an explicit handoff.
+    pub handoff_program: Option<String>,
     /// `[forge]` section settings. Always present; `None` means "no override"
     /// and downstream code should treat it as `ForgeConfig::default()`.
     pub forge: Option<ForgeConfig>,
@@ -444,6 +446,7 @@ const KNOWN_KEYS: &[&str] = &[
     "username",
     "clipboard",
     "clipboard_command",
+    "handoff_program",
     "forge",
     "export",
     "generated",
@@ -907,6 +910,7 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
         single_file_view: read_bool(table, "single_file_view", &mut warnings),
         username: read_string(table, "username", &mut warnings),
         clipboard_command: read_non_empty_string(table, "clipboard_command", &mut warnings),
+        handoff_program: read_non_empty_string(table, "handoff_program", &mut warnings),
         clipboard: read_enum_list(
             table,
             "clipboard",

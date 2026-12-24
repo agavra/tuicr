@@ -9,6 +9,79 @@ impl App {
         crate::persistence::storage::session_marker_slug(&self.session).ok()
     }
 
+    /// Save the current target and pass its identity directly to a user-selected helper.
+    pub(crate) fn handoff(&mut self) {
+        use std::process::{Command, Stdio};
+
+        let Some(program) = self
+            .handoff_program
+            .as_deref()
+            .map(std::path::PathBuf::from)
+        else {
+            self.set_error("Set handoff_program to use :handoff");
+            return;
+        };
+        if !program.is_absolute() {
+            self.set_error("handoff_program must be an absolute path");
+            return;
+        }
+        if self.handoff_child.is_some() {
+            self.set_warning("Review handoff already running");
+            return;
+        }
+        let Some(slug) = self.session_slug() else {
+            self.set_error("Cannot identify the current review");
+            return;
+        };
+        let path = match self.save_current_session_merging_external() {
+            Ok(path) => path,
+            Err(e) => {
+                self.set_error(format!("Save failed: {e}"));
+                return;
+            }
+        };
+        let head = self
+            .session
+            .pr_session_key
+            .as_ref()
+            .map_or("", |key| key.head_sha.as_str());
+        match Command::new(program)
+            .arg(slug)
+            .arg(head)
+            .arg(&self.username)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => {
+                self.handoff_child = Some(child);
+                self.set_message("Started review handoff");
+            }
+            Err(e) => self.set_error(format!("Cannot start handoff: {e}")),
+        }
+    }
+
+    /// Reap the helper without blocking input or waiting for it on quit.
+    pub fn poll_handoff(&mut self) -> bool {
+        let Some(child) = self.handoff_child.as_mut() else {
+            return false;
+        };
+        let error = match child.try_wait() {
+            Ok(None) => return false,
+            Ok(Some(status)) if status.success() => None,
+            Ok(Some(status)) => Some(format!("Review handoff failed: {status}")),
+            Err(e) => Some(format!("Cannot check review handoff: {e}")),
+        };
+        self.handoff_child = None;
+        if let Some(error) = error {
+            self.set_error(error);
+            return true;
+        }
+        false
+    }
+
     pub fn set_review_watch_interval_ms(&mut self, interval_ms: u64) {
         if interval_ms == 0 {
             self.review_watch_interval = None;

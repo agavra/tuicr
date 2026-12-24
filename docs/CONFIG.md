@@ -72,6 +72,7 @@ backend = "libgit2"
 
 # Command that receives copied text on stdin, tried first. It gets 5 seconds;
 # on failure tuicr warns and falls back to the normal order.
+# handoff_program = "/absolute/path/to/review-helper"
 # clipboard_command = "tmux load-buffer -"
 
 comment_types = [
@@ -163,6 +164,7 @@ count = true
 | `diff_watch_interval_ms`   | `0`          | Poll interval for re-reading the local diff so uncommitted changes show without `:e`. The same tick refreshes the commit pane, including the "Staged changes" and "Unstaged changes" rows (in Git repos both rows always stay, even when a side is empty). A commit-range review, from `-r` or picked in the commit selector, keeps its range in the pane. With `-w` it refreshes only those two rows. Without it the pane never gains them. `0` (default) disables it. Ignored for PR and `--all-files` reviews. |
 | `backend`                  | `libgit2`    | Git backend: `libgit2` or `cli`. Sparse-checkout repos auto-route to `cli`.                                                                                |
 | `clipboard`                | (none)       | Ordered list of clipboard mechanisms for `:clip` / visual yank, e.g. `["arboard", "osc52"]`. Values: `arboard`, `pbcopy`, `subprocess` (xclip/wl-copy), `osc52`. Omit the key for automatic per-environment detection. |
+| `handoff_program`          | (none)       | Absolute path to an executable for [review handoff](#review-handoff). |
 | `clipboard_command`        | (none)       | Shell command that receives copied text on stdin, e.g. `"tmux load-buffer -"`. Tried before any other method. It must read all of the text and exit 0 within 5 seconds; a slower command is killed. If it fails or times out, tuicr copies with the normal order and warns, naming the failure and the method that copied instead: on the status bar, or on stderr after exit for the `:wq` copy. |
 | `comment_types`            | (none)       | Comment categories. Untyped by default. See [Comment types](#comment-types).                                                                               |
 | `generated`                | (table)      | Collapse and progress settings for files `.gitattributes` marks `linguist-generated` or `gitlab-generated`. Collapsed by default. See [Generated files](#generated-files). |
@@ -322,6 +324,7 @@ such as `toggle-select` in lists and `comment-range` in visual selection.
 | `force-quit`              | Quit without saving                                                | `:q!`, `:quit!`                 |
 | `write`                   | Save the session                                                   | `:w`, `:write`                  |
 | `write-quit`              | Save and quit, asking to copy the review if comments exist         | `:x`, `:wq`                     |
+| `handoff`                 | Save and hand off the review                                       | `:handoff`                      |
 | `export-quit`             | Save, copy the review if comments exist, and quit                  |                                 |
 | `reload`                  | Reload the diff and comments (PR mode: refetch the PR)             | `:e`, `:reload`                 |
 | `toggle-reviewed`         | Toggle file reviewed                                               |                                 |
@@ -636,6 +639,29 @@ comment_type_format = "**{label}:** "
 This applies to inline line comments, file-level comments, and review-level comments pushed via
 `:submit`. The prefix works the same way on GitLab, Gitea/Forgejo, Bitbucket, Azure DevOps, and Gerrit
 submissions.
+
+## Review handoff
+
+Use `:handoff` to save the open review and launch a helper while you keep reviewing.
+For example, to bind it to `;aa` with the default leader:
+
+```toml
+handoff_program = "/absolute/path/to/review-helper"
+
+[keys.normal]
+"<leader>aa" = "handoff"
+```
+
+tuicr starts the executable directly with four separate arguments: the session slug,
+the PR head SHA (empty for local reviews), the reviewer's username, and the saved session
+path. A helper can read the comments with `tuicr review comments --session "$4"`.
+The path points to the live session. Read it promptly to capture the current drafts.
+The helper can see the entire review, including comments excluded from Markdown exports.
+
+The helper runs with standard streams disconnected. To start an interactive agent,
+have the helper open a terminal pane or window. tuicr reports launch errors and nonzero
+exits and allows one running helper at a time. The action itself neither copies nor
+submits the review.
 
 ## Export
 
