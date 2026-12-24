@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Review handoff PR: a bound action passes the saved session to a helper and keeps the TUI open.
+# Covers #1116: a bound action passes the saved session to a helper and keeps the TUI open.
 import json
 import shlex
 
