@@ -315,6 +315,7 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
         },
         Action::WriteQuit => write_quit(app),
         Action::ExportQuit => export_quit(app),
+        Action::Handoff => app.handoff(),
         Action::Reload => reload_review(app),
         Action::EditFile => app.queue_editor_for_focused_item(),
         Action::ExportToClipboard => {

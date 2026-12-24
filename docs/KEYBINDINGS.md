@@ -203,6 +203,7 @@ The title shows the selected comment's position and the total (`Comments · 17/3
 | `i` | Edit comment at cursor (vim: text cursor at start) |
 | `A` | Edit comment at cursor with text cursor at end (vim mode only) |
 | `e` | Open focused file in `$EDITOR` |
+| Unbound (`handoff`) | Save and launch the review helper |
 | `y` | Copy review to clipboard |
 | `Y` | Copy the comment at cursor to clipboard |
 | `<leader>y` | Copy the open PR URL to clipboard (PR mode, also `:copy-url`) |
@@ -326,6 +327,7 @@ In command mode,
 | `:w` (`:write`) | Save session |
 | `:e` (`:reload`) | Reload diff files |
 | `:edit` | Open focused file in `$EDITOR` |
+| `:handoff` | Save and launch the [configured review helper](CONFIG.md#review-handoff) |
 | `:clip` (`:export`) | Copy review to clipboard |
 | `:clipq` | Copy review to clipboard and quit without saving, like `:q!` (stays open when nothing was copied) |
 | `:file <path>` | Write the same review to `<path>`, replacing any file there (`~/` means home) |

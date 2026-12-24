@@ -188,6 +188,19 @@ fn should_drop_the_count_for_actions_that_ignore_it() {
 }
 
 #[test]
+fn handoff_requires_an_explicit_absolute_program_before_saving() {
+    for program in [None, Some("relative-helper".to_owned())] {
+        let mut app = with_unsaved_comment();
+        app.handoff_program = program;
+        dispatch_action(&mut app, Action::Handoff);
+        assert!(app.dirty);
+        assert!(!app.should_quit);
+        assert!(app.handoff_child.is_none());
+        assert!(app.message.unwrap().content.contains("handoff_program"));
+    }
+}
+
+#[test]
 fn should_quit_a_clean_session() {
     let mut app = three_files();
 

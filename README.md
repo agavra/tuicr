@@ -95,6 +95,7 @@ Paste it into any coding agent (Claude, Codex, Cursor, etc.). `tuicr --stdout` p
 markdown to stdout. The `[export]` config section rewords or drops every line except the numbered
 comments, and `comment_types` adds `**[ISSUE]**`-style tags ([docs/CONFIG.md](docs/CONFIG.md)).
 
+- **Send a review to a helper.** [Configure `:handoff`](docs/CONFIG.md#review-handoff) to start an agent from your saved review while tuicr stays open.
 - **Agent-launched panes.** The [tuicr skill](skills/tuicr/SKILL.md) lets your agent open tuicr in
   a cmux, Rex, tmux, Zellij or Herdr split pane, then read your comments when you are done.
   Run `tuicr skill export .agents/skills/tuicr` from your repo root to install the bundled skill.
