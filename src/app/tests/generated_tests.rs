@@ -650,7 +650,7 @@ fn a_comment_started_on_a_collapsed_header_opens_the_file() {
         Some(AnnotatedLine::FileHeader { file_idx: 0 })
     ));
 
-    app.enter_comment_mode(true, None);
+    app.enter_file_comment_mode();
     assert!(!collapsed(&app, "api.pb.go"));
 
     app.comment_buffer = "generated, but wrong".to_string();
@@ -660,6 +660,23 @@ fn a_comment_started_on_a_collapsed_header_opens_the_file() {
             .iter()
             .any(|annotation| matches!(annotation, AnnotatedLine::FileComment { file_idx: 0, .. }))
     );
+}
+
+#[test]
+fn a_review_comment_keeps_a_collapsed_file_collapsed() {
+    let dir = repo();
+    let mut app = collapsing_app(&dir, &["api.pb.go"]);
+    app.diff_state.cursor_line = 0;
+    assert!(matches!(
+        app.line_annotations.first(),
+        Some(AnnotatedLine::FileHeader { file_idx: 0 })
+    ));
+
+    app.enter_review_comment_mode();
+
+    assert_eq!(app.input_mode, InputMode::Comment);
+    assert!(app.comment_is_review_level);
+    assert!(collapsed(&app, "api.pb.go"));
 }
 
 #[test]

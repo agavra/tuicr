@@ -1004,40 +1004,35 @@ impl App {
         true
     }
 
-    pub fn enter_comment_mode(&mut self, file_level: bool, line: Option<(u32, LineSide)>) {
-        // The comment box and the saved comment both render in the file body,
-        // so a comment started on a collapsed file's header opens that file.
-        if let Some(file_idx) = self
-            .line_annotations
-            .get(self.diff_state.cursor_line)
-            .and_then(annotation_file_idx)
-            && self.reveal_file_if_collapsed(file_idx)
-        {
-            self.rebuild_annotations();
-        }
-        self.input_mode = InputMode::Comment;
-        if self.diff_view_mode != DiffViewMode::SideBySide {
-            self.diff_state.scroll_x = 0;
-        }
-        self.comment_buffer.clear();
-        self.comment_cursor = 0;
-        self.comment_type = self.default_comment_type();
-        self.comment_is_review_level = false;
-        self.comment_is_file_level = file_level;
-        self.comment_line = line;
+    /// Opens the comment box on one line.
+    pub(crate) fn enter_line_comment_mode(&mut self, line: u32, side: LineSide) {
+        self.reveal_collapsed_file_under_cursor();
+        self.begin_comment_mode();
+        self.comment_line = Some((line, side));
     }
 
+    /// Opens the comment box on the whole file.
+    pub(crate) fn enter_file_comment_mode(&mut self) {
+        self.reveal_collapsed_file_under_cursor();
+        self.begin_comment_mode();
+        self.comment_is_file_level = true;
+    }
+
+    /// Opens the comment box on a range. A range comment is stored under its end
+    /// line, so the anchor line and the range are set together.
+    pub(crate) fn enter_range_comment_mode(&mut self, range: LineRange, side: LineSide) {
+        self.reveal_collapsed_file_under_cursor();
+        self.begin_comment_mode();
+        self.comment_line = Some((range.end, side));
+        self.comment_line_range = Some((range, side));
+    }
+
+    /// Opens the comment box on the whole review. The comment box renders in the
+    /// `Review Comments` section above the files, so opening it never expands a
+    /// collapsed file.
     pub fn enter_review_comment_mode(&mut self) {
-        self.input_mode = InputMode::Comment;
-        self.diff_state.scroll_x = 0;
-        self.comment_buffer.clear();
-        self.comment_cursor = 0;
-        self.comment_type = self.default_comment_type();
+        self.begin_comment_mode();
         self.comment_is_review_level = true;
-        self.comment_is_file_level = false;
-        self.comment_line = None;
-        self.comment_line_range = None;
-        self.editing_comment_id = None;
     }
 
     pub fn exit_comment_mode(&mut self) {
@@ -1051,6 +1046,36 @@ impl App {
         self.comment_is_review_level = false;
         self.editing_comment_id = None;
         self.comment_line_range = None;
+    }
+
+    /// Resets the comment box to a new empty comment. Every entry point that
+    /// opens the comment box calls this, then writes only its own anchor.
+    fn begin_comment_mode(&mut self) {
+        self.input_mode = InputMode::Comment;
+        if self.diff_view_mode != DiffViewMode::SideBySide {
+            self.diff_state.scroll_x = 0;
+        }
+        self.comment_buffer.clear();
+        self.comment_cursor = 0;
+        self.comment_type = self.default_comment_type();
+        self.comment_is_review_level = false;
+        self.comment_is_file_level = false;
+        self.comment_line = None;
+        self.comment_line_range = None;
+        self.editing_comment_id = None;
+    }
+
+    /// A file-scoped comment box and its saved comment render in the file body,
+    /// so starting a comment on a collapsed file's row expands that file.
+    fn reveal_collapsed_file_under_cursor(&mut self) {
+        if let Some(file_idx) = self
+            .line_annotations
+            .get(self.diff_state.cursor_line)
+            .and_then(annotation_file_idx)
+            && self.reveal_file_if_collapsed(file_idx)
+        {
+            self.rebuild_annotations();
+        }
     }
 
     /// True when the comment with this id has already been written to the forge.

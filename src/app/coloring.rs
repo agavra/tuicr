@@ -336,7 +336,7 @@ mod tests {
         assert!(!is_colored(&app, far_file), "far file must start uncolored");
 
         app.diff_state.current_file_idx = far_file;
-        app.enter_comment_mode(true, None);
+        app.enter_file_comment_mode();
         app.comment_buffer = "note".to_string();
         app.comment_cursor = app.comment_buffer.len();
         terminal

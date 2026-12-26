@@ -33,7 +33,7 @@ fn should_redraw_on_ctrl_l_without_typing_into_a_comment() {
     // Comment mode's catch-all arm inserts any modified char, so without the
     // global check Ctrl-l would type an `l`.
     let mut app = app_with(vec![file("a.rs", 3)]);
-    app.enter_comment_mode(true, None);
+    app.enter_file_comment_mode();
     app.comment_buffer = "nit".to_string();
     app.comment_cursor = 3;
 
