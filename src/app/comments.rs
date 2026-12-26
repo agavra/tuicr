@@ -577,7 +577,7 @@ impl App {
     }
 
     /// Find the comment at the current cursor position
-    fn find_comment_location_at_cursor(&self) -> Option<CommentLocation> {
+    pub(crate) fn find_comment_location_at_cursor(&self) -> Option<CommentLocation> {
         let target = self.diff_state.cursor_line;
         let commit_set = self.selected_commit_set();
         match self.line_annotations.get(target) {
@@ -635,7 +635,7 @@ impl App {
     }
 
     /// Resolve `location` to the comment it points at.
-    fn find_comment(&self, location: &CommentLocation) -> Option<&Comment> {
+    pub(crate) fn find_comment(&self, location: &CommentLocation) -> Option<&Comment> {
         match location {
             CommentLocation::Review { index } => self.session.review_comments.get(*index),
             CommentLocation::File { path, index } => self

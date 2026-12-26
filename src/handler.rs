@@ -15,6 +15,7 @@ use crate::input::{
     ACTIONS, Action, ActionSpec, Invocation, KeyChord, KeyContext, Resolution, map_command_key,
     map_comment_key, map_file_picker_filter_key, map_picker_filter_key, map_prompt_key,
 };
+use crate::model::review::CommentLocation;
 use crate::model::{ClearScope, LineSide};
 use crate::output::{
     export_to_file, generate_export_content, has_exportable_comments, has_exported_local_comments,
@@ -2298,13 +2299,26 @@ fn handle_shared_normal_action(app: &mut App, action: Action) {
         }
         Action::EnterCommandMode => app.enter_command_mode(),
         Action::EnterSearchMode => app.enter_search_mode(),
-        Action::AddLineComment => {
-            if let Some((line, side)) = app.get_line_at_cursor() {
-                app.enter_line_comment_mode(line, side);
-            } else {
-                app.set_message("Move cursor to a diff line to add a line comment");
+        Action::AddLineComment => match app.find_comment_location_at_cursor() {
+            Some(location @ CommentLocation::Line { line, side, .. }) => {
+                match app
+                    .find_comment(&location)
+                    .and_then(|comment| comment.line_range)
+                {
+                    Some(range) => app.enter_range_comment_mode(range, side),
+                    None => app.enter_line_comment_mode(line, side),
+                }
             }
-        }
+            Some(CommentLocation::File { .. }) => app.enter_file_comment_mode(),
+            Some(CommentLocation::Review { .. }) => app.enter_review_comment_mode(),
+            None => {
+                if let Some((line, side)) = app.get_line_at_cursor() {
+                    app.enter_line_comment_mode(line, side);
+                } else {
+                    app.set_message("Move cursor to a diff line to add a line comment");
+                }
+            }
+        },
         Action::AddFileComment => app.enter_file_comment_mode(),
         // `i` edits the comment at cursor. In vim mode the text cursor starts at
         // the beginning; otherwise (and for `A`) it starts at the end.
