@@ -2359,7 +2359,6 @@ mod tests {
             &["--ref-format=reftable"],
             "ssh://git@gitea.example.com/team/service.git",
         );
-        assert!(git2::Repository::discover(fx.clone.path()).is_err());
         let patches = fx.range(&fx.end).expect("range diff");
         assert_eq!(patches.len(), 2);
     }

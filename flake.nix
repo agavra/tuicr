@@ -47,6 +47,11 @@
             zlib
           ];
 
+          # nixpkgs still ships libgit2 1.9. Allow libgit2-sys to build its bundled 2.0.
+          preBuild = ''
+            unset LIBGIT2_NO_VENDOR
+          '';
+
           # Full test suite runs in CI / nix develop.
           doCheck = false;
 

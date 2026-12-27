@@ -37,7 +37,7 @@ fn commit_author_name(commit: &git2::Commit, mailmap: Option<&Mailmap>) -> Strin
         commit
             .author_with_mailmap(mailmap)
             .ok()
-            .and_then(|sig| sig.name().map(|n| n.to_string()))
+            .and_then(|sig| sig.name().ok().map(|n| n.to_string()))
             .unwrap_or_else(|| commit.author().name().unwrap_or("Unknown").to_string())
     } else {
         commit.author().name().unwrap_or("Unknown").to_string()
@@ -53,7 +53,7 @@ fn get_branch_tip_names(repo: &Repository) -> HashMap<Oid, Vec<String>> {
                 continue;
             };
 
-            let Ok(Some(name)) = branch.name() else {
+            let Ok(name) = branch.name() else {
                 continue;
             };
 
