@@ -40,7 +40,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Result, TuicrError};
-use crate::model::{DiffFile, DiffLine, LineOrigin, LineSide};
+use crate::model::{DiffFile, DiffHunk, DiffLine, LineOrigin, LineSide};
 use crate::syntax::{
     HighlightedLines, HighlightedSpans, SyntaxHighlighter, needs_full_file_highlight,
 };
@@ -162,7 +162,9 @@ pub(crate) fn slice_context_lines(content: &str, start_line: u32, end_line: u32)
 /// Calculate the number of hidden lines (gap) before a hunk.
 ///
 /// Returns the count of lines between the end of the previous hunk
-/// and the start of the current hunk.
+/// and the start of the current hunk. Assumes both hunks have non-zero
+/// new-side counts; use [`gap_before_hunk`] for parsed hunks, whose
+/// zero-count sides store the line before the hunk in `*_start`.
 pub fn calculate_gap(
     prev_hunk: Option<(&u32, &u32)>, // (new_start, new_count)
     current_new_start: u32,
@@ -178,6 +180,66 @@ pub fn calculate_gap(
             current_new_start.saturating_sub(prev_end)
         }
     }
+}
+
+/// First line number on the new side after `hunk` (one past the last new-side
+/// line it occupies).
+///
+/// A hunk with `new_count == 0` occupies no new-side lines; per unified-diff
+/// grammar its `new_start` is the line *before* the hunk, so the next line is
+/// `new_start + 1`.
+pub fn first_new_line_after(hunk: &DiffHunk) -> u32 {
+    if hunk.new_count == 0 {
+        hunk.new_start.saturating_add(1)
+    } else {
+        hunk.new_start + hunk.new_count
+    }
+}
+
+/// Last line number on the new side before `hunk` (0 when it starts at line 1).
+/// For a zero-count hunk `new_start` is that line.
+pub fn last_new_line_before(hunk: &DiffHunk) -> u32 {
+    if hunk.new_count == 0 {
+        hunk.new_start
+    } else {
+        hunk.new_start.saturating_sub(1)
+    }
+}
+
+/// Old-side twin of [`first_new_line_after`].
+pub fn first_old_line_after(hunk: &DiffHunk) -> u32 {
+    if hunk.old_count == 0 {
+        hunk.old_start.saturating_add(1)
+    } else {
+        hunk.old_start + hunk.old_count
+    }
+}
+
+/// Old-side twin of [`last_new_line_before`].
+pub fn last_old_line_before(hunk: &DiffHunk) -> u32 {
+    if hunk.old_count == 0 {
+        hunk.old_start
+    } else {
+        hunk.old_start.saturating_sub(1)
+    }
+}
+
+/// Number of hidden new-side lines between `prev_hunk` (or the start of the
+/// file when `None`) and `hunk`.
+pub fn gap_before_hunk(prev_hunk: Option<&DiffHunk>, hunk: &DiffHunk) -> u32 {
+    let start = prev_hunk.map_or(1, first_new_line_after);
+    last_new_line_before(hunk).saturating_sub(start.saturating_sub(1))
+}
+
+/// Number of hidden new-side lines after `last_hunk` through
+/// `total_new_lines` (0 for an emptied file or when the hunk reaches the end).
+pub fn eof_gap_after_hunk(last_hunk: &DiffHunk, total_new_lines: u32) -> u32 {
+    total_new_lines.saturating_sub(first_new_line_after(last_hunk).saturating_sub(1))
+}
+
+/// `new - old` line-number offset for the unchanged region after `hunk`.
+pub fn offset_after_hunk(hunk: &DiffHunk) -> i64 {
+    first_new_line_after(hunk) as i64 - first_old_line_after(hunk) as i64
 }
 
 /// Read a file from the working tree, returning `None` on any IO error.
@@ -997,5 +1059,62 @@ mod tests {
 
         // then
         assert_eq!(gap, 0); // saturating_sub prevents underflow
+    }
+
+    fn header_hunk(old_start: u32, old_count: u32, new_start: u32, new_count: u32) -> DiffHunk {
+        DiffHunk {
+            header: format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@"),
+            lines: Vec::new(),
+            old_start,
+            old_count,
+            new_start,
+            new_count,
+        }
+    }
+
+    #[test]
+    fn should_treat_zero_count_hunk_starts_as_line_before_hunk() {
+        let deleted = header_hunk(3, 1, 2, 0);
+        assert_eq!(first_new_line_after(&deleted), 3);
+        assert_eq!(last_new_line_before(&deleted), 2);
+        assert_eq!(first_old_line_after(&deleted), 4);
+        assert_eq!(last_old_line_before(&deleted), 2);
+        assert_eq!(offset_after_hunk(&deleted), -1);
+
+        let added = header_hunk(2, 0, 3, 2);
+        assert_eq!(first_new_line_after(&added), 5);
+        assert_eq!(last_new_line_before(&added), 2);
+        assert_eq!(first_old_line_after(&added), 3);
+        assert_eq!(last_old_line_before(&added), 2);
+        assert_eq!(offset_after_hunk(&added), 2);
+
+        let normal = header_hunk(5, 3, 7, 3);
+        assert_eq!(first_new_line_after(&normal), 10);
+        assert_eq!(last_new_line_before(&normal), 6);
+        assert_eq!(first_old_line_after(&normal), 8);
+        assert_eq!(last_old_line_before(&normal), 4);
+        assert_eq!(offset_after_hunk(&normal), 2);
+    }
+
+    #[test]
+    fn should_count_gaps_around_zero_count_hunks() {
+        let deleted = header_hunk(3, 1, 2, 0);
+        assert_eq!(gap_before_hunk(None, &deleted), 2);
+        assert_eq!(
+            gap_before_hunk(Some(&deleted), &header_hunk(10, 2, 9, 2)),
+            6
+        );
+
+        let emptied = header_hunk(1, 10, 0, 0);
+        assert_eq!(gap_before_hunk(None, &emptied), 0);
+        assert_eq!(eof_gap_after_hunk(&emptied, 0), 0);
+
+        let top_deleted = header_hunk(1, 1, 0, 0);
+        assert_eq!(gap_before_hunk(None, &top_deleted), 0);
+        assert_eq!(eof_gap_after_hunk(&top_deleted, 9), 9);
+
+        let added = header_hunk(2, 0, 3, 2);
+        assert_eq!(gap_before_hunk(None, &added), 2);
+        assert_eq!(eof_gap_after_hunk(&added, 12), 8);
     }
 }
