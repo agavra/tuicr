@@ -297,6 +297,41 @@ fn leader_walk_on_the_right_skips_a_hidden_file_list() {
 }
 
 #[test]
+fn leader_walk_when_file_list_is_on_top() {
+    let mut app = build_app();
+    app.file_list_position = FileListPosition::Top;
+    app.diff_view_mode = DiffViewMode::SideBySide;
+    app.show_file_list = true;
+    app.focused_panel = FocusedPanel::Diff;
+    app.cursor_side = LineSide::New;
+
+    // Horizontal walk in side-by-side diff switches sides without leaving diff.
+    app.focus_pane_left();
+    assert_eq!(app.focused_panel, FocusedPanel::Diff);
+    assert_eq!(app.cursor_side, LineSide::Old);
+
+    app.focus_pane_left();
+    assert_eq!(app.focused_panel, FocusedPanel::Diff);
+    assert_eq!(app.cursor_side, LineSide::Old);
+
+    app.focus_pane_right();
+    assert_eq!(app.focused_panel, FocusedPanel::Diff);
+    assert_eq!(app.cursor_side, LineSide::New);
+
+    // Vertical walk moves between diff and top file list.
+    app.focus_pane_up();
+    assert_eq!(app.focused_panel, FocusedPanel::FileList);
+
+    app.focus_pane_down();
+    assert_eq!(app.focused_panel, FocusedPanel::Diff);
+
+    // Hidden file list is skipped on `<leader>k`.
+    app.show_file_list = false;
+    app.focus_pane_up();
+    assert_eq!(app.focused_panel, FocusedPanel::Diff);
+}
+
+#[test]
 fn horizontal_keys_scroll_in_unified_and_leave_side_unchanged() {
     let mut app = build_app();
     app.diff_view_mode = DiffViewMode::Unified;

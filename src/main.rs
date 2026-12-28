@@ -438,8 +438,10 @@ fn main() -> anyhow::Result<()> {
         app.forge_backend_options = forge_backend_options;
         app.initial_comments_visibility = pr_comments_visibility;
         app.set_compact_folders(cfg.compact_folders.unwrap_or(false));
-        if cfg.file_list_position.as_deref() == Some("right") {
-            app.file_list_position = app::FileListPosition::Right;
+        match cfg.file_list_position.as_deref() {
+            Some("right") => app.file_list_position = app::FileListPosition::Right,
+            Some("top") => app.file_list_position = app::FileListPosition::Top,
+            _ => {}
         }
         if cfg.show_file_list == Some(false) {
             app.show_file_list = false;

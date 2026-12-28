@@ -131,7 +131,7 @@ count = true
 | `staged_markers`           | `false`      | Set `true` to mark staged (`●`) and unstaged (`○`) lines in both diff layouts of a combined staged and unstaged Git review (`tuicr -w`). Each combined diff load then reads the staged and unstaged diffs, including during diff watching. |
 | `show_file_list`           | `true`       | Whether the file list panel is visible on startup. Toggle with `<leader>e`.                                                                                |
 | `minimal_ui`               | `false`      | Diff-focused presentation: hides the brand header, the diff panel frame, and the status footer's contents while idle (the row stays reserved for commands and messages), and opens on the first file instead of the overview. Toggle with `:set minimal!`. |
-| `file_list_position`       | `left`       | `left` or `right`: which side of the diff the file list and comment navigator sit on. `<leader>h` / `<leader>l` move focus toward the pane on that side. |
+| `file_list_position`       | `left`       | `left`, `right`, or `top`: where the file list and comment navigator sit relative to the diff. `<leader>h` / `<leader>l` and `<leader>k` / `<leader>j` move focus following the layout. |
 | `compact_folders` | `false` | Join single-child directory chains into one file-tree row. Restart tuicr after changing this setting. |
 | `show_pr_checks`           | `false`      | Whether PR CI checks are fetched and shown. Set to `true` to include GitHub check rollups.                                                           |
 | `show_pr_comments`         | `true`       | Whether PR conversation comments are fetched and shown. Set to `false` to skip PR comments.                                                         |
