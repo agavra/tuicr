@@ -9,7 +9,9 @@ and the submit → refetch lifecycle.
 ```sh
 cargo build --release
 export TUICR_BIN=target/release/tuicr
-uv run --python 3.14 e2e/run.py                 # everything (~5 min)
+uv run --python 3.14 e2e/run.py                 # everything (parallel, default up to 4 jobs)
+uv run --python 3.14 e2e/run.py -j 1            # serial run (or E2E_JOBS=1)
+uv run --python 3.14 e2e/run.py --sample 30     # random sample of 30 scenarios (prints --seed)
 uv run --python 3.14 e2e/run.py pr/submit tree/ # filters: substrings of <area>/<behaviour>
 uv run --python 3.14 e2e/run.py --list          # names only
 uv run --python 3.14 e2e/selftest/run.py        # tests of the harness itself (no tuicr needed)
@@ -38,7 +40,7 @@ Python lint, format and type checks (`uvx ruff`, `uvx ty`; needs [uv](https://do
 Locale: tuicr and tmux run in UTF-8 (`en_US.UTF-8` if installed, otherwise `C.UTF-8`; override with
 `E2E_LOCALE`). The terminal is 160x45 (`E2E_COLS`/`E2E_ROWS`). Linux and macOS are supported.
 
-Environment knobs: `TUICR_BIN` (required), `E2E_ROOT` (scratch, default a fresh temp dir), `E2E_OUT`,
+Environment knobs: `TUICR_BIN` (required), `E2E_JOBS` (parallel workers, default `min(4, cpu_count)`; overridden by `-j`/`--jobs`), `E2E_ROOT` (scratch, default a fresh temp dir), `E2E_OUT`,
 `E2E_SOCKET` (tmux socket, default unique per run), `E2E_SCENARIO_DIR` (scenario root, default `e2e/scenarios`), `E2E_SCENARIO_TIMEOUT` (seconds per scenario, default 120), `E2E_SETTLE_QUIET` (default quiet period of `settle`; the defaults of both are under `[tool.tuicr-e2e]` in `pyproject.toml`, the environment wins),
 `E2E_TIMEOUT` (default wait, 10 s; the harness's other timeouts derive from it), `E2E_REJECT_WINDOW` (default window
 of `reject`, 0.04 × `E2E_TIMEOUT` = 0.4 s), `E2E_HG_DIR` (directory holding a real `hg`), `E2E_REQUIRE_HG=1`,
