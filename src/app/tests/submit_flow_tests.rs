@@ -2839,3 +2839,168 @@ fn should_drop_a_draft_state_failure_for_a_pr_that_is_no_longer_open() {
     assert!(app.pr_draft_state_rx.is_none());
     assert!(app.message.is_none());
 }
+
+/// Apply a same-head reload that reports the open PR as merged or closed,
+/// as `:e` does when the forge marks it read-only without moving HEAD.
+fn apply_same_head_reload_read_only(app: &mut App, merged: bool) {
+    let DiffSource::PullRequest(pr) = &app.diff_source else {
+        panic!("expected PR mode");
+    };
+    let repository = pr.key.repository.clone();
+    let number = pr.key.number;
+    let head_sha = pr.key.head_sha.clone();
+    let details = PullRequestDetails {
+        repository: repository.clone(),
+        number,
+        title: pr.title.clone(),
+        url: pr.url.clone(),
+        state: if merged { "MERGED" } else { "CLOSED" }.to_string(),
+        is_draft: false,
+        author: None,
+        head_ref_name: pr.head_ref_name.clone(),
+        base_ref_name: pr.base_ref_name.clone(),
+        head_sha: head_sha.clone(),
+        base_sha: pr.base_sha.clone(),
+        body: String::new(),
+        updated_at: None,
+        closed: true,
+        merged_at: merged.then(chrono::Utc::now),
+        diff_start_sha: None,
+    };
+    let diff_files = app.diff_files.clone();
+    let session = app.session.clone();
+    let pr_info = PullRequestInfo::from_details(details.clone());
+    app.apply_same_head_pr_reload(crate::forge::pr_open::OpenedPullRequest {
+        details,
+        diff_files,
+        session,
+        key: PrSessionKey::new(repository, number, head_sha),
+        commits: Vec::new(),
+        review_metadata: Default::default(),
+        pr_info,
+    });
+}
+
+#[test]
+fn should_refuse_submit_dispatch_when_same_head_reload_marks_pr_read_only_while_confirm_open() {
+    for (merged, reason) in [(true, "merged"), (false, "closed")] {
+        for event in [
+            SubmitEvent::Approve,
+            SubmitEvent::RequestChanges,
+            SubmitEvent::Draft,
+        ] {
+            // given an open PR whose vote/pending-review confirmation modal is up
+            let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+            // A refusing loopback forge: if the guard is missing, the background
+            // dispatch fails on the closed port instead of reaching a real forge.
+            set_forge(&mut app, ForgeRepository::gerrit("127.0.0.1:9", "proj"));
+            add_line_comment(
+                &mut app,
+                "src/lib.rs",
+                11,
+                line_comment(LineSide::New, Some(11), None),
+            );
+            app.start_submit(event);
+            assert_eq!(app.input_mode, InputMode::SubmitConfirm, "{event:?}");
+            assert!(app.submit_state.is_some(), "{event:?}");
+            // when the in-flight same-head reload lands and marks it read-only
+            apply_same_head_reload_read_only(&mut app, merged);
+            // and the user presses y on the still-open confirmation
+            crate::handler::handle_submit_confirm_action(
+                &mut app,
+                crate::input::Action::ConfirmYes,
+            );
+            // then nothing is dispatched and the stale modal closes with a warning
+            assert!(
+                app.pr_submit_state.is_none(),
+                "{event:?} state={reason}: dispatch started"
+            );
+            assert!(app.pr_submit_rx.is_none(), "{event:?} state={reason}");
+            assert!(app.submit_state.is_none(), "{event:?} state={reason}");
+            assert_eq!(
+                app.input_mode,
+                InputMode::Normal,
+                "{event:?} state={reason}"
+            );
+            let message = app.message.as_ref().expect("expected a warning");
+            assert_eq!(message.message_type, MessageType::Warning);
+            assert_eq!(
+                message.content,
+                format!(
+                    "Cannot submit {}: PR is {reason}. Use :submit comment",
+                    event.human_label()
+                ),
+                "{event:?} state={reason}"
+            );
+        }
+    }
+
+    // A Comment confirmation that outlives the reload is still allowed to dispatch.
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    set_forge(&mut app, ForgeRepository::gerrit("127.0.0.1:9", "proj"));
+    add_line_comment(
+        &mut app,
+        "src/lib.rs",
+        11,
+        line_comment(LineSide::New, Some(11), None),
+    );
+    app.start_submit(SubmitEvent::Comment);
+    assert_eq!(app.input_mode, InputMode::SubmitConfirm);
+    apply_same_head_reload_read_only(&mut app, true);
+    crate::handler::handle_submit_confirm_action(&mut app, crate::input::Action::ConfirmYes);
+    assert!(
+        app.pr_submit_state.is_some(),
+        "comment dispatch should still start"
+    );
+}
+
+#[test]
+fn should_refuse_draft_state_dispatch_when_same_head_reload_marks_pr_read_only_while_confirm_open()
+{
+    for (merged, reason) in [(true, "merged"), (false, "closed")] {
+        for draft in [true, false] {
+            // given an open PR whose :draft / :ready confirmation modal is up
+            let mut app = app_with_draft_pr(true);
+            set_forge(&mut app, ForgeRepository::gerrit("127.0.0.1:9", "proj"));
+            app.pr_info = Some(PullRequestInfo::from_details(pr_details(!draft)));
+            app.begin_set_draft_state(draft);
+            let expected_action = if draft {
+                ConfirmAction::MarkDraft
+            } else {
+                ConfirmAction::MarkReady
+            };
+            assert_eq!(app.input_mode, InputMode::Confirm, "draft={draft}");
+            assert_eq!(app.pending_confirm, Some(expected_action), "draft={draft}");
+            assert_eq!(app.pending_draft_state, Some(draft), "draft={draft}");
+            // when the in-flight same-head reload lands and marks it read-only
+            apply_same_head_reload_read_only(&mut app, merged);
+            // and the user presses y on the still-open confirmation
+            crate::handler::handle_confirm_action(&mut app, crate::input::Action::ConfirmYes);
+            // then no draft-state change is dispatched and the prompt closes with a warning
+            assert!(
+                app.pr_draft_state_rx.is_none(),
+                "draft={draft} state={reason}: dispatch started"
+            );
+            assert_eq!(
+                app.input_mode,
+                InputMode::Normal,
+                "draft={draft} state={reason}"
+            );
+            assert!(
+                app.pending_confirm.is_none(),
+                "draft={draft} state={reason}"
+            );
+            assert!(
+                app.pending_draft_state.is_none(),
+                "draft={draft} state={reason}"
+            );
+            let message = app.message.as_ref().expect("expected a warning");
+            assert_eq!(message.message_type, MessageType::Warning);
+            assert_eq!(
+                message.content,
+                format!("Cannot change draft state: PR is {reason}"),
+                "draft={draft} state={reason}"
+            );
+        }
+    }
+}

@@ -800,9 +800,11 @@ impl App {
                 .eq(self.pr_commits.iter().map(|c| &c.oid)));
         self.set_pr_last_reviewed_commit_from_metadata(&opened.commits, &opened.review_metadata);
         let collapsed = self.unchanged_collapsed_dirs(&opened.diff_files);
-        // Keep the active base in sync even when the head has not changed.
+        // Keep the active base, title and read-only state in sync even when
+        // the head has not changed: a PR merged or closed remotely keeps its
+        // head, and the submit and draft-state guards read these flags.
         if let DiffSource::PullRequest(pr) = &mut self.diff_source {
-            pr.base_sha = opened.details.base_sha.clone();
+            pr.sync_from_details(&opened.details);
         }
         self.pr_info = Some(opened.pr_info);
         if identity_changed {
@@ -1691,6 +1693,14 @@ impl App {
         let Some(draft) = self.pending_draft_state.take() else {
             return;
         };
+        // Recheck at dispatch: a same-head reload landing while the prompt is
+        // open may have marked the PR read-only since `begin_set_draft_state`.
+        if let DiffSource::PullRequest(pr) = &self.diff_source
+            && let Some(reason) = pr.read_only_reason()
+        {
+            self.set_warning(format!("Cannot change draft state: PR is {reason}"));
+            return;
+        }
         let Some(details) = self.open_pr_details() else {
             return;
         };

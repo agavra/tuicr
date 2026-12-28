@@ -1474,6 +1474,87 @@ fn should_warn_when_opening_closed_pr() {
 }
 
 #[test]
+fn should_refresh_read_only_state_on_same_head_pr_reload() {
+    for (state, merged, reason) in [("MERGED", true, "merged"), ("CLOSED", false, "closed")] {
+        let _reviews = TestReviewsDir::new();
+        let mut app = build_app();
+        let summary = sample_pr(424299, "reloaded read-only state");
+        let mut details = test_pr_details(424299, "reloaded read-only state");
+        details.head_sha = "aaaaaaaaaaaaaaaa".to_string();
+        let backend = Box::new(FakeForgeBackend::open_pr_details(
+            details.clone(),
+            two_file_patch("new changed"),
+        ));
+        app.open_pr_with_backend(&summary, backend, None).unwrap();
+        let request = PrReloadRequest {
+            repository: details.repository.clone(),
+            pr_number: details.number,
+            head_sha: details.head_sha.clone(),
+            started_at: Instant::now(),
+            anchor: None,
+            restore_overview_cursor: None,
+        };
+        let mut reloaded = details.clone();
+        reloaded.title = "Renamed while read-only".to_string();
+        reloaded.state = state.to_string();
+        reloaded.closed = true;
+        reloaded.merged_at = merged.then(chrono::Utc::now);
+        // when the same head is reloaded and the PR is merged or closed remotely
+        app.finish_pr_reload(
+            reloaded.clone(),
+            structured_patch(&two_file_patch("new changed")),
+            Vec::new(),
+            PullRequestReviewMetadata::default(),
+            crate::forge::traits::PullRequestInfo::from_details(reloaded),
+            &request,
+        )
+        .unwrap();
+        // then the diff source's display and read-only state follow the reload
+        let DiffSource::PullRequest(pr) = &app.diff_source else {
+            panic!("expected PR mode");
+        };
+        assert_eq!(pr.read_only_reason(), Some(reason), "state={state}");
+        assert_eq!(pr.state, state);
+        assert!(pr.closed, "state={state}");
+        assert_eq!(pr.title, "Renamed while read-only", "state={state}");
+        // and votes are refused with a warning instead of opening the confirm modal
+        app.start_submit(crate::forge::submit::SubmitEvent::Approve);
+        let msg = app
+            .message
+            .as_ref()
+            .map(|m| m.content.as_str())
+            .unwrap_or("");
+        assert_eq!(
+            app.input_mode,
+            InputMode::Normal,
+            "state={state}: approve opened a modal: {msg:?}"
+        );
+        assert!(
+            app.submit_state.is_none(),
+            "state={state}: approve state built: {msg:?}"
+        );
+        assert_eq!(
+            msg,
+            format!("Cannot submit Approve: PR is {reason}. Use :submit comment"),
+            "state={state}"
+        );
+        // and :ready/:draft refuse to change draft state on the remote PR
+        app.begin_set_draft_state(false);
+        let msg = app
+            .message
+            .as_ref()
+            .map(|m| m.content.as_str())
+            .unwrap_or("");
+        assert_eq!(
+            msg,
+            format!("Cannot change draft state: PR is {reason}"),
+            "state={state}"
+        );
+        assert_eq!(app.input_mode, InputMode::Normal, "state={state}");
+    }
+}
+
+#[test]
 fn should_surface_pr_open_error_into_selector_state() {
     // given a selector with a loaded PR list and an in-flight async open
     // whose backend fails at get_pull_request

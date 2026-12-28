@@ -691,6 +691,20 @@ impl PullRequestDiffSource {
         }
     }
 
+    /// Refresh the display and read-only state from reloaded PR details,
+    /// keeping the session key. A PR merged or closed remotely keeps its head,
+    /// so these fields must follow a same-head reload for the guards to see it.
+    pub fn sync_from_details(&mut self, details: &crate::forge::traits::PullRequestDetails) {
+        self.base_sha = details.base_sha.clone();
+        self.title = details.title.clone();
+        self.url = details.url.clone();
+        self.head_ref_name = details.head_ref_name.clone();
+        self.base_ref_name = details.base_ref_name.clone();
+        self.state = details.state.clone();
+        self.closed = details.closed;
+        self.merged = details.merged_at.is_some();
+    }
+
     pub fn read_only_reason(&self) -> Option<&'static str> {
         if self.merged {
             Some("merged")
