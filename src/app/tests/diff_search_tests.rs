@@ -483,6 +483,15 @@ fn should_match_each_line_of_a_local_comment_that_contains_the_text() {
 }
 
 #[test]
+fn should_match_the_end_of_each_comment_line_with_windows_line_endings() {
+    let mut app = app_with_line_comment(&["plain"], "one needle\r\nother\r\ntwo needle");
+
+    assert!(search(&mut app, "needle$"));
+
+    assert_eq!(matched_comment_rows(&app), [1, 3]);
+}
+
+#[test]
 fn should_match_the_wrapped_comment_row_where_the_text_starts() {
     let filler = "x".repeat(17);
     let mut app = app_with_line_comment(&["plain"], &format!("{filler}needle{filler}needle"));

@@ -79,6 +79,7 @@ impl<'a> CommentBox<'a> {
             }
             row += 1;
             for line in section.body.split('\n') {
+                let text = line.strip_suffix('\r').unwrap_or(line);
                 let segments = match self.content_area {
                     Some(width) => wrap_segments(line, width),
                     None => vec![line],
@@ -91,7 +92,7 @@ impl<'a> CommentBox<'a> {
                         Some(start)
                     })
                     .collect();
-                matches.extend(needle.match_starts(line).into_iter().map(|start| {
+                matches.extend(needle.match_starts(text).into_iter().map(|start| {
                     row + segment_starts.partition_point(|&segment| segment <= start) - 1
                 }));
                 row += segments.len();
