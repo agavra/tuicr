@@ -201,7 +201,7 @@ impl App {
         let highlighter = self.theme.syntax_highlighter();
         let change_status = Self::get_change_status_with_ignore(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             highlighter,
             self.path_filter.as_deref(),
         )?;
@@ -283,7 +283,7 @@ impl App {
             let highlighter = self.theme.syntax_highlighter();
             match Self::get_working_tree_diff_with_ignore(
                 self.vcs.as_ref(),
-                &self.vcs_info.root_path,
+                self.ignore_repo_root(),
                 highlighter,
                 self.diff_load_options(),
             ) {
@@ -564,7 +564,7 @@ impl App {
                 let highlighter = self.theme.syntax_highlighter();
                 let change_status = Self::get_change_status_with_ignore(
                     self.vcs.as_ref(),
-                    &self.vcs_info.root_path,
+                    self.ignore_repo_root(),
                     highlighter,
                     self.path_filter.as_deref(),
                 )?;
@@ -1146,7 +1146,7 @@ impl App {
         let highlighter = self.theme.syntax_highlighter();
         let diff_files = match Self::get_commit_range_diff_with_ignore(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             &ResolvedRevisionRange::from_commit_ids(&selected_ids, RevisionDiffTarget::CommitList),
             highlighter,
             self.path_filter.as_deref(),
@@ -1232,7 +1232,7 @@ impl App {
                 let highlighter = self.theme.syntax_highlighter();
                 let fetched = match Self::fetch_diff_files_for_source(
                     self.vcs.as_ref(),
-                    &self.vcs_info.root_path,
+                    self.ignore_repo_root(),
                     &fetch_source,
                     self.revision_review.as_ref().map(|review| &review.range),
                     highlighter,
