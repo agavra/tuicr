@@ -202,6 +202,16 @@ impl SearchPattern {
         }
     }
 
+    pub(crate) fn match_starts(&self, text: &str) -> Vec<usize> {
+        match &self.literal_folded {
+            Some(needle) => literal_matches(text, needle)
+                .into_iter()
+                .map(|(start, _)| start)
+                .collect(),
+            None => self.regex.find_iter(text).map(|m| m.start()).collect(),
+        }
+    }
+
     fn ranges(&self, text: &str) -> Vec<(usize, usize)> {
         match &self.literal_folded {
             Some(needle) => search_match_ranges(text, needle),
@@ -242,17 +252,20 @@ pub(crate) fn contains_fold(text: &str, needle_folded: &str) -> bool {
 }
 
 fn search_match_ranges(text: &str, needle_lower: &str) -> Vec<(usize, usize)> {
+    merge_touching_ranges(literal_matches(text, needle_lower).into_iter())
+}
+
+fn literal_matches(text: &str, needle_lower: &str) -> Vec<(usize, usize)> {
     if needle_lower.is_empty() || text.is_empty() {
         return Vec::new();
     }
 
     if text.is_ascii() {
         let lower = text.to_ascii_lowercase();
-        return merge_touching_ranges(
-            lower
-                .match_indices(needle_lower)
-                .map(|(start, _)| (start, start + needle_lower.len())),
-        );
+        return lower
+            .match_indices(needle_lower)
+            .map(|(start, _)| (start, start + needle_lower.len()))
+            .collect();
     }
 
     let lower = fold_for_search(text);
@@ -270,19 +283,22 @@ fn search_match_ranges(text: &str, needle_lower: &str) -> Vec<(usize, usize)> {
     }
     owner.push(text.len());
 
-    merge_touching_ranges(lower.match_indices(needle_lower).map(|(start, _)| {
-        let end = start + needle_lower.len();
-        let orig_start = owner[start];
-        let mut orig_end = owner[end];
-        if end < lower.len() && owner[end] == owner[end - 1] {
-            let ch = text[orig_end..]
-                .chars()
-                .next()
-                .expect("owner offsets are char boundaries");
-            orig_end += ch.len_utf8();
-        }
-        (orig_start, orig_end)
-    }))
+    lower
+        .match_indices(needle_lower)
+        .map(|(start, _)| {
+            let end = start + needle_lower.len();
+            let orig_start = owner[start];
+            let mut orig_end = owner[end];
+            if end < lower.len() && owner[end] == owner[end - 1] {
+                let ch = text[orig_end..]
+                    .chars()
+                    .next()
+                    .expect("owner offsets are char boundaries");
+                orig_end += ch.len_utf8();
+            }
+            (orig_start, orig_end)
+        })
+        .collect()
 }
 
 fn merge_touching_ranges(matches: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {

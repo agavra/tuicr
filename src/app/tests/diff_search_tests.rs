@@ -426,20 +426,46 @@ fn should_match_remote_thread_and_review_summary_by_the_github_badge_on_github()
     assert!(!search(&mut app, "gitlab a\\.rs"));
 }
 
-fn assert_one_match_per_comment(app: &mut App, pattern: &str, expected: usize) {
-    assert!(search(app, pattern));
-    assert_eq!(app.search_matches.len(), expected);
-    for &idx in &app.search_matches {
-        assert_eq!(app.line_annotations[idx], app.line_annotations[idx + 1]);
-        assert_ne!(app.line_annotations[idx], app.line_annotations[idx - 1]);
-    }
+fn matched_comment_rows(app: &App) -> Vec<usize> {
+    app.search_matches
+        .iter()
+        .map(|&idx| {
+            let first_row = app
+                .line_annotations
+                .iter()
+                .position(|row| *row == app.line_annotations[idx])
+                .expect("matched row");
+            idx - first_row
+        })
+        .collect()
+}
+
+fn local_comment(content: &str) -> Comment {
+    Comment::new(content.into(), CommentType::None, None)
+}
+
+fn app_with_line_comment(contents: &[&str], comment: &str) -> App {
+    let mut app = app_with(vec![file("a.rs", contents)]);
+    app.session
+        .get_file_mut(&PathBuf::from("a.rs"))
+        .expect("registered file")
+        .add_line_comment(1, local_comment(comment));
+    app.rebuild_annotations();
+    app
+}
+
+fn first_line_comment_row(app: &App) -> usize {
+    app.line_annotations
+        .iter()
+        .position(|row| matches!(row, AnnotatedLine::LineComment { .. }))
+        .expect("line comment")
 }
 
 #[test]
-fn should_match_each_local_comment_once_on_its_first_row() {
+fn should_match_each_line_of_a_local_comment_that_contains_the_text() {
     let mut app = app_with(vec![file("a.rs", &["plain line", "tail"])]);
-    let comment = || Comment::new("first\nneedle\nlast".into(), CommentType::None, None);
-    app.session.review_comments = vec![comment(), comment()];
+    let comment = || local_comment("needle first\nother\nthen needle, needle again\nlast");
+    app.session.review_comments = vec![comment()];
     let review = app
         .session
         .get_file_mut(&PathBuf::from("a.rs"))
@@ -451,41 +477,111 @@ fn should_match_each_local_comment_once_on_its_first_row() {
     for mode in [DiffViewMode::Unified, DiffViewMode::SideBySide] {
         app.diff_view_mode = mode;
         app.rebuild_annotations();
-        assert_one_match_per_comment(&mut app, "needle", 5);
+        assert!(search(&mut app, "needle"));
+        assert_eq!(matched_comment_rows(&app), [1, 3, 1, 3, 1, 3, 1, 3]);
     }
 }
 
 #[test]
-fn should_match_a_remote_thread_and_review_summary_once_on_their_first_row() {
-    let mut app = forge_app(crate::forge::traits::ForgeRepository::github(
-        "github.com",
-        "octo",
-        "demo",
-    ));
-    let reply = app.forge_review_threads[0].comments[0].clone();
-    app.forge_review_threads[0].comments.push(reply);
+fn should_match_the_wrapped_comment_row_where_the_text_starts() {
+    let filler = "x".repeat(17);
+    let mut app = app_with_line_comment(&["plain"], &format!("{filler}needle{filler}needle"));
+    app.diff_state.viewport_width = 30;
     app.rebuild_annotations();
 
-    assert_one_match_per_comment(&mut app, "thread body", 1);
-    assert_one_match_per_comment(&mut app, "overall lgtm", 1);
+    for pattern in ["needle", "ne+dle"] {
+        app.diff_state.cursor_line = 0;
+        assert!(search(&mut app, pattern));
+        assert_eq!(matched_comment_rows(&app), [1, 3]);
+    }
 }
 
 #[test]
-fn should_find_the_comment_under_the_cursor_when_searching_from_inside_it() {
+fn should_match_each_wrapped_comment_row_of_an_unbroken_repeated_text() {
+    let mut app = app_with_line_comment(&["plain"], &"ab".repeat(30));
+    app.diff_state.viewport_width = 30;
+    app.rebuild_annotations();
+
+    for pattern in ["ab", "a[b]"] {
+        app.diff_state.cursor_line = 0;
+        assert!(search(&mut app, pattern));
+        assert_eq!(matched_comment_rows(&app), [1, 2, 3]);
+    }
+}
+
+#[test]
+fn should_match_each_line_of_remote_comments_that_contains_the_text() {
     let mut app = forge_app(crate::forge::traits::ForgeRepository::github(
         "github.com",
         "octo",
         "demo",
     ));
-    for pattern in ["thread body", "overall lgtm"] {
-        assert!(search(&mut app, pattern));
-        let first_row = app.search_matches[0];
-        app.diff_state.cursor_line = first_row + 1;
-        app.message = None;
+    let thread = &mut app.forge_review_threads[0];
+    thread.comments[0].body = "thread body\nneedle\nneedle".into();
+    let mut reply = thread.comments[0].clone();
+    reply.body = "reply\nneedle".into();
+    thread.comments.push(reply);
+    app.forge_review_summaries[0].body = "Overall LGTM\nneedle".into();
+    app.rebuild_annotations();
 
-        assert!(search(&mut app, pattern));
+    assert!(search(&mut app, "needle"));
+    assert_eq!(
+        matched_annotations(&app),
+        ["summary", "thread", "thread", "thread"]
+    );
+    assert_eq!(matched_comment_rows(&app), [2, 2, 3, 2]);
 
-        assert_eq!(app.diff_state.cursor_line, first_row);
-        assert_eq!(message(&app), None);
+    assert!(search(&mut app, "github @bob"));
+    assert_eq!(matched_comment_rows(&app), [0]);
+}
+
+#[test]
+fn should_step_to_the_nearest_match_from_every_row_of_a_comment() {
+    let mut app = app_with_line_comment(&["needle in code"], "needle one\nother\nneedle two");
+    assert!(search(&mut app, "needle"));
+    let top = first_line_comment_row(&app);
+    let (code, one, two) = (top - 1, top + 1, top + 3);
+    assert_eq!(app.search_matches, [code, one, two]);
+
+    for (from, previous, next) in [
+        (top, code, one),
+        (one, code, two),
+        (one + 1, one, two),
+        (two, one, code),
+        (two + 1, two, code),
+    ] {
+        app.diff_state.cursor_line = from;
+        assert!(app.search_prev_in_diff());
+        assert_eq!(app.diff_state.cursor_line, previous, "N from row {from}");
+
+        app.diff_state.cursor_line = from;
+        assert!(app.search_next_in_diff());
+        assert_eq!(app.diff_state.cursor_line, next, "n from row {from}");
     }
+}
+
+#[test]
+fn should_leave_a_comment_with_one_match_when_stepping_back_from_the_matching_row() {
+    let mut app = app_with_line_comment(&["needle in code"], "intro\nneedle\nlast");
+    assert!(search(&mut app, "needle"));
+    let code = app.diff_state.cursor_line;
+    app.diff_state.cursor_line = first_line_comment_row(&app) + 2;
+    assert_eq!(app.search_match_position(), Some((2, 2)));
+
+    assert!(app.search_prev_in_diff());
+
+    assert_eq!(app.diff_state.cursor_line, code);
+    assert_eq!(app.search_match_position(), Some((1, 2)));
+}
+
+#[test]
+fn should_find_the_match_under_the_cursor_when_searching_from_inside_a_comment() {
+    let mut app = app_with_line_comment(&["needle in code"], "intro\nneedle\nlast");
+    let matching_row = first_line_comment_row(&app) + 2;
+    app.diff_state.cursor_line = matching_row;
+
+    assert!(search(&mut app, "needle"));
+
+    assert_eq!(app.diff_state.cursor_line, matching_row);
+    assert_eq!(message(&app), None);
 }

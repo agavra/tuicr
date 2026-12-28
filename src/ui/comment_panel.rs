@@ -73,13 +73,17 @@ pub(crate) fn wrap_segments(text: &str, content_area: usize) -> Vec<&str> {
 /// bottom border) at `viewport_width`. Shared by local and PR issue comments
 /// so the annotation counters match `format_comment_lines`.
 pub(crate) fn comment_box_rows(body: &str, viewport_width: usize) -> usize {
-    // indicator(1) + border_prefix(7) + safety_margin(2) = 10
-    let content_area = viewport_width.saturating_sub(10);
+    let content_area = comment_box_content_area(viewport_width);
     let visual_lines: usize = body
         .split('\n')
         .map(|line| wrap_segments(line, content_area).len())
         .sum();
     2 + visual_lines
+}
+
+pub(crate) fn comment_box_content_area(viewport_width: usize) -> usize {
+    // indicator(1) + border_prefix(7) + safety_margin(2) = 10
+    viewport_width.saturating_sub(10)
 }
 
 fn comment_content_width(width: usize) -> usize {
