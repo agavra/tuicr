@@ -842,7 +842,7 @@ impl App {
         self.revision_review = Some(new_review);
         self.diff_source = source;
 
-        let (file_count, _) = self.apply_diff_files(diff_files);
+        let (file_count, _) = self.apply_diff_files(diff_files, false);
         // Show the whole refreshed range; keeping a stale per-commit subrange
         // would hide the commits this reload was asked to pick up.
         self.install_review_commits(review_commits, CommitSelectionStart::All)?;
@@ -1032,6 +1032,20 @@ impl App {
         Self::source_for_commit_subrange(review_commits, start, end)
     }
 
+    /// Whether [`Self::narrowed_fetch_source`] actually changes `diff_source`.
+    ///
+    /// A strict commit selection alone does not narrow a working-tree source:
+    /// `narrowed_fetch_source` leaves it alone, so a `-w` review narrowed in
+    /// the commit pane still fetches (and must reconcile) the whole worktree.
+    fn fetch_is_narrowed(
+        diff_source: &DiffSource,
+        review_commits: &[CommitInfo],
+        commit_selection_range: Option<(usize, usize)>,
+    ) -> bool {
+        Self::narrowed_fetch_source(diff_source, review_commits, commit_selection_range)
+            != *diff_source
+    }
+
     /// Where the current commit selection lands in a rebuilt pane.
     ///
     /// Rebuilding renumbers `review_commits`, and `commit_selection_range`
@@ -1181,10 +1195,33 @@ impl App {
         }
     }
 
+    /// Registers one fetched diff file in `session`. Under `preserve_scope` a
+    /// narrowed view only adds unseen files; revision drafts still reconcile
+    /// like a full reload because they show the same on-disk file in every
+    /// commit selection.
+    pub(in crate::app) fn register_diff_file(
+        session: &mut ReviewSession,
+        draft_paths: &[PathBuf],
+        file: &DiffFile,
+        preserve_scope: bool,
+    ) -> bool {
+        if preserve_scope && !draft_paths.contains(file.display_path()) {
+            session.add_diff_file_preserving_hunks(file)
+        } else {
+            session.add_diff_file(file)
+        }
+    }
+
     /// Applies fetched diff files: session bookkeeping, tree/gap reset, and
     /// best-effort cursor restoration. Returns `(file_count, invalidated_count)`
     /// where `invalidated_count` is the number of previously reviewed files
     /// whose content changed.
+    ///
+    /// `preserve_scope` marks `diff_files` as a narrowed view of the review
+    /// (a strict commit selection whose fetch was actually narrowed): existing
+    /// commit files keep their whole-review `content_hash`, `reviewed` flag and
+    /// hunk marks. `-r --file` drafts are the same on-disk file in every commit
+    /// selection, so they still reconcile and `invalidated_count` counts them.
     ///
     /// The cursor-capture at the top reads `self.diff_files` and
     /// `self.diff_state` as they stood before this call. The synchronous
@@ -1193,7 +1230,11 @@ impl App {
     /// worker fetches off-thread, so it has no such guarantee. Callers
     /// reached from a background result must check relevance first, which
     /// `poll_diff_watch_changes` does via `diff_watch_result_is_stale`.
-    fn apply_diff_files(&mut self, diff_files: Vec<DiffFile>) -> (usize, usize) {
+    fn apply_diff_files(
+        &mut self,
+        diff_files: Vec<DiffFile>,
+        preserve_scope: bool,
+    ) -> (usize, usize) {
         let current_path = self.current_file_path().cloned();
         let prev_file_idx = self.diff_state.current_file_idx;
         let prev_cursor_line = self.diff_state.cursor_line;
@@ -1208,9 +1249,10 @@ impl App {
             prev_cursor_line.saturating_sub(start)
         };
 
+        let draft_paths = self.revision_draft_paths().to_vec();
         let mut invalidated = 0;
         for file in &diff_files {
-            if self.session.add_diff_file(file) {
+            if Self::register_diff_file(&mut self.session, &draft_paths, file, preserve_scope) {
                 invalidated += 1;
             }
         }
@@ -1280,9 +1322,10 @@ impl App {
     /// `invalidated_count` is the number of previously reviewed files whose content changed.
     pub fn reload_diff_files(&mut self) -> Result<(usize, usize)> {
         let diff_files = self.fetch_diff_files()?;
-        let full_reload = !Self::is_strict_commit_selection(
+        let full_reload = !Self::fetch_is_narrowed(
+            &self.diff_source,
+            &self.review_commits,
             self.commit_selection_range,
-            self.review_commits.len(),
         );
         let invalidated = self.session.invalidated_diff_file_count(&diff_files);
         if full_reload {
@@ -1292,7 +1335,7 @@ impl App {
             // A watch tick that read an earlier draft must not overwrite the reload.
             self.diff_watch_reload = None;
         }
-        let (count, applied_invalidated) = self.apply_diff_files(diff_files);
+        let (count, applied_invalidated) = self.apply_diff_files(diff_files, !full_reload);
         Ok((
             count,
             if full_reload {
@@ -1666,6 +1709,15 @@ impl App {
             return false;
         }
 
+        // Judge narrowing from the in-flight request before
+        // `apply_fetched_commits` can re-anchor the selection. A working-tree
+        // source stays full even under a strict selection, so its fetch
+        // still reconciles.
+        let preserve_scope = Self::fetch_is_narrowed(
+            &request.diff_source,
+            &self.review_commits,
+            request.commit_selection_range,
+        );
         let commit_pane_changed = self.apply_fetched_commits(commits, change_status);
 
         // Every arm yields rather than returning early, so a tick that changed
@@ -1687,7 +1739,7 @@ impl App {
                 } else if diff_files.is_empty() {
                     false
                 } else {
-                    self.apply_watched_diff(diff_files)
+                    self.apply_watched_diff(diff_files, preserve_scope)
                 }
             }
             Err(err) => {
@@ -1712,14 +1764,14 @@ impl App {
     /// this compares against what is on screen now. Applying anyway would clear
     /// expanded gaps and print a second "Reloaded" message with nothing new to
     /// show.
-    fn apply_watched_diff(&mut self, diff_files: Vec<DiffFile>) -> bool {
+    fn apply_watched_diff(&mut self, diff_files: Vec<DiffFile>, preserve_scope: bool) -> bool {
         let staged_markers = self.vcs_open_options.staged_markers;
         if diff_files_fingerprint(&diff_files, staged_markers)
             == diff_files_fingerprint(&self.diff_files, staged_markers)
         {
             return false;
         }
-        let (count, invalidated) = self.apply_diff_files(diff_files);
+        let (count, invalidated) = self.apply_diff_files(diff_files, preserve_scope);
         match invalidated {
             0 => self.set_message(format!("Reloaded {count} files")),
             changed => self.set_message(format!(
