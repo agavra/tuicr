@@ -34,8 +34,8 @@ subcommand.
 
 Without a target, `tuicr pr` reviews the open PR for the branch checked out in
 the current directory, like `gh pr view`. It finds the PR on the same repository
-a bare number would use (`--repo-url` / `--remote` first, then the checkout's
-`origin`, or its upstream for a fork). GitHub, GitLab, Gitea/Forgejo, Bitbucket and Azure
+a bare number would use (`--repo-url` / `--remote` first, then the `remote` config
+key, then the checkout's `origin`, or its upstream for a fork). GitHub, GitLab, Gitea/Forgejo, Bitbucket and Azure
 DevOps match the PR whose head branch is the checked-out branch, scanning at most
 1,000 open PRs. Gerrit matches the `Change-Id` trailer of the `HEAD` commit. The
 command fails, naming `tuicr pr <number>` as the way out, when no PR matches, when
@@ -141,6 +141,9 @@ Both `--remote` and `--repo-url` select the repository directly, without a fork-
 lookup. They cannot be combined. When `--remote` is supplied, its lookup must
 succeed before a full PR URL or `owner/repo#N` target takes precedence. Omit
 `--remote` when using an explicit target outside a Git checkout.
+
+The [`remote`](CONFIG.md#options) config key sets a default for `--remote`. Either
+flag overrides it, and unlike the flag it is ignored where the remote does not resolve.
 
 ### Scope selection
 

@@ -62,6 +62,7 @@ no_update_check = false
 review_watch_interval_ms = 1000
 single_file_view = false
 username = "user"
+remote = "origin"
 diff_watch_interval_ms = 0
 
 backend = "libgit2"
@@ -160,6 +161,7 @@ count = true
 | `review_watch_interval_ms` | `1000`       | Poll interval for persisted review-session changes. Set to `0` to disable automatic local-session reloads.                                                 |
 | `single_file_view`         | `false`      | Start in single-file view for supported review targets. Pristine `--all-files` mode always starts in single-file view.                                     |
 | `username`                 | `"user"`     | Display name stamped on local comments and used as the viewer identity for local comment coloring.                                                         |
+| `remote`                   | unset        | Default for [`--remote`](CLI.md#flags): the Git remote whose repository PR operations use. Set it to `"origin"` to work on a fork's own PRs instead of its upstream's. `--remote` and `--repo-url` override it. A checkout where the remote is missing or has no recognized forge URL uses the default repository, without a warning. |
 | `diff_watch_interval_ms`   | `0`          | Poll interval for re-reading the local diff so uncommitted changes show without `:e`. The same tick refreshes the commit pane, including the "Staged changes" and "Unstaged changes" rows (in Git repos both rows always stay, even when a side is empty). A commit-range review, from `-r` or picked in the commit selector, keeps its range in the pane. With `-w` it refreshes only those two rows. Without it the pane never gains them. `0` (default) disables it. Ignored for PR and `--all-files` reviews. |
 | `backend`                  | `libgit2`    | Git backend: `libgit2` or `cli`. Sparse-checkout repos auto-route to `cli`.                                                                                |
 | `clipboard`                | (none)       | Ordered list of clipboard mechanisms for `:clip` / visual yank, e.g. `["arboard", "osc52"]`. Values: `arboard`, `pbcopy`, `subprocess` (xclip/wl-copy), `osc52`. Omit the key for automatic per-environment detection. |
