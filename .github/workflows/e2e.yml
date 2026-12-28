@@ -84,7 +84,12 @@ jobs:
           E2E_REQUIRE_HG: "1"
           E2E_REQUIRE_JJ: "1"
           E2E_REQUIRE_SKIPS_ZERO: "1"
-        run: uv run --python 3.14 e2e/run.py
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            uv run --python 3.14 e2e/run.py --sample 30
+          else
+            uv run --python 3.14 e2e/run.py
+          fi
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

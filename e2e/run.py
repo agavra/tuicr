@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """e2e/run.py - run the end-to-end scenarios against a real tuicr binary.
 
-    TUICR_BIN=target/release/tuicr uv run --python 3.14 e2e/run.py [-l|--list] [filter...]
+    TUICR_BIN=target/release/tuicr uv run --python 3.14 e2e/run.py [-l|--list] [--sample N [--seed S]] [filter...]
 
 A filter is a substring of `<area>/<behaviour>` (e.g. `pr/submit`, `tree/`, `theme/picker_preview_revert_keep`);
 no filter runs everything. Results: PASS, FAIL (includes timeouts), SKIP (scenario exit 77, e.g. no Mercurial),
@@ -25,10 +25,12 @@ TERM_GRACE seconds. Scenario exit status: 0 pass, 77 skip, 124 timeout, 130 inte
 
 from __future__ import annotations
 
+import argparse
 import ast
 import contextlib
 import json
 import os
+import random
 import shutil
 import signal
 import subprocess
@@ -113,15 +115,31 @@ def run_scenario(script: Path, timeout: float, log: Path) -> int:
         return rc
 
 
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("-l", "--list", action="store_true")
+    parser.add_argument("--sample", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("filters", nargs="*")
+    return parser.parse_args(argv)
+
+
 def main(argv: list[str]) -> int:
-    list_only = any(a in ("-l", "--list") for a in argv)
-    filters = [a for a in argv if a not in ("-l", "--list")]
-    scen_dir = Path(os.environ.get("E2E_SCENARIO_DIR") or HERE / "scenarios").resolve()
-    selected = discover(scen_dir, filters)
-    if not selected:
-        print(f"e2e: no scenario matches '{' '.join(filters)}' under {scen_dir}", file=sys.stderr)
+    args = parse_args(argv)
+    if args.sample is not None and args.sample < 1:
+        print("e2e: --sample must be at least 1", file=sys.stderr)
         return 2
-    if list_only:
+    scen_dir = Path(os.environ.get("E2E_SCENARIO_DIR") or HERE / "scenarios").resolve()
+    selected = discover(scen_dir, args.filters)
+    if not selected:
+        print(f"e2e: no scenario matches '{' '.join(args.filters)}' under {scen_dir}", file=sys.stderr)
+        return 2
+    total_matched = len(selected)
+    sample_seed: int | None = None
+    if args.sample is not None and args.sample < total_matched:
+        sample_seed = args.seed if args.seed is not None else random.SystemRandom().randrange(2**32)
+        selected = sorted(random.Random(sample_seed).sample(selected, args.sample))
+    if args.list:
         print("\n".join(selected))
         return 0
     if scen_dir == (HERE / "scenarios").resolve() and (missing := undocumented_areas(scen_dir)):
@@ -170,6 +188,8 @@ def main(argv: list[str]) -> int:
 
     write_results()
     sys.stdout.reconfigure(line_buffering=True)  # ty: ignore[missing-union-attribute]
+    if sample_seed is not None:
+        print(f"e2e: sampled {len(selected)} of {total_matched} scenarios (seed={sample_seed})")
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
         for name in selected:
