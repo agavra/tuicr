@@ -259,6 +259,17 @@ def main() -> None:
     )
     check("a wrong expectation fails (probe is live)", 1, run({**settle, **sub("t3"), "SETTLE_EXPECT": "0.123"}))
 
+    print("-- parallel runner: --jobs validation and concurrent execution")
+    check("--jobs 0 exits 2", 2, run({**scen("scenarios"), **sub("j0")}, "--jobs", "0", "exit_status"))
+    check("E2E_JOBS=abc exits 2", 2, run({**scen("scenarios"), **sub("jbad"), "E2E_JOBS": "abc"}, "exit_status"))
+    check(
+        "--jobs 4 runs multiple scenarios cleanly",
+        0,
+        run({**scen("scenarios"), **sub("j4")}, "--jobs", "4", "exit_status", "dead_pane", "missing_pane"),
+    )
+    j4_names = [r["name"] for r in json.loads((root / "j4/out/results.json").read_text())]
+    check("results.json is sorted deterministically", sorted(j4_names), j4_names)
+
     print("-- tracked e2e/ file names must be valid on Windows")
     listing = subprocess.run(
         ["git", "-C", str(here / ".."), "ls-files", "-z", "--", "."], stdout=subprocess.PIPE, text=True

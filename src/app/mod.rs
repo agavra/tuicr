@@ -25,11 +25,11 @@ use crate::review_store::{AddCommentRequest, CommentTarget, add_comment_to_sessi
 use crate::syntax::SyntaxHighlighter;
 use crate::theme::Theme;
 use crate::update::UpdateInfo;
-use crate::vcs::calculate_gap;
 use crate::vcs::{
     ChangeKind, CommitInfo, DiffWhitespaceMode, FileBackend, GitBackendPreference, PrNoopVcs,
     ResolvedRevisionRange, RevisionDiffTarget, VcsBackend, VcsChangeStatus, VcsInfo,
-    WorkingCopyModel, detect_vcs,
+    WorkingCopyModel, detect_vcs, eof_gap_after_hunk, first_new_line_after, first_old_line_after,
+    gap_before_hunk, last_new_line_before, last_old_line_before, offset_after_hunk,
 };
 use crate::word_diff::ChangedRanges;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
@@ -689,6 +689,20 @@ impl PullRequestDiffSource {
             closed: details.closed,
             merged: details.merged_at.is_some(),
         }
+    }
+
+    /// Refresh the display and read-only state from reloaded PR details,
+    /// keeping the session key. A PR merged or closed remotely keeps its head,
+    /// so these fields must follow a same-head reload for the guards to see it.
+    pub fn sync_from_details(&mut self, details: &crate::forge::traits::PullRequestDetails) {
+        self.base_sha = details.base_sha.clone();
+        self.title = details.title.clone();
+        self.url = details.url.clone();
+        self.head_ref_name = details.head_ref_name.clone();
+        self.base_ref_name = details.base_ref_name.clone();
+        self.state = details.state.clone();
+        self.closed = details.closed;
+        self.merged = details.merged_at.is_some();
     }
 
     pub fn read_only_reason(&self) -> Option<&'static str> {
@@ -1513,6 +1527,9 @@ pub struct App {
     /// `PRISTINE · N files` chip in the status bar and prevents that chip
     /// from showing in the regular `--file <dir>` directory mode.
     pub is_pristine_mode: bool,
+    /// Repository root for `.tuicrignore`/`.gitignore` matching in
+    /// `--all-files` mode, whose backend root is the launch directory.
+    pub pristine_repo_root: Option<PathBuf>,
     /// `true` when single-file view is active. Renders only the currently
     /// focused file in the diff panel instead of the continuous-scroll
     /// concatenation. Toggled via `:focus` or `<leader>f`.

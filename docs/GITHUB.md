@@ -24,6 +24,9 @@ tuicr pr https://github.com/owner/repo/pull/125
 tuicr pr 125 --remote upstream    # resolve the repository from a named remote
 ```
 
+For a fork that runs its own PRs, set `remote = "origin"` in [`config.toml`](CONFIG.md#options) to
+use the fork instead of its upstream parent.
+
 `tuicr` with no arguments opens the review target selector; its Pull Requests tab lists open PRs,
 and `r` cycles all open PRs, PRs requesting your review (or the `[forge] pr_search` query when set),
 and PRs requesting you by name (leaving out team requests). See [KEYBINDINGS.md](KEYBINDINGS.md#commit-selection--review-target-selector).

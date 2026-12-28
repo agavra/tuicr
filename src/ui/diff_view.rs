@@ -18,7 +18,7 @@ use crate::ui::diff_side_by_side::render_side_by_side_diff;
 use crate::ui::diff_unified::render_unified_diff;
 use crate::ui::styles;
 use crate::ui::text_utils::{col_of_char, truncate_path_smart};
-use crate::vcs::calculate_gap;
+use crate::vcs::{eof_gap_after_hunk, gap_before_hunk};
 use unicode_width::UnicodeWidthStr;
 
 /// Static header rule used for file/section headers; avoids `"═".repeat(40)` per frame.
@@ -1710,10 +1710,7 @@ pub(super) fn append_gap_and_hunk_header<'a>(
 ) -> bool {
     let hunk = &file.hunks[hunk_idx];
     let prev_hunk = hunk_idx.checked_sub(1).and_then(|i| file.hunks.get(i));
-    let gap = calculate_gap(
-        prev_hunk.map(|h| (&h.new_start, &h.new_count)),
-        hunk.new_start,
-    );
+    let gap = gap_before_hunk(prev_hunk, hunk);
 
     let gap_id = GapId { file_idx, hunk_idx };
     if gap > 0
@@ -1763,15 +1760,18 @@ pub(super) fn append_eof_gap<'a>(
     let Some(last_hunk) = file.hunks.last() else {
         return;
     };
-    let eof_start = last_hunk.new_start + last_hunk.new_count;
+    let Some(&total) = app.file_line_count_cache.get(&file_idx) else {
+        return;
+    };
+    let gap = eof_gap_after_hunk(last_hunk, total);
+    if gap == 0 {
+        return;
+    }
     let gap_id = GapId {
         file_idx,
         hunk_idx: file.hunks.len(),
     };
-    if let Some(&total) = app.file_line_count_cache.get(&file_idx)
-        && eof_start <= total
-        && let Some(stubs) = app.gap_stubs(&gap_id)
-    {
+    if let Some(stubs) = app.gap_stubs(&gap_id) {
         append_gap_runs(
             app,
             lines,
@@ -1779,7 +1779,7 @@ pub(super) fn append_eof_gap<'a>(
             current_line_idx,
             visible,
             gap_id,
-            (total - eof_start + 1) as usize,
+            gap as usize,
             stubs,
             &mut render,
         );

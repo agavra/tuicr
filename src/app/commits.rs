@@ -201,7 +201,7 @@ impl App {
         let highlighter = self.theme.syntax_highlighter();
         let change_status = Self::get_change_status_with_ignore(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             highlighter,
             self.path_filter.as_deref(),
         )?;
@@ -283,7 +283,7 @@ impl App {
             let highlighter = self.theme.syntax_highlighter();
             match Self::get_working_tree_diff_with_ignore(
                 self.vcs.as_ref(),
-                &self.vcs_info.root_path,
+                self.ignore_repo_root(),
                 highlighter,
                 self.diff_load_options(),
             ) {
@@ -564,7 +564,7 @@ impl App {
                 let highlighter = self.theme.syntax_highlighter();
                 let change_status = Self::get_change_status_with_ignore(
                     self.vcs.as_ref(),
-                    &self.vcs_info.root_path,
+                    self.ignore_repo_root(),
                     highlighter,
                     self.path_filter.as_deref(),
                 )?;
@@ -1146,7 +1146,7 @@ impl App {
         let highlighter = self.theme.syntax_highlighter();
         let diff_files = match Self::get_commit_range_diff_with_ignore(
             self.vcs.as_ref(),
-            &self.vcs_info.root_path,
+            self.ignore_repo_root(),
             &ResolvedRevisionRange::from_commit_ids(&selected_ids, RevisionDiffTarget::CommitList),
             highlighter,
             self.path_filter.as_deref(),
@@ -1232,7 +1232,7 @@ impl App {
                 let highlighter = self.theme.syntax_highlighter();
                 let fetched = match Self::fetch_diff_files_for_source(
                     self.vcs.as_ref(),
-                    &self.vcs_info.root_path,
+                    self.ignore_repo_root(),
                     &fetch_source,
                     self.revision_review.as_ref().map(|review| &review.range),
                     highlighter,
@@ -1263,8 +1263,12 @@ impl App {
         // Hunk marks are preserved rather than pruned, for the same reason
         // `reload_pr_inline_selection` preserves them: a narrowed selection is
         // a partial view of a wider review, and hunks it does not show are
-        // still reviewed in that wider scope.
-        Self::register_diff_files(&mut self.session, &self.diff_files, true);
+        // still reviewed in that wider scope. Drafts are the exception: they
+        // are the same on-disk file in every selection and still reconcile.
+        let draft_paths = self.revision_draft_paths().to_vec();
+        for file in &self.diff_files {
+            Self::register_diff_file(&mut self.session, &draft_paths, file, true);
+        }
 
         // Reset navigation, rebuild file tree + annotations
         self.reset_diff_state();

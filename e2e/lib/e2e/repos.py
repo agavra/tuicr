@@ -3,6 +3,7 @@ environment (core.py) isolates git/hg/jj configuration."""
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import inspect
 import json
@@ -82,22 +83,30 @@ def cached_fixture(d: str | Path, key: str, build: Callable[[Path], Any]) -> Any
     digest = hashlib.sha1(key.encode() + (Path(src).read_bytes() if src else b"")).hexdigest()[:16]
     tpl = _FIXTURES / f"{key.split(':', 1)[0]}-{digest}"
     stored = tpl / "value.json"
-    if not (stored.exists() and time.time() - stored.stat().st_mtime < FIXTURE_TTL):
-        tmp = _FIXTURES / f".build-{os.getpid()}"
-        shutil.rmtree(tmp, ignore_errors=True)
-        value = build(tmp / "repo")
-        (tmp / "value.json").write_text(json.dumps(value))
-        shutil.rmtree(tpl, ignore_errors=True)
-        os.rename(tmp, tpl)
+    _FIXTURES.mkdir(parents=True, exist_ok=True)
+    lock_path = _FIXTURES / f".lock-{digest}"
     d = Path(d)
     shutil.rmtree(d, ignore_errors=True)
     d.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(tpl / "repo", d, symlinks=True)
+    with open(lock_path, "a+") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_SH)
+        if not (stored.exists() and time.time() - stored.stat().st_mtime < FIXTURE_TTL):
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            if not (stored.exists() and time.time() - stored.stat().st_mtime < FIXTURE_TTL):
+                tmp = _FIXTURES / f".build-{os.getpid()}"
+                shutil.rmtree(tmp, ignore_errors=True)
+                value = build(tmp / "repo")
+                (tmp / "value.json").write_text(json.dumps(value))
+                shutil.rmtree(tpl, ignore_errors=True)
+                os.rename(tmp, tpl)
+            fcntl.flock(lock_file, fcntl.LOCK_SH)
+        shutil.copytree(tpl / "repo", d, symlinks=True)
+        result = json.loads(stored.read_text())
     if (d / ".git" / "index").exists():  # exits non-zero when the work tree has changes: that is fine
         subprocess.run(
             [GIT, "-C", str(d), "update-index", "-q", "--refresh"], stdin=subprocess.DEVNULL, capture_output=True
         )
-    return json.loads(stored.read_text())
+    return result
 
 
 def _fresh_git(d: str | Path) -> Path:

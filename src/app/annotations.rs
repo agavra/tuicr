@@ -259,10 +259,7 @@ impl App {
                     } else {
                         None
                     };
-                    let gap = calculate_gap(
-                        prev_hunk.map(|h| (&h.new_start, &h.new_count)),
-                        hunk.new_start,
-                    );
+                    let gap = gap_before_hunk(prev_hunk, hunk);
 
                     let gap_id = GapId { file_idx, hunk_idx };
 
@@ -322,11 +319,10 @@ impl App {
                 // End-of-file gap (after all hunks, not for deleted files)
                 if file.status != FileStatus::Deleted
                     && let Some(last_hunk) = file.hunks.last()
+                    && let Some(&total) = self.file_line_count_cache.get(&file_idx)
                 {
-                    let eof_start = last_hunk.new_start + last_hunk.new_count;
-                    if let Some(&total) = self.file_line_count_cache.get(&file_idx)
-                        && eof_start <= total
-                    {
+                    let gap = eof_gap_after_hunk(last_hunk, total);
+                    if gap > 0 {
                         let eof_gap_id = GapId {
                             file_idx,
                             hunk_idx: file.hunks.len(),
@@ -337,7 +333,7 @@ impl App {
                                 &self.expanded_top,
                                 &self.expanded_bottom,
                                 eof_gap_id,
-                                (total - eof_start + 1) as usize,
+                                gap as usize,
                                 stubs,
                             );
                         }
