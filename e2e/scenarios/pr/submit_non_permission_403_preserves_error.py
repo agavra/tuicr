@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# A non-permission HTTP 403 on review submit surfaces the real error instead of missing write permission.
+# Covers #1019: a non-permission HTTP 403 on review submit surfaces the real error instead of missing write permission.
 from e2e import Scenario, pr_comment, scenario
 
 
