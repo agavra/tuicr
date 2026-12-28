@@ -689,8 +689,14 @@ impl App {
         let Some(file) = self.diff_files.get(file_idx) else {
             return false;
         };
+        let Some(review) = self.session.files.get(file.display_path()) else {
+            return false;
+        };
         !file.hunks.is_empty()
-            && (0..file.hunks.len()).all(|hunk_idx| self.is_hunk_reviewed(file_idx, hunk_idx))
+            && file
+                .hunk_review_keys()
+                .iter()
+                .all(|key| review.reviewed_hunks.contains(key))
     }
 
     pub fn toggle_hunk_reviewed(&mut self) {
@@ -729,18 +735,21 @@ impl App {
 
         self.rebuild_annotations();
 
-        if completed_file && !self.file_idx_passes_filter(file_idx) {
+        let next_hunk = if reviewed && self.advance_on_reviewed {
+            self.next_unreviewed_hunk(file_idx, hunk_idx)
+        } else {
+            None
+        };
+
+        // Completing the file can hide it, leaving no row to stay on when
+        // there is no next hunk to move to.
+        if next_hunk.is_none() && completed_file && !self.file_idx_passes_filter(file_idx) {
             self.advance_past_hidden_file(file_idx);
             self.autosave_marks();
             return;
         }
 
-        let (file_idx, hunk_idx) = if reviewed && self.advance_on_reviewed {
-            self.next_unreviewed_hunk(file_idx, hunk_idx)
-                .unwrap_or((file_idx, hunk_idx))
-        } else {
-            (file_idx, hunk_idx)
-        };
+        let (file_idx, hunk_idx) = next_hunk.unwrap_or((file_idx, hunk_idx));
         let switched_file = file_idx != self.diff_state.current_file_idx;
         self.diff_state.current_file_idx = file_idx;
         if switched_file && self.is_single_file_view {

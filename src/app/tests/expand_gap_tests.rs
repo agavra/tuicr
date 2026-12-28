@@ -2955,3 +2955,39 @@ fn should_complete_file_and_advance_when_reviewed_files_hidden() {
     assert!(app.session.is_diff_reviewed(&app.diff_files[0]));
     assert_eq!(app.diff_state.current_file_idx, 1);
 }
+
+#[test]
+fn should_advance_to_next_hunk_past_binary_file_when_reviewed_files_hidden() {
+    let mut app = advance_app(&["a.rs", "b.png", "c.rs"], 1);
+    app.diff_files[1].hunks.clear();
+    app.diff_files[1].is_binary = true;
+    app.complete_file_on_hunks = true;
+    app.set_show_reviewed(false);
+
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing a.rs hunk");
+    app.toggle_hunk_reviewed();
+
+    assert!(app.session.is_diff_reviewed(&app.diff_files[0]));
+    assert_eq!(
+        app.diff_state.current_file_idx, 2,
+        "`R` must land on the next unreviewed hunk, not on the binary file"
+    );
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.hunk_header_line(2, 0).expect("missing c.rs hunk")
+    );
+}
+
+#[test]
+fn should_wrap_to_pending_file_when_no_later_hunk_and_reviewed_files_hidden() {
+    let mut app = advance_app(&["a.rs", "b.rs"], 1);
+    app.complete_file_on_hunks = true;
+    app.set_show_reviewed(false);
+
+    app.diff_state.cursor_line = app.hunk_header_line(1, 0).expect("missing b.rs hunk");
+    app.toggle_hunk_reviewed();
+
+    assert!(app.session.is_diff_reviewed(&app.diff_files[1]));
+    assert_eq!(app.diff_state.current_file_idx, 0);
+    assert!(cursor_in_file(&app, 0));
+}
