@@ -215,7 +215,9 @@ def _setup_env() -> tuple[str, str, dict[str, str]]:
         )
         loc = "en_US.UTF-8" if {"en_us.utf-8", "en_us.utf8"} & set(have) else "C.UTF-8"
         cached.parent.mkdir(parents=True, exist_ok=True)
-        cached.write_text(loc)
+        tmp = cached.with_name(f".locale.{os.getpid()}")
+        tmp.write_text(loc)
+        os.replace(tmp, cached)
     os.environ.update(LANG=loc, LC_ALL=loc)
     # PATH of the child: fake forge CLIs first, then the run's git, system dirs, then the dirs of the harness's tools.
     # Those dirs come from PATH without the private git dir: the dir of the git on PATH often holds other tools too
