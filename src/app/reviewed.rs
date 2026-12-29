@@ -359,12 +359,15 @@ impl App {
         {
             return;
         }
-        let Some((start, _)) = self.commit_selection_range else {
+        let Some((start, end)) = self.commit_selection_range else {
             return;
         };
         // Unmarking needs the rows too: a later rename names the whole
         // review's file.
         self.load_single_commit_diffs();
+        if start != end {
+            self.mark_each_row(path, start, end, reviewed);
+        }
         let whole_path = self.newest_name_of(path, start);
         let reviewed_in_each_row =
             reviewed && self.is_reviewed_in_each_row(&whole_path, 0, self.review_commits.len() - 1);
@@ -374,12 +377,79 @@ impl App {
         let Some(whole) = review.content_hash else {
             return;
         };
-        if !reviewed {
-            review.reviewed_diffs.remove(&whole);
-            review.reviewed = false;
-        } else if reviewed_in_each_row {
-            review.reviewed_diffs.insert(whole);
-            review.reviewed = true;
+        if !reviewed || reviewed_in_each_row {
+            review.set_diff_reviewed(whole, reviewed);
+        }
+    }
+
+    /// A mark on several commits is a mark on each of them, so that their
+    /// diff reads back as reviewed exactly when each of them is
+    /// (`derive_selection_marks`). Each row's diff is marked where
+    /// `is_row_diff_reviewed` looks for it.
+    fn mark_each_row(&mut self, path: &Path, start: usize, end: usize, reviewed: bool) {
+        let whole_path = self.newest_name_of(path, start);
+        let row_marks: Vec<(PathBuf, u64)> = self
+            .row_diffs_of(path, start, end)
+            .into_iter()
+            .flatten()
+            .map(|row_diff| {
+                let row_path = row_diff.display_path();
+                let owner = if self.session.files.contains_key(row_path) {
+                    row_path.clone()
+                } else {
+                    whole_path.clone()
+                };
+                (owner, row_diff.content_hash)
+            })
+            .collect();
+        for (owner, content_hash) in row_marks {
+            if let Some(review) = self.session.get_file_mut(&owner) {
+                review.set_diff_reviewed(content_hash, reviewed);
+            }
+        }
+    }
+
+    /// A diff of several commits shows reviewed exactly when each of its
+    /// commits' own diffs is, so a mark on some of them or a later unmark of
+    /// one is read back on it. The whole review's diff keeps its own mark
+    /// (`sync_whole_review_mark`), and a file whose rows are not all loaded
+    /// keeps whatever it has.
+    pub(in crate::app) fn derive_selection_marks(&mut self) {
+        let Some((start, end)) = self.commit_selection_range else {
+            return;
+        };
+        if start == end
+            || matches!(self.diff_source, DiffSource::PullRequest(_))
+            || !Self::is_strict_commit_selection(
+                self.commit_selection_range,
+                self.review_commits.len(),
+            )
+        {
+            return;
+        }
+        let derived: Vec<(PathBuf, u64, bool)> = self
+            .diff_files
+            .iter()
+            .filter_map(|file| {
+                let path = file.display_path();
+                let review = self.session.files.get(path)?;
+                if review.content_hash == Some(file.content_hash) {
+                    return None;
+                }
+                let rows: Option<Vec<&DiffFile>> =
+                    self.row_diffs_of(path, start, end).into_iter().collect();
+                let rows = rows.filter(|rows| !rows.is_empty())?;
+                let whole_path = self.newest_name_of(path, start);
+                let reviewed = rows
+                    .iter()
+                    .all(|row| self.is_row_diff_reviewed(row, &whole_path));
+                Some((path.clone(), file.content_hash, reviewed))
+            })
+            .collect();
+        for (path, content_hash, reviewed) in derived {
+            if let Some(review) = self.session.get_file_mut(&path) {
+                review.set_diff_reviewed(content_hash, reviewed);
+            }
         }
     }
 
@@ -533,10 +603,11 @@ impl App {
         if start == end || self.session.is_diff_reviewed(file) {
             return false;
         }
+        let whole_path = self.newest_name_of(file.display_path(), start);
         self.row_diffs_of(file.display_path(), start, end)
             .into_iter()
             .flatten()
-            .any(|commit_file| self.session.is_diff_reviewed(commit_file))
+            .any(|commit_file| self.is_row_diff_reviewed(commit_file, &whole_path))
     }
 
     pub fn is_hunk_reviewed(&self, file_idx: usize, hunk_idx: usize) -> bool {
