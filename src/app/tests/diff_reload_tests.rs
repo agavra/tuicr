@@ -891,6 +891,9 @@ fn should_reconcile_a_full_worktree_reload_when_the_commit_pane_is_narrowed() {
     let edited = make_diff_file("a.rs", FileStatus::Modified, 9);
     let vcs = ScriptedVcs::new();
     vcs.push_working_tree_diff(Ok(vec![edited.clone()]));
+    // The mark made while narrowed loads each commit's own diff.
+    vcs.push_commit_range_diff(Ok(Vec::new()));
+    vcs.push_commit_range_diff(Ok(Vec::new()));
     let mut app = build_app_with_scripted_vcs(vec![whole], vcs);
     app.diff_source = DiffSource::StagedAndUnstaged;
     app.review_commits = vec![make_commit_info("c2"), make_commit_info("c1")];

@@ -632,6 +632,7 @@ impl App {
         {
             self.reload_inline_selection()?;
         } else {
+            self.load_single_commit_diffs_for_partial_marks();
             self.insert_commit_message_if_single();
             self.sort_files_by_directory(true);
             self.expand_all_dirs();
@@ -1255,6 +1256,8 @@ impl App {
         diff_files: Vec<DiffFile>,
         preserve_scope: bool,
     ) -> (usize, usize) {
+        // Revision drafts never come with staged or unstaged rows.
+        self.refresh_working_tree_rows(&diff_files);
         let current_path = self.current_file_path().cloned();
         let prev_file_idx = self.diff_state.current_file_idx;
         let prev_cursor_line = self.diff_state.cursor_line;

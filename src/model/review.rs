@@ -207,6 +207,11 @@ impl FileReview {
 
     pub fn toggle_diff_reviewed(&mut self, content_hash: u64) -> bool {
         let reviewed = !self.is_diff_reviewed(content_hash);
+        self.set_diff_reviewed(content_hash, reviewed);
+        reviewed
+    }
+
+    pub fn set_diff_reviewed(&mut self, content_hash: u64, reviewed: bool) {
         if reviewed {
             self.reviewed_diffs.insert(content_hash);
         } else {
@@ -215,7 +220,6 @@ impl FileReview {
         if self.content_hash == Some(content_hash) {
             self.reviewed = reviewed;
         }
-        reviewed
     }
 
     /// Tests mark the whole review's diff as `r` does, keeping `reviewed` and the set in step.

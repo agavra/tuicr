@@ -1203,6 +1203,170 @@ impl App {
         self.commit_diff_cache.get(&(start, end)).cloned()
     }
 
+    /// Load each row's own diff into `commit_diff_cache`, so a file's marks
+    /// can be checked commit by commit. Local reviews only: a forge would take
+    /// one request per commit. Only missing rows are fetched: the staged and
+    /// unstaged rows are kept to what a view showed (`refresh_working_tree_rows`).
+    pub(in crate::app) fn load_single_commit_diffs(&mut self) {
+        if matches!(self.diff_source, DiffSource::PullRequest(_)) || self.review_commits.len() < 2 {
+            return;
+        }
+        for row in 0..self.review_commits.len() {
+            if !self.commit_diff_cache.contains_key(&(row, row)) {
+                self.load_row_diff(row);
+            }
+        }
+    }
+
+    /// Fetch row `row`'s own diff into `commit_diff_cache`. A failed fetch
+    /// leaves the row unloaded, which no mark is derived from.
+    fn load_row_diff(&mut self, row: usize) {
+        let source = Self::source_for_commit_subrange(&self.review_commits, row, row);
+        let files = match Self::fetch_diff_files_for_source(
+            self.vcs.as_ref(),
+            &self.vcs_info.root_path,
+            &source,
+            self.revision_review.as_ref().map(|review| &review.range),
+            self.theme.syntax_highlighter(),
+            self.diff_load_options(),
+        ) {
+            Ok(files) => files,
+            Err(TuicrError::NoChanges) => Vec::new(),
+            Err(_) => return,
+        };
+        self.commit_diff_cache.insert((row, row), files);
+    }
+
+    /// The working tree changes under the staged and unstaged rows, so their
+    /// cached diffs are kept to what the last load showed: a mark made on a
+    /// view is a mark on what it showed, never on an edit made since. Every
+    /// load drops them, then refetches those a strict selection shows, reusing
+    /// `shown`, the selection's own diff, when it is that row alone. The rest
+    /// load when next needed.
+    pub(in crate::app) fn refresh_working_tree_rows(&mut self, shown: &[DiffFile]) {
+        let rows: Vec<usize> = (0..self.review_commits.len())
+            .filter(|&row| Self::is_special_commit(&self.review_commits[row]))
+            .collect();
+        for row in &rows {
+            self.commit_diff_cache.remove(&(*row, *row));
+        }
+        let Some((start, end)) = self.commit_selection_range else {
+            return;
+        };
+        if matches!(self.diff_source, DiffSource::PullRequest(_))
+            || !Self::is_strict_commit_selection(
+                self.commit_selection_range,
+                self.review_commits.len(),
+            )
+        {
+            return;
+        }
+        for row in rows.into_iter().filter(|row| (start..=end).contains(row)) {
+            if start == end {
+                self.commit_diff_cache.insert((row, row), shown.to_vec());
+            } else {
+                self.load_row_diff(row);
+            }
+        }
+    }
+
+    /// Partial marks need every commit's own diff. Until some commit holds a
+    /// mark of its own there is nothing to show, so skip the requests.
+    pub(in crate::app) fn load_single_commit_diffs_for_partial_marks(&mut self) {
+        let has_commit_marks = self.session.files.values().any(|review| {
+            review
+                .reviewed_diffs
+                .iter()
+                .any(|hash| Some(*hash) != review.content_hash)
+        });
+        if has_commit_marks {
+            self.load_single_commit_diffs();
+        }
+    }
+
+    /// Each of rows `start..=end`'s own diff of `path`, skipping the rows that
+    /// leave it alone. The staged and unstaged rows count like commits: their
+    /// edits are part of the whole review's diff. `path` is the file's name in
+    /// row `start`; rows run newest first, so a rename switches to the old name
+    /// for the rows after it. `None` for a row whose diff is unloaded.
+    pub(in crate::app) fn row_diffs_of<'a>(
+        &'a self,
+        mut path: &'a Path,
+        start: usize,
+        end: usize,
+    ) -> Vec<Option<&'a DiffFile>> {
+        let mut diffs = Vec::new();
+        for row in start..=end {
+            let Some(files) = self.commit_diff_cache.get(&(row, row)) else {
+                diffs.push(None);
+                continue;
+            };
+            let Some(file) = files.iter().find(|file| file.display_path() == path) else {
+                continue;
+            };
+            if file.status == FileStatus::Renamed
+                && let Some(old_path) = &file.old_path
+            {
+                path = old_path;
+            }
+            diffs.push(Some(file));
+        }
+        diffs
+    }
+
+    /// Every one of rows `start..=end` that changes `path` has its own diff of
+    /// it marked, and one at least does (`is_row_diff_reviewed`). False while
+    /// a row's diff is unloaded.
+    pub(in crate::app) fn is_reviewed_in_each_row(
+        &self,
+        path: &Path,
+        start: usize,
+        end: usize,
+    ) -> bool {
+        let whole_path = self.newest_name_of(path, start);
+        let diffs = self.row_diffs_of(path, start, end);
+        !diffs.is_empty()
+            && diffs
+                .into_iter()
+                .all(|file| file.is_some_and(|file| self.is_row_diff_reviewed(file, &whole_path)))
+    }
+
+    /// A row's own diff is marked under the file's name in that row, or, when
+    /// no view registered that name, under the whole review's file
+    /// (`whole_path`), so an old name never counts as a file of its own.
+    pub(in crate::app) fn is_row_diff_reviewed(
+        &self,
+        row_diff: &DiffFile,
+        whole_path: &Path,
+    ) -> bool {
+        self.session.is_diff_reviewed(row_diff)
+            || self
+                .session
+                .files
+                .get(whole_path)
+                .is_some_and(|review| review.is_diff_reviewed(row_diff.content_hash))
+    }
+
+    /// The name `path`, as row `row` has it, takes in the newest row, after
+    /// the renames of the rows above it.
+    pub(in crate::app) fn newest_name_of(&self, path: &Path, row: usize) -> PathBuf {
+        let mut path = path.to_path_buf();
+        for newer in (0..row).rev() {
+            let renamed = self
+                .commit_diff_cache
+                .get(&(newer, newer))
+                .and_then(|files| {
+                    files.iter().find(|file| {
+                        file.status == FileStatus::Renamed && file.old_path.as_ref() == Some(&path)
+                    })
+                });
+            if let Some(file) = renamed {
+                path = file.display_path().clone();
+            }
+        }
+        path
+    }
+
     /// Reload the diff for the currently selected inline commit subrange.
     pub fn reload_inline_selection(&mut self) -> Result<()> {
         let Some((start, end)) = self.commit_selection_range else {
@@ -1249,6 +1413,7 @@ impl App {
             }
         };
 
+        self.refresh_working_tree_rows(&diff_files);
         self.diff_files = Self::append_revision_drafts(
             Ok(diff_files),
             self.vcs.as_ref(),
@@ -1275,6 +1440,8 @@ impl App {
         self.file_list_state = FileListState::default();
         self.expanded_top.clear();
         self.expanded_bottom.clear();
+        self.load_single_commit_diffs_for_partial_marks();
+        self.derive_selection_marks();
         self.insert_commit_message_if_single();
         self.sort_files_by_directory(true);
         self.expand_all_dirs();
