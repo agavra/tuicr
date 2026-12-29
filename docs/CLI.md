@@ -196,7 +196,8 @@ out to.
 | Variable | Effect |
 |---|---|
 | `EDITOR` | Editor used by `e` and `:edit`. The config `editor` setting wins; `vi` is the last resort |
-| `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | Locate the config directory. See [CONFIG.md](CONFIG.md) |
+| `TUICR_CONFIG_DIR` | If nonempty, use this directory directly for `config.toml`, `themes/`, and `syntaxes/` |
+| `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | Locate the default config directory. See [CONFIG.md](CONFIG.md) |
 | `TUICR_PROFILE` | Write a startup/render profile log. See below |
 | `TUICR_PROFILE_FILE` | Path for that log, overriding the default location |
 | `AZURE_DEVOPS_SERVER_URL` | Hostname of a self-hosted Azure DevOps Server / TFS so its remotes are recognized as Azure DevOps. Requires a PAT. See [AZURE.md](AZURE.md) |

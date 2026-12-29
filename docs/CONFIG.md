@@ -1,6 +1,9 @@
 # Configuration
 
-tuicr reads a TOML config file at startup.
+tuicr reads a TOML config file at startup. Set `TUICR_CONFIG_DIR` to the directory
+containing `config.toml`, `themes/`, and `syntaxes/`. For example, with
+`TUICR_CONFIG_DIR=/opt/review`, tuicr reads `/opt/review/config.toml`.
+If the variable is unset or empty, tuicr uses the platform defaults below.
 
 | Platform      | Path                                                                          |
 | ------------- | ----------------------------------------------------------------------------- |
