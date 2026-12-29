@@ -7,6 +7,7 @@ struct DummyVcs {
     info: VcsInfo,
     range_diff: Vec<DiffFile>,
     draft_diff: Vec<DiffFile>,
+    unstaged_diff: Vec<DiffFile>,
 }
 
 impl VcsBackend for DummyVcs {
@@ -16,6 +17,13 @@ impl VcsBackend for DummyVcs {
 
     fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
         Err(TuicrError::NoChanges)
+    }
+
+    fn get_unstaged_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+        if self.unstaged_diff.is_empty() {
+            return Err(TuicrError::NoChanges);
+        }
+        Ok(self.unstaged_diff.clone())
     }
 
     fn get_commit_range_diff(
@@ -86,6 +94,7 @@ fn build_app_with_range_diff_and_drafts(
             info: vcs_info.clone(),
             range_diff,
             draft_diff,
+            unstaged_diff: Vec::new(),
         }),
         vcs_info,
         Theme::dark(),
@@ -1752,5 +1761,70 @@ fn should_keep_the_whole_pr_mark_when_a_commit_is_unmarked() {
     assert!(
         app.session.is_file_reviewed(&path),
         "unmarking one commit dropped the whole PR's mark"
+    );
+}
+
+/// In `-r … -w`, the working tree's edits are part of the whole review's
+/// diff: reviewing the file in each commit leaves them unseen.
+#[test]
+fn should_not_review_a_file_in_total_while_its_working_tree_edit_is_unreviewed() {
+    let (mut app, path) = three_commit_app_with_file_diffs([None, Some(20), Some(10)]);
+    app.review_commits[0] = App::unstaged_commit_entry();
+    app.diff_source = DiffSource::StagedUnstagedAndCommits(vec!["a".into(), "b".into()]);
+    app.commit_diff_cache.remove(&(0, 0));
+    let unstaged = DiffFile {
+        content_hash: 30,
+        ..commit_only_file(&path, vec![one_line_hunk()])
+    };
+    app.vcs = Box::new(DummyVcs {
+        info: app.vcs_info.clone(),
+        range_diff: Vec::new(),
+        draft_diff: Vec::new(),
+        unstaged_diff: vec![unstaged],
+    });
+
+    mark_on_commit(&mut app, 2, &path);
+    mark_on_commit(&mut app, 1, &path);
+
+    assert!(
+        !app.session.is_file_reviewed(&path),
+        "the commit marks reviewed the unseen working-tree edit"
+    );
+    mark_on_commit(&mut app, 0, &path);
+    assert!(app.session.is_file_reviewed(&path));
+}
+
+fn set_unstaged_diff(app: &mut App, path: &Path, hash: u64) {
+    app.vcs = Box::new(DummyVcs {
+        info: app.vcs_info.clone(),
+        range_diff: Vec::new(),
+        draft_diff: Vec::new(),
+        unstaged_diff: vec![DiffFile {
+            content_hash: hash,
+            ..commit_only_file(path, vec![one_line_hunk()])
+        }],
+    });
+}
+
+/// `r` marks the working-tree diff on screen, not a newer one the working
+/// tree has since moved to.
+#[test]
+fn should_not_mark_a_working_tree_edit_made_after_the_view_was_loaded() {
+    let (mut app, path) = three_commit_app_with_file_diffs([None, Some(20), Some(10)]);
+    app.review_commits[0] = App::unstaged_commit_entry();
+    app.diff_source = DiffSource::StagedUnstagedAndCommits(vec!["a".into(), "b".into()]);
+    app.commit_diff_cache.remove(&(0, 0));
+    set_unstaged_diff(&mut app, &path, 30);
+    app.commit_selection_range = Some((0, 0));
+    app.reload_inline_selection().unwrap();
+
+    set_unstaged_diff(&mut app, &path, 31);
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
+
+    let review = &app.session.files[&path];
+    assert!(review.is_diff_reviewed(30));
+    assert!(
+        !review.is_diff_reviewed(31),
+        "the edit made after the view was loaded got marked"
     );
 }
