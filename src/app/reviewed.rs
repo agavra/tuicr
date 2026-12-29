@@ -756,9 +756,18 @@ impl App {
             // Single-file view only annotates the current file.
             self.rebuild_annotations();
         }
-        if let Some(tree_idx) = self.file_idx_to_tree_idx(file_idx) {
-            self.file_list_state.select(tree_idx);
+        if switched_file {
+            let file_path = self.diff_files[file_idx].display_path().clone();
+            let mut current = file_path.parent();
+            while let Some(parent) = current {
+                if parent != std::path::Path::new("") {
+                    self.expanded_dirs
+                        .insert(parent.to_string_lossy().to_string());
+                }
+                current = parent.parent();
+            }
         }
+        self.ensure_valid_tree_selection();
         if let Some(header_line) = self.hunk_header_line(file_idx, hunk_idx) {
             self.diff_state.cursor_line = header_line;
         } else if completed_file {

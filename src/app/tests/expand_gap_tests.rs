@@ -2991,3 +2991,26 @@ fn should_wrap_to_pending_file_when_no_later_hunk_and_reviewed_files_hidden() {
     assert_eq!(app.diff_state.current_file_idx, 0);
     assert!(cursor_in_file(&app, 0));
 }
+
+#[test]
+fn should_sync_tree_selection_when_advancing_to_hunk_in_collapsed_dir() {
+    let mut app = advance_app(&["a.rs", "b.png", "sub/c.rs"], 1);
+    app.diff_files[1].hunks.clear();
+    app.diff_files[1].is_binary = true;
+    app.expanded_dirs.remove("sub");
+    app.complete_file_on_hunks = true;
+    app.set_show_reviewed(false);
+    app.file_list_state.select(0);
+
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing a.rs hunk");
+    app.toggle_hunk_reviewed();
+
+    assert!(app.session.is_diff_reviewed(&app.diff_files[0]));
+    assert_eq!(app.diff_state.current_file_idx, 2);
+    let visible = app.build_visible_items();
+    let selected_item = &visible[app.file_list_state.selected()];
+    assert!(
+        matches!(selected_item, FileTreeItem::File { file_idx: 2, .. }),
+        "tree selection must point to sub/c.rs, not whatever shifted into index 0 (got {selected_item:?})"
+    );
+}
