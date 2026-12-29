@@ -171,6 +171,8 @@ def rest(f: Fake, endpoint: str) -> None:
     path = m.group(1)
     method = f.flag("--method")
     if method == "POST" and re.fullmatch(r"pulls/\d+/reviews", path):
+        if err := os.environ.get("E2E_SUBMIT_ERROR"):
+            f.fail(err)
         f.serve("review_created.json", REVIEW_CREATED)
     if method not in (None, "GET"):
         f.unexpected(f"unexpected {method} to {path}")

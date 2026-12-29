@@ -1041,10 +1041,11 @@ fn looks_like_auth_failure(stderr: &str) -> bool {
 fn looks_like_permission_failure(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
     lower.contains("resource not accessible by integration")
+        || lower.contains("resource not accessible by personal access token")
         || lower.contains("must have pull request write")
-        || lower.contains("http 403")
-        || lower.contains("status: 403")
-        || lower.contains("403 forbidden")
+        || lower.contains("insufficient permission")
+        || lower.contains("does not have permission")
+        || lower.contains("do not have permission")
 }
 
 fn looks_like_pending_review_conflict(stderr: &str) -> bool {
@@ -3188,6 +3189,72 @@ Match host github-work
         *runner.stdin_error.lock().unwrap() = Some(GhCommandError::Failed {
             status: Some(1),
             stderr: "must have pull request write permission".to_string(),
+        });
+        let backend = GitHubGhBackend::with_runner(Some(repo()), runner);
+        let details = backend
+            .get_pull_request(parse_pull_request_target("125").unwrap())
+            .unwrap();
+        // when
+        let err = backend
+            .create_review(
+                &details,
+                CreateReviewRequest {
+                    event: SubmitEvent::Comment,
+                    commit_id: "sha",
+                    base_commit_id: None,
+                    body: "",
+                    comments: &[],
+                },
+            )
+            .unwrap_err();
+        // then
+        assert!(err.to_string().contains("pull request write permission"));
+    }
+
+    #[test]
+    fn should_preserve_stderr_for_non_permission_403_during_create_review() {
+        // given — a 403 that is NOT a missing write permission (e.g., secondary rate limit)
+        let runner = FakeGhRunner::default();
+        *runner.stdin_error.lock().unwrap() = Some(GhCommandError::Failed {
+            status: Some(1),
+            stderr: "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)".to_string(),
+        });
+        let backend = GitHubGhBackend::with_runner(Some(repo()), runner);
+        let details = backend
+            .get_pull_request(parse_pull_request_target("125").unwrap())
+            .unwrap();
+        // when
+        let err = backend
+            .create_review(
+                &details,
+                CreateReviewRequest {
+                    event: SubmitEvent::Comment,
+                    commit_id: "sha",
+                    base_commit_id: None,
+                    body: "",
+                    comments: &[],
+                },
+            )
+            .unwrap_err();
+        // then — must surface the real GitHub error, not a bogus permission message
+        let msg = err.to_string();
+        assert!(
+            msg.contains("secondary rate limit"),
+            "expected original stderr to be preserved, got: {msg:?}"
+        );
+        assert!(
+            !msg.contains("pull request write permission"),
+            "non-permission 403 must not be reported as missing write permission, got: {msg:?}"
+        );
+    }
+
+    #[test]
+    fn should_recognize_pat_permission_failure_during_create_review() {
+        // given — fine-grained PAT lacking write permission
+        let runner = FakeGhRunner::default();
+        *runner.stdin_error.lock().unwrap() = Some(GhCommandError::Failed {
+            status: Some(1),
+            stderr: "HTTP 403: Resource not accessible by personal access token".to_string(),
         });
         let backend = GitHubGhBackend::with_runner(Some(repo()), runner);
         let details = backend
