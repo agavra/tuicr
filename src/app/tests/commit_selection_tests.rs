@@ -1828,3 +1828,39 @@ fn should_not_mark_a_working_tree_edit_made_after_the_view_was_loaded() {
         "the edit made after the view was loaded got marked"
     );
 }
+
+/// a and b edit old.txt, c renames it to my_file.txt: a and b's edits are
+/// part of my_file.txt's whole diff, under the name they had then.
+#[test]
+fn should_follow_a_file_through_a_rename_to_review_it_in_total() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    let old = PathBuf::from("old.txt");
+    app.commit_diff_cache
+        .get_mut(&(0, 0))
+        .unwrap()
+        .iter_mut()
+        .for_each(|file| {
+            file.status = FileStatus::Renamed;
+            file.old_path = Some(old.clone());
+        });
+    for (row, hash) in [(1, 20), (2, 10)] {
+        let edit = DiffFile {
+            content_hash: hash,
+            ..commit_only_file(&old, vec![one_line_hunk()])
+        };
+        app.commit_diff_cache.insert((row, row), vec![edit]);
+    }
+
+    mark_on_commit(&mut app, 0, &path);
+    assert!(
+        !app.session.is_file_reviewed(&path),
+        "reviewing the rename alone reviewed the edits made before it"
+    );
+    show_every_commit(&mut app);
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(app.is_diff_partly_reviewed(file));
+
+    mark_on_commit(&mut app, 1, &old);
+    mark_on_commit(&mut app, 2, &old);
+    assert!(app.session.is_file_reviewed(&path));
+}
