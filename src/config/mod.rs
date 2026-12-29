@@ -476,8 +476,14 @@ pub fn syntaxes_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("syntaxes"))
 }
 
-fn config_path_env_parts() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
+fn config_path_env_parts() -> (
+    Option<PathBuf>,
+    Option<PathBuf>,
+    Option<PathBuf>,
+    Option<PathBuf>,
+) {
     (
+        std::env::var_os("TUICR_CONFIG_DIR").map(PathBuf::from),
         std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),
         std::env::var_os("APPDATA").map(PathBuf::from),
@@ -485,8 +491,8 @@ fn config_path_env_parts() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>
 }
 
 fn config_dir() -> Result<PathBuf> {
-    let (xdg_config_home, home, appdata) = config_path_env_parts();
-    config_dir_from_parts(xdg_config_home, home, appdata)
+    let (tuicr_config_dir, xdg_config_home, home, appdata) = config_path_env_parts();
+    config_dir_from_parts(tuicr_config_dir, xdg_config_home, home, appdata)
 }
 
 #[cfg(test)]
@@ -495,7 +501,7 @@ fn config_path_from_parts(
     home: Option<PathBuf>,
     _appdata: Option<PathBuf>,
 ) -> Result<PathBuf> {
-    Ok(config_dir_from_parts(xdg_config_home, home, _appdata)?.join("config.toml"))
+    Ok(config_dir_from_parts(None, xdg_config_home, home, _appdata)?.join("config.toml"))
 }
 
 #[cfg(test)]
@@ -504,14 +510,19 @@ fn themes_dir_from_parts(
     home: Option<PathBuf>,
     _appdata: Option<PathBuf>,
 ) -> Result<PathBuf> {
-    config_dir_from_parts(xdg_config_home, home, _appdata).map(|dir| dir.join("themes"))
+    config_dir_from_parts(None, xdg_config_home, home, _appdata).map(|dir| dir.join("themes"))
 }
 
 fn config_dir_from_parts(
+    tuicr_config_dir: Option<PathBuf>,
     _xdg_config_home: Option<PathBuf>,
     _home: Option<PathBuf>,
     _appdata: Option<PathBuf>,
 ) -> Result<PathBuf> {
+    if let Some(dir) = tuicr_config_dir.filter(|p| !p.as_os_str().is_empty()) {
+        return Ok(dir);
+    }
+
     #[cfg(windows)]
     {
         let base = _appdata
