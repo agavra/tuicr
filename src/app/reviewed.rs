@@ -347,9 +347,15 @@ impl App {
 
     /// Reviewing a file in every commit that changes it reviews it in total,
     /// which is what `tuicr review list` and the exit summary count; taking the
-    /// mark off one of those commits takes it off the total.
+    /// mark off one of those commits takes it off the total. Local reviews
+    /// only: a PR's whole-review mark is never built from its commits' marks
+    /// (`load_single_commit_diffs`), so a commit's unmark must not drop it.
     fn sync_whole_review_mark(&mut self, path: &PathBuf, reviewed: bool) {
-        if !Self::is_strict_commit_selection(self.commit_selection_range, self.review_commits.len())
+        if matches!(self.diff_source, DiffSource::PullRequest(_))
+            || !Self::is_strict_commit_selection(
+                self.commit_selection_range,
+                self.review_commits.len(),
+            )
         {
             return;
         }

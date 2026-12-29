@@ -1,4 +1,5 @@
 use crate::app::*;
+use crate::forge::traits::{ForgeRepository, PrSessionKey};
 use crate::model::FileStatus;
 use crate::vcs::traits::VcsType;
 
@@ -1718,5 +1719,38 @@ fn should_not_show_a_file_partly_reviewed_outside_the_commits_that_review_it() {
     assert!(
         !app.is_diff_partly_reviewed(file),
         "a file reviewed in total is not partly reviewed"
+    );
+}
+
+/// A PR's whole-review mark is never built from its commits' marks, so
+/// unmarking one commit's diff must leave it alone.
+#[test]
+fn should_keep_the_whole_pr_mark_when_a_commit_is_unmarked() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    app.diff_source = DiffSource::PullRequest(Box::new(PullRequestDiffSource {
+        key: PrSessionKey::new(
+            ForgeRepository::github("github.com", "agavra", "tuicr"),
+            1030,
+            "abcdef0123".to_string(),
+        ),
+        base_sha: "0000".to_string(),
+        title: "test pr".to_string(),
+        url: "https://github.com/agavra/tuicr/pull/1030".to_string(),
+        head_ref_name: "feat".to_string(),
+        base_ref_name: "main".to_string(),
+        state: "OPEN".to_string(),
+        closed: false,
+        merged: false,
+    }));
+    show_every_commit(&mut app);
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
+    assert!(app.session.is_file_reviewed(&path));
+
+    mark_on_commit(&mut app, 1, &path);
+    mark_on_commit(&mut app, 1, &path);
+
+    assert!(
+        app.session.is_file_reviewed(&path),
+        "unmarking one commit dropped the whole PR's mark"
     );
 }
