@@ -1286,27 +1286,70 @@ impl App {
         }
     }
 
-    /// Hash of each of rows `start..=end`'s own diff of `path`, skipping the
-    /// rows that leave it alone. The staged and unstaged rows count like
-    /// commits: their edits are part of the whole review's diff. `None` while
-    /// a row's diff is unloaded.
-    pub(in crate::app) fn commit_diff_hashes(
+    /// Each of rows `start..=end`'s own diff of `path`, skipping the rows that
+    /// leave it alone. The staged and unstaged rows count like commits: their
+    /// edits are part of the whole review's diff. `path` is the file's name in
+    /// row `start`; rows run newest first, so a rename switches to the old name
+    /// for the rows after it. `None` for a row whose diff is unloaded.
+    pub(in crate::app) fn row_diffs_of<'a>(
+        &'a self,
+        mut path: &'a Path,
+        start: usize,
+        end: usize,
+    ) -> Vec<Option<&'a DiffFile>> {
+        let mut diffs = Vec::new();
+        for row in start..=end {
+            let Some(files) = self.commit_diff_cache.get(&(row, row)) else {
+                diffs.push(None);
+                continue;
+            };
+            let Some(file) = files.iter().find(|file| file.display_path() == path) else {
+                continue;
+            };
+            if file.status == FileStatus::Renamed
+                && let Some(old_path) = &file.old_path
+            {
+                path = old_path;
+            }
+            diffs.push(Some(file));
+        }
+        diffs
+    }
+
+    /// Every one of rows `start..=end` that changes `path` has its own diff of
+    /// it marked, and one at least does. Each mark is looked up under the
+    /// file's name in its row. False while a row's diff is unloaded.
+    pub(in crate::app) fn is_reviewed_in_each_row(
         &self,
         path: &Path,
         start: usize,
         end: usize,
-    ) -> Option<Vec<u64>> {
-        let mut hashes = Vec::new();
-        for row in start..=end {
-            let files = self.commit_diff_cache.get(&(row, row))?;
-            hashes.extend(
-                files
-                    .iter()
-                    .find(|file| file.display_path() == path)
-                    .map(|file| file.content_hash),
-            );
+    ) -> bool {
+        let diffs = self.row_diffs_of(path, start, end);
+        !diffs.is_empty()
+            && diffs
+                .into_iter()
+                .all(|file| file.is_some_and(|file| self.session.is_diff_reviewed(file)))
+    }
+
+    /// The name `path`, as row `row` has it, takes in the newest row, after
+    /// the renames of the rows above it.
+    pub(in crate::app) fn newest_name_of(&self, path: &Path, row: usize) -> PathBuf {
+        let mut path = path.to_path_buf();
+        for newer in (0..row).rev() {
+            let renamed = self
+                .commit_diff_cache
+                .get(&(newer, newer))
+                .and_then(|files| {
+                    files.iter().find(|file| {
+                        file.status == FileStatus::Renamed && file.old_path.as_ref() == Some(&path)
+                    })
+                });
+            if let Some(file) = renamed {
+                path = file.display_path().clone();
+            }
         }
-        Some(hashes)
+        path
     }
 
     /// Reload the diff for the currently selected inline commit subrange.

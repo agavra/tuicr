@@ -350,7 +350,7 @@ impl App {
     /// mark off one of those commits takes it off the total. Local reviews
     /// only: a PR's whole-review mark is never built from its commits' marks
     /// (`load_single_commit_diffs`), so a commit's unmark must not drop it.
-    fn sync_whole_review_mark(&mut self, path: &PathBuf, reviewed: bool) {
+    fn sync_whole_review_mark(&mut self, path: &Path, reviewed: bool) {
         if matches!(self.diff_source, DiffSource::PullRequest(_))
             || !Self::is_strict_commit_selection(
                 self.commit_selection_range,
@@ -359,12 +359,16 @@ impl App {
         {
             return;
         }
-        if reviewed {
-            self.load_single_commit_diffs();
-        }
-        let last = self.review_commits.len() - 1;
-        let commit_hashes = self.commit_diff_hashes(path, 0, last);
-        let Some(review) = self.session.get_file_mut(path) else {
+        let Some((start, _)) = self.commit_selection_range else {
+            return;
+        };
+        // Unmarking needs the rows too: a later rename names the whole
+        // review's file.
+        self.load_single_commit_diffs();
+        let whole_path = self.newest_name_of(path, start);
+        let reviewed_in_each_row =
+            reviewed && self.is_reviewed_in_each_row(&whole_path, 0, self.review_commits.len() - 1);
+        let Some(review) = self.session.get_file_mut(&whole_path) else {
             return;
         };
         let Some(whole) = review.content_hash else {
@@ -373,12 +377,7 @@ impl App {
         if !reviewed {
             review.reviewed_diffs.remove(&whole);
             review.reviewed = false;
-        } else if commit_hashes.is_some_and(|hashes| {
-            !hashes.is_empty()
-                && hashes
-                    .iter()
-                    .all(|hash| review.reviewed_diffs.contains(hash))
-        }) {
+        } else if reviewed_in_each_row {
             review.reviewed_diffs.insert(whole);
             review.reviewed = true;
         }
@@ -534,18 +533,10 @@ impl App {
         if start == end || self.session.is_diff_reviewed(file) {
             return false;
         }
-        let path = file.display_path();
-        let Some(review) = self.session.files.get(path) else {
-            return false;
-        };
-        (start..=end)
-            .filter_map(|row| self.commit_diff_cache.get(&(row, row)))
-            .filter_map(|files| {
-                files
-                    .iter()
-                    .find(|commit_file| commit_file.display_path() == path)
-            })
-            .any(|commit_file| review.reviewed_diffs.contains(&commit_file.content_hash))
+        self.row_diffs_of(file.display_path(), start, end)
+            .into_iter()
+            .flatten()
+            .any(|commit_file| self.session.is_diff_reviewed(commit_file))
     }
 
     pub fn is_hunk_reviewed(&self, file_idx: usize, hunk_idx: usize) -> bool {
