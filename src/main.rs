@@ -517,8 +517,10 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    // On narrow terminals, start with only the diff panel visible.
-    if let Ok((width, _)) = crossterm::terminal::size()
+    // On narrow terminals, start with only the diff panel visible unless the
+    // file list is stacked on top (which does not consume diff columns).
+    if app.file_list_position != app::FileListPosition::Top
+        && let Ok((width, _)) = crossterm::terminal::size()
         && width < MIN_WIDTH_FOR_FILE_LIST
     {
         app.show_file_list = false;

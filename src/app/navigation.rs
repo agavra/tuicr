@@ -279,7 +279,7 @@ impl App {
             FileListPosition::Right => self.focus_toward_file_list(),
             FileListPosition::Top => {
                 if self.focused_panel == FocusedPanel::FileList
-                    && self.has_comment_navigator_items()
+                    && self.can_focus_comment_navigator()
                 {
                     self.focused_panel = FocusedPanel::Comments;
                 } else if self.diff_panes_are_walkable() {

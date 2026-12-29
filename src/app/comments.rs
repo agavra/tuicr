@@ -215,8 +215,37 @@ impl App {
         items
     }
 
+    /// Minimum width for each half of the top panel (file list + comment navigator).
+    pub const TOP_COMMENT_NAVIGATOR_MIN_WIDTH: u16 = 20;
+
+    /// Whether the comment navigator can be rendered alongside the file list
+    /// in a top panel of `top_width` columns.
+    pub fn top_comment_navigator_fits(top_width: u16) -> bool {
+        top_width >= Self::TOP_COMMENT_NAVIGATOR_MIN_WIDTH * 2
+    }
+
     pub fn has_comment_navigator_items(&self) -> bool {
         !self.build_comment_navigator_items().is_empty()
+    }
+
+    /// Whether the comment navigator is currently visible and focusable.
+    ///
+    /// Shares the width threshold with `ui::app_layout` so `<leader>l` and
+    /// `Tab` never focus a hidden comment navigator in narrow `Top` layouts.
+    pub fn can_focus_comment_navigator(&self) -> bool {
+        if !self.has_comment_navigator_items() {
+            return false;
+        }
+        if self.file_list_position == FileListPosition::Top {
+            let available_width = self
+                .file_list_area
+                .map(|a| a.width + self.comment_navigator_area.map_or(0, |c| c.width))
+                .or_else(|| self.diff_area.map(|a| a.width));
+            if let Some(width) = available_width {
+                return Self::top_comment_navigator_fits(width);
+            }
+        }
+        true
     }
 
     pub fn sync_comment_navigator_selection(&mut self, items: &[CommentNavigatorItem]) {

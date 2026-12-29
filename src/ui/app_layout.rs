@@ -6,7 +6,9 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, CommentNavigatorItem, ConfirmAction, FileListPosition, InputMode};
+use crate::app::{
+    App, CommentNavigatorItem, ConfirmAction, FileListPosition, FocusedPanel, InputMode,
+};
 use crate::ui::comment_navigator::{render_comment_navigator, widest_navigator_title};
 use crate::ui::diff_view::render_diff_view;
 use crate::ui::file_list::{file_list_desired_width, file_tree_lines, render_file_list};
@@ -20,7 +22,6 @@ use crate::ui::{
 const FILE_LIST_MIN_HEIGHT: u16 = 4;
 const SIDEBAR_MAX_PERCENT: u16 = 20;
 const TOP_PANEL_MAX_PERCENT: u16 = 30;
-const TOP_COMMENT_NAVIGATOR_MIN_WIDTH: u16 = 20;
 const TOP_COMMENT_NAVIGATOR_MAX_PERCENT: u16 = 40;
 const COMMENT_NAVIGATOR_MIN_HEIGHT: u16 = 4;
 const COMMENT_NAVIGATOR_MAX_HEIGHT: u16 = 12;
@@ -180,17 +181,17 @@ fn render_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
                 .split(content_area);
             let (top_area, diff_area) = (chunks[0], chunks[1]);
 
-            if !comment_items.is_empty() && top_area.width >= TOP_COMMENT_NAVIGATOR_MIN_WIDTH * 2 {
+            if !comment_items.is_empty() && App::top_comment_navigator_fits(top_area.width) {
                 let desired_nav =
                     u16::try_from(widest_navigator_title(comment_items.len()).width() + 2)
                         .unwrap_or(u16::MAX);
                 let max_nav = ((u32::from(top_area.width)
                     * u32::from(TOP_COMMENT_NAVIGATOR_MAX_PERCENT)
                     / 100) as u16)
-                    .max(TOP_COMMENT_NAVIGATOR_MIN_WIDTH)
+                    .max(App::TOP_COMMENT_NAVIGATOR_MIN_WIDTH)
                     .min(top_area.width / 2);
                 let nav_width = desired_nav
-                    .max(TOP_COMMENT_NAVIGATOR_MIN_WIDTH)
+                    .max(App::TOP_COMMENT_NAVIGATOR_MIN_WIDTH)
                     .min(max_nav);
                 let top_chunks = Layout::default()
                     .direction(Direction::Horizontal)
@@ -205,6 +206,9 @@ fn render_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
                 app.file_list_area = Some(top_area);
                 app.comment_navigator_area = None;
                 app.comment_navigator_inner_area = None;
+                if app.focused_panel == FocusedPanel::Comments {
+                    app.focused_panel = FocusedPanel::FileList;
+                }
                 render_file_list(frame, app, top_area, &visible_items, tree_lines);
             }
             render_content_view(frame, app, diff_area);
@@ -816,5 +820,55 @@ mod tests {
         let buffer = draw(&mut app);
 
         assert!(find(&buffer, "no changes").is_none());
+    }
+
+    #[test]
+    fn top_comment_navigator_focus_and_resize_respect_min_width() {
+        let mut app = app_with(FileListPosition::Top);
+        app.session.review_comments.push(crate::model::Comment::new(
+            "top comment".to_string(),
+            crate::model::CommentType::None,
+            None,
+        ));
+        app.rebuild_annotations();
+        assert!(app.has_comment_navigator_items());
+
+        let draw_at = |app: &mut App, width: u16| {
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            terminal
+                .draw(|frame| crate::ui::render(frame, app))
+                .unwrap();
+        };
+
+        // At 60 columns (>= 40), the navigator is shown and focusable via `<leader>l`.
+        draw_at(&mut app, 60);
+        assert!(app.comment_navigator_area.is_some());
+        assert!(app.can_focus_comment_navigator());
+        app.focused_panel = FocusedPanel::FileList;
+        app.focus_pane_right();
+        assert_eq!(app.focused_panel, FocusedPanel::Comments);
+
+        // Resizing below 40 columns hides the navigator and moves focus to the visible file list.
+        draw_at(&mut app, 36);
+        assert!(app.comment_navigator_area.is_none());
+        assert_eq!(app.focused_panel, FocusedPanel::FileList);
+        assert!(!app.can_focus_comment_navigator());
+
+        // `<leader>l` and Tab / BackTab must not focus the hidden Comments pane below 40 columns.
+        app.focus_pane_right();
+        assert_ne!(app.focused_panel, FocusedPanel::Comments);
+
+        app.focused_panel = FocusedPanel::Diff;
+        crate::handler::handle_key(
+            &mut app,
+            crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Tab),
+        );
+        assert_eq!(app.focused_panel, FocusedPanel::FileList);
+
+        crate::handler::handle_key(
+            &mut app,
+            crossterm::event::KeyEvent::from(crossterm::event::KeyCode::BackTab),
+        );
+        assert_eq!(app.focused_panel, FocusedPanel::Diff);
     }
 }

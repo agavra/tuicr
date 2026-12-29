@@ -2268,7 +2268,7 @@ fn handle_shared_normal_action(app: &mut App, action: Action) {
         Action::ToggleHunkReviewed => app.toggle_hunk_reviewed(),
         Action::ToggleFocus => {
             let has_selector = app.has_inline_commit_selector();
-            let has_comments = app.has_comment_navigator_items();
+            let has_comments = app.can_focus_comment_navigator();
             // Cycle: FileList -> Diff -> CommitSelector -> Comments -> FileList,
             // skipping panels that aren't present.
             app.focused_panel = match (app.focused_panel, has_selector, has_comments) {
@@ -2289,7 +2289,7 @@ fn handle_shared_normal_action(app: &mut App, action: Action) {
         }
         Action::ToggleFocusReverse => {
             let has_selector = app.has_inline_commit_selector();
-            let has_comments = app.has_comment_navigator_items();
+            let has_comments = app.can_focus_comment_navigator();
             app.focused_panel = match (app.focused_panel, has_selector, has_comments) {
                 (FocusedPanel::FileList, _, true) => FocusedPanel::Comments,
                 (FocusedPanel::FileList, true, false) => FocusedPanel::CommitSelector,
