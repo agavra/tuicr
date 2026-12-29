@@ -1256,6 +1256,8 @@ impl App {
         diff_files: Vec<DiffFile>,
         preserve_scope: bool,
     ) -> (usize, usize) {
+        // Revision drafts never come with staged or unstaged rows.
+        self.refresh_working_tree_rows(&diff_files);
         let current_path = self.current_file_path().cloned();
         let prev_file_idx = self.diff_state.current_file_idx;
         let prev_cursor_line = self.diff_state.cursor_line;
