@@ -117,7 +117,8 @@ pub struct FileReview {
     #[serde(with = "path_codec")]
     pub path: PathBuf,
     /// Derived from `reviewed_diffs`: a write from outside the crate would be
-    /// overwritten by the next reload or merge, so mark with `toggle_diff_reviewed`.
+    /// overwritten by the next reload or merge, so mark with `toggle_diff_reviewed`
+    /// or `set_diff_reviewed`.
     pub(crate) reviewed: bool,
     pub status: FileStatus,
     pub file_comments: Vec<Comment>,
@@ -207,6 +208,11 @@ impl FileReview {
 
     pub fn toggle_diff_reviewed(&mut self, content_hash: u64) -> bool {
         let reviewed = !self.is_diff_reviewed(content_hash);
+        self.set_diff_reviewed(content_hash, reviewed);
+        reviewed
+    }
+
+    pub fn set_diff_reviewed(&mut self, content_hash: u64, reviewed: bool) {
         if reviewed {
             self.reviewed_diffs.insert(content_hash);
         } else {
@@ -215,7 +221,6 @@ impl FileReview {
         if self.content_hash == Some(content_hash) {
             self.reviewed = reviewed;
         }
-        reviewed
     }
 
     /// Tests mark the whole review's diff as `r` does, keeping `reviewed` and the set in step.

@@ -1911,3 +1911,114 @@ fn should_follow_a_file_through_a_rename_to_review_it_in_total() {
     mark_on_commit(&mut app, 2, &old);
     assert!(app.session.is_file_reviewed(&path));
 }
+
+fn show_rows(app: &mut App, start: usize, end: usize) {
+    app.commit_selection_range = Some((start, end));
+    app.reload_inline_selection().unwrap();
+}
+
+fn shown_diff_reviewed(app: &App, path: &Path) -> bool {
+    app.session
+        .is_diff_reviewed(&app.diff_files[loaded_file_idx(app, path)])
+}
+
+/// a -> b -> c, c and b selected: their diff of the file is reviewed once
+/// each of them is.
+#[test]
+fn should_review_a_diff_of_several_commits_once_each_of_them_is_reviewed() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    app.commit_diff_cache.insert(
+        (0, 1),
+        vec![DiffFile {
+            content_hash: 50,
+            ..commit_only_file(&path, vec![one_line_hunk()])
+        }],
+    );
+    mark_on_commit(&mut app, 1, &path);
+
+    show_rows(&mut app, 0, 1);
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(app.is_diff_partly_reviewed(file), "c is still unreviewed");
+
+    mark_on_commit(&mut app, 0, &path);
+    show_rows(&mut app, 0, 1);
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(
+        app.session.is_diff_reviewed(file),
+        "a diff reviewed in each of its commits shows unreviewed"
+    );
+    assert!(!app.is_diff_partly_reviewed(file));
+}
+
+/// A mark on several commits is a mark on each of them: unmarking c and b
+/// unmarks each, so the whole review's mark goes with them while a keeps its.
+#[test]
+fn should_mark_each_commit_of_a_diff_of_several_commits() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    app.commit_diff_cache.insert(
+        (0, 1),
+        vec![DiffFile {
+            content_hash: 50,
+            ..commit_only_file(&path, vec![one_line_hunk()])
+        }],
+    );
+    show_rows(&mut app, 0, 1);
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
+    mark_on_commit(&mut app, 2, &path);
+    assert!(
+        app.session.is_file_reviewed(&path),
+        "marking c and b then a reviews the file in total"
+    );
+
+    show_rows(&mut app, 0, 1);
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
+
+    assert!(!app.session.is_file_reviewed(&path));
+    for (row, reviewed) in [(0, false), (1, false), (2, true)] {
+        show_rows(&mut app, row, row);
+        assert_eq!(shown_diff_reviewed(&app, &path), reviewed, "row {row}");
+    }
+}
+
+/// c edits my_file.txt, b renames old.txt to it, a edits old.txt. Marking
+/// b and a together must not register old.txt as a reviewed file of its own.
+#[test]
+fn should_not_count_a_file_by_its_old_name_when_marking_across_a_rename() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    let old = PathBuf::from("old.txt");
+    for file in app.commit_diff_cache.get_mut(&(1, 1)).unwrap() {
+        file.status = FileStatus::Renamed;
+        file.old_path = Some(old.clone());
+    }
+    app.commit_diff_cache.insert(
+        (2, 2),
+        vec![DiffFile {
+            content_hash: 10,
+            ..commit_only_file(&old, vec![one_line_hunk()])
+        }],
+    );
+    app.commit_diff_cache.insert(
+        (1, 2),
+        vec![DiffFile {
+            content_hash: 50,
+            ..commit_only_file(&path, vec![one_line_hunk()])
+        }],
+    );
+
+    show_rows(&mut app, 1, 2);
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
+
+    assert!(
+        !app.session.files.contains_key(&old),
+        "old.txt was registered as a file of its own"
+    );
+    assert_eq!(app.session.reviewed_count(), 0);
+    show_rows(&mut app, 1, 2);
+    assert!(
+        shown_diff_reviewed(&app, &path),
+        "the mark on b and a did not read back"
+    );
+    mark_on_commit(&mut app, 0, &path);
+    assert!(app.session.is_file_reviewed(&path));
+    assert_eq!(app.session.reviewed_count(), 1);
+}

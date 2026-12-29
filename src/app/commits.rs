@@ -1317,19 +1317,36 @@ impl App {
     }
 
     /// Every one of rows `start..=end` that changes `path` has its own diff of
-    /// it marked, and one at least does. Each mark is looked up under the
-    /// file's name in its row. False while a row's diff is unloaded.
+    /// it marked, and one at least does (`is_row_diff_reviewed`). False while
+    /// a row's diff is unloaded.
     pub(in crate::app) fn is_reviewed_in_each_row(
         &self,
         path: &Path,
         start: usize,
         end: usize,
     ) -> bool {
+        let whole_path = self.newest_name_of(path, start);
         let diffs = self.row_diffs_of(path, start, end);
         !diffs.is_empty()
             && diffs
                 .into_iter()
-                .all(|file| file.is_some_and(|file| self.session.is_diff_reviewed(file)))
+                .all(|file| file.is_some_and(|file| self.is_row_diff_reviewed(file, &whole_path)))
+    }
+
+    /// A row's own diff is marked under the file's name in that row, or, when
+    /// no view registered that name, under the whole review's file
+    /// (`whole_path`), so an old name never counts as a file of its own.
+    pub(in crate::app) fn is_row_diff_reviewed(
+        &self,
+        row_diff: &DiffFile,
+        whole_path: &Path,
+    ) -> bool {
+        self.session.is_diff_reviewed(row_diff)
+            || self
+                .session
+                .files
+                .get(whole_path)
+                .is_some_and(|review| review.is_diff_reviewed(row_diff.content_hash))
     }
 
     /// The name `path`, as row `row` has it, takes in the newest row, after
@@ -1428,6 +1445,7 @@ impl App {
         self.file_list_state = FileListState::default();
         self.clear_expanded_gaps();
         self.load_single_commit_diffs_for_partial_marks();
+        self.derive_selection_marks();
         self.insert_commit_message_if_single();
         self.sort_files_by_directory(true);
         self.expand_all_dirs();
