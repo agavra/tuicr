@@ -1300,6 +1300,7 @@ pub struct App {
     vcs_open_options: VcsOpenOptions,
     pub(crate) ephemeral_session_paths: HashSet<PathBuf>,
     pub diff_files: Vec<DiffFile>,
+    hunk_keys: hunk_keys::HunkKeyCache,
     pub diff_source: DiffSource,
     pub pending_editor_target: Option<EditorTarget>,
     pub editor_override: Option<String>,
@@ -2374,6 +2375,7 @@ mod file_filter;
 mod file_picker;
 mod gaps;
 mod generated;
+mod hunk_keys;
 mod init;
 mod modes;
 mod navigation;

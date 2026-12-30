@@ -374,6 +374,7 @@ impl App {
         self.expanded_top.clear();
         self.expanded_bottom.clear();
         self.invalidate_worktree_line_counts();
+        self.hunk_keys.clear();
     }
 
     pub(crate) fn eof_gap_enabled(&self) -> bool {

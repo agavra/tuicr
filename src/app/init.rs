@@ -558,6 +558,7 @@ impl App {
             vcs_open_options: VcsOpenOptions::default(),
             ephemeral_session_paths: HashSet::new(),
             diff_files,
+            hunk_keys: Default::default(),
             diff_source,
             pending_editor_target: None,
             editor_override: None,

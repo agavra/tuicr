@@ -386,7 +386,10 @@ impl ReviewSession {
     pub fn add_diff_file(&mut self, file: &DiffFile) -> bool {
         let path = file.display_path().clone();
         let invalidated = self.add_file(path.clone(), file.status, file.content_hash);
-        if let Some(review) = self.files.get_mut(&path) {
+        // No marks means nothing to prune, so skip hashing the file's hunks.
+        if let Some(review) = self.files.get_mut(&path)
+            && !review.reviewed_hunks.is_empty()
+        {
             let valid_hunks: BTreeSet<_> = file.hunk_review_keys().into_iter().collect();
             review
                 .reviewed_hunks
