@@ -254,12 +254,20 @@ impl App {
 
     /// `<leader>h` — move focus one panel left. In side-by-side view the two
     /// diff columns are stops on that walk, so with the file list on the left
-    /// the order is file list → old → new, and with it on the right
-    /// old → new → file list.
+    /// the order is file list → old → new, with it on the right
+    /// old → new → file list, and with it on top `h`/`l` step between the
+    /// diff columns or between the file list and comment navigator.
     pub fn focus_pane_left(&mut self) {
         match self.file_list_position {
             FileListPosition::Left => self.focus_toward_file_list(),
             FileListPosition::Right => self.focus_away_from_file_list(),
+            FileListPosition::Top => {
+                if self.focused_panel == FocusedPanel::Comments {
+                    self.focused_panel = FocusedPanel::FileList;
+                } else if self.diff_panes_are_walkable() {
+                    self.set_cursor_side(LineSide::Old);
+                }
+            }
         }
     }
 
@@ -269,13 +277,22 @@ impl App {
         match self.file_list_position {
             FileListPosition::Left => self.focus_away_from_file_list(),
             FileListPosition::Right => self.focus_toward_file_list(),
+            FileListPosition::Top => {
+                if self.focused_panel == FocusedPanel::FileList
+                    && self.can_focus_comment_navigator()
+                {
+                    self.focused_panel = FocusedPanel::Comments;
+                } else if self.diff_panes_are_walkable() {
+                    self.set_cursor_side(LineSide::New);
+                }
+            }
         }
     }
 
     /// The side-by-side column that borders the file list.
     fn diff_side_nearest_file_list(&self) -> LineSide {
         match self.file_list_position {
-            FileListPosition::Left => LineSide::Old,
+            FileListPosition::Left | FileListPosition::Top => LineSide::Old,
             FileListPosition::Right => LineSide::New,
         }
     }
@@ -310,23 +327,48 @@ impl App {
         self.focused_panel = FocusedPanel::Diff;
     }
 
-    /// `<leader>k` — move focus up: comments → file list, otherwise to the
-    /// inline commit selector when it is shown.
+    /// `<leader>k` — move focus up: in left/right layouts comments → file list
+    /// otherwise commit selector; in top layout diff → file list → commit selector.
     pub fn focus_pane_up(&mut self) {
-        if self.focused_panel == FocusedPanel::Comments {
-            self.focused_panel = FocusedPanel::FileList;
-        } else if self.has_inline_commit_selector() {
-            self.focused_panel = FocusedPanel::CommitSelector;
+        match self.file_list_position {
+            FileListPosition::Left | FileListPosition::Right => {
+                if self.focused_panel == FocusedPanel::Comments {
+                    self.focused_panel = FocusedPanel::FileList;
+                } else if self.has_inline_commit_selector() {
+                    self.focused_panel = FocusedPanel::CommitSelector;
+                }
+            }
+            FileListPosition::Top => {
+                if self.focused_panel == FocusedPanel::Diff && self.show_file_list {
+                    self.focused_panel = FocusedPanel::FileList;
+                } else if self.has_inline_commit_selector() {
+                    self.focused_panel = FocusedPanel::CommitSelector;
+                }
+            }
         }
     }
 
-    /// `<leader>j` — move focus down: file list → comments when the navigator
-    /// has rows, otherwise to the diff.
+    /// `<leader>j` — move focus down: in left/right layouts file list → comments
+    /// when the navigator has rows otherwise diff; in top layout commit selector
+    /// → file list → diff.
     pub fn focus_pane_down(&mut self) {
-        if self.focused_panel == FocusedPanel::FileList && self.has_comment_navigator_items() {
-            self.focused_panel = FocusedPanel::Comments;
-        } else {
-            self.focused_panel = FocusedPanel::Diff;
+        match self.file_list_position {
+            FileListPosition::Left | FileListPosition::Right => {
+                if self.focused_panel == FocusedPanel::FileList
+                    && self.has_comment_navigator_items()
+                {
+                    self.focused_panel = FocusedPanel::Comments;
+                } else {
+                    self.focused_panel = FocusedPanel::Diff;
+                }
+            }
+            FileListPosition::Top => {
+                if self.focused_panel == FocusedPanel::CommitSelector && self.show_file_list {
+                    self.focused_panel = FocusedPanel::FileList;
+                } else {
+                    self.focused_panel = FocusedPanel::Diff;
+                }
+            }
         }
     }
 

@@ -841,7 +841,7 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
         file_list_position: read_enum(
             table,
             "file_list_position",
-            &["left", "right"],
+            &["left", "right", "top"],
             &mut warnings,
         ),
         compact_folders: read_bool(table, "compact_folders", &mut warnings),
@@ -1739,6 +1739,13 @@ mod tests {
     }
 
     #[test]
+    fn should_parse_file_list_position_top() {
+        let outcome = parse_config("file_list_position = \"top\"\n");
+        assert_eq!(file_list_position(&outcome), Some("top"));
+        assert!(outcome.warnings.is_empty());
+    }
+
+    #[test]
     fn should_leave_file_list_position_unset_by_default() {
         let outcome = parse_config("wrap = true\n");
         assert_eq!(file_list_position(&outcome), None);
@@ -1747,12 +1754,12 @@ mod tests {
 
     #[test]
     fn should_warn_and_ignore_file_list_position_with_invalid_value() {
-        let outcome = parse_config("file_list_position = \"top\"\n");
+        let outcome = parse_config("file_list_position = \"bottom\"\n");
         assert_eq!(file_list_position(&outcome), None);
         assert_eq!(outcome.warnings.len(), 1);
         assert_eq!(
             outcome.warnings[0],
-            "Warning: Config key 'file_list_position' must be \"left\" or \"right\"; got \"top\", ignoring"
+            "Warning: Config key 'file_list_position' must be \"left\" or \"right\" or \"top\"; got \"bottom\", ignoring"
         );
     }
 

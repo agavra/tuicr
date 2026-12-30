@@ -1111,14 +1111,15 @@ pub enum DiffViewMode {
     SideBySide,
 }
 
-/// Which side of the diff the sidebar (file tree + comment navigator) sits on.
+/// Where the file list (and comment navigator) sits relative to the diff.
 /// Set from the `file_list_position` config key; `<leader>h` / `<leader>l`
-/// follow it so `h` always moves focus toward the left-hand pane.
+/// and `<leader>k` / `<leader>j` follow the visual layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FileListPosition {
     #[default]
     Left,
     Right,
+    Top,
 }
 
 /// Where wrapped unified diff rows continue: `Flow` wraps the whole row from
