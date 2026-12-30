@@ -18,6 +18,7 @@ def main(s: Scenario) -> None:
     tui.wait_for("Files · 0/1")
 
     def selected() -> int:
+        clipboard.clear()
         tui.keys("y").settle()
         rows = [line for line in clipboard.text().splitlines() if line.startswith("row-")]
         assert rows[0] == "row-001", f"selection lost its anchor: {rows[:3]}"
