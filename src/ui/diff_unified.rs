@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ratatui::{
     Frame,
@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, FocusedPanel, InputMode, WrapStyle};
 use crate::forge::remote_comments::PrCommentsVisibility;
-use crate::model::{LineOrigin, LineRange, LineSide};
+use crate::model::{DiffLine, LineOrigin, LineRange, LineSide};
 use crate::theme::Theme;
 use crate::ui::comment_panel;
 use crate::ui::diff_view::{
@@ -21,6 +21,7 @@ use crate::ui::diff_view::{
     paint_visual_selection_overlay, populate_row_to_annotation, push_comment_bar,
     scroll_comment_input_into_view, skip_comment_box, unified_line_bg_style,
 };
+use crate::ui::line_window::{Cut, LineWindow, Panner, Visible, as_matcher};
 use crate::ui::styles;
 use crate::ui::text_utils::{wrap_spans_hanging, wrap_spans_lead};
 
@@ -106,7 +107,18 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
 
     // Build all diff lines for infinite scroll
     // Track line index to mark the current line (cursor position)
-    let mut lines: Vec<Line> = Vec::new();
+    // Roughly one line per annotation: reserving it keeps a large diff from
+    // reallocating (and holding on to) the buffer several times a frame.
+    let mut lines: Vec<Line> = Vec::with_capacity(app.line_annotations.len() + 16);
+    // Rows whose content was windowed, by line index.
+    let mut cuts: HashMap<usize, Cut> = HashMap::new();
+    let visible_cols = Visible::new(
+        Panner::Unified,
+        app.diff_state.wrap_lines,
+        app.diff_state.scroll_x,
+        inner.width as usize,
+        inner.height as usize,
+    );
     let mut content_rows = HashSet::new();
     let mut line_idx: usize = 0;
     let current_line_idx = app.diff_state.cursor_line;
@@ -203,6 +215,8 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                         render_expanded_context_line(
                             lines,
                             &mut content_rows,
+                            &mut cuts,
+                            visible_cols,
                             line_idx,
                             current_line_idx,
                             expanded_line,
@@ -270,6 +284,15 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                         let content_start = line_spans.len();
                         content_rows.insert(line_idx);
 
+                        // A very long line is cut to what this frame shows.
+                        // Everything after the indicator scrolls with it.
+                        let lead = line_spans[1..].iter().map(|s| s.content.width()).sum();
+                        let window = LineWindow::new(diff_line, visible_cols.with_lead(lead));
+                        if window.cut != Cut::default() {
+                            cuts.insert(line_idx, window.cut);
+                        }
+                        let diff_line: &DiffLine = &window.line;
+
                         if let Some(ref highlighted) = diff_line.highlighted_spans {
                             for (span_style, span_text) in highlighted {
                                 let live_style = styles::patch_highlighted_span_bg(
@@ -311,15 +334,16 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
 
                         // After the EOL marker, which copies the last span's
                         // style: a changed last word must not tint the row fill.
-                        if let Some(changed) = word_ranges
-                            .as_deref()
-                            .and_then(|ranges| ranges.get(line_in_hunk))
-                            .and_then(Option::as_ref)
-                        {
+                        if let Some(changed) = window.changed(
+                            word_ranges
+                                .as_deref()
+                                .and_then(|ranges| ranges.get(line_in_hunk))
+                                .and_then(|changed| changed.as_deref()),
+                        ) {
                             let content_spans = line_spans.split_off(content_start);
                             line_spans.extend(crate::ui::text_utils::apply_word_emphasis_spans(
                                 content_spans,
-                                changed,
+                                &changed,
                                 styles::word_emphasis_style(
                                     &app.theme,
                                     diff_line.origin,
@@ -328,12 +352,16 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             ));
                         }
 
-                        if let Some(needle) = app.search_paint_at(line_idx) {
+                        let search = window.search(
+                            app.search_paint_at(line_idx)
+                                .map(|needle| (needle, search_style)),
+                        );
+                        if let Some((matcher, style)) = as_matcher(&search) {
                             let content_spans = line_spans.split_off(content_start);
                             line_spans.extend(crate::ui::text_utils::apply_search_highlight_spans(
                                 content_spans,
-                                needle,
-                                search_style,
+                                matcher,
+                                style,
                             ));
                         }
                         line_spans.extend(eol_marker);
@@ -734,6 +762,8 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                 render_expanded_context_line(
                     lines,
                     &mut content_rows,
+                    &mut cuts,
+                    visible_cols,
                     line_idx,
                     current_line_idx,
                     expanded_line,
@@ -817,11 +847,14 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
     // Calculate the width of each line for max_content_width and visible line count
     let line_widths: Vec<usize> = visible_lines_unscrolled
         .iter()
-        .map(|line| {
+        .enumerate()
+        .map(|(i, line)| {
+            let cut = cuts.get(&(app.diff_state.scroll_offset + i));
             line.spans
                 .iter()
                 .map(|span| span.content.width())
                 .sum::<usize>()
+                + cut.map_or(0, |cut| cut.total)
         })
         .collect();
 
@@ -874,7 +907,12 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
         Some(out) => out,
         None => visible_lines_unscrolled
             .into_iter()
-            .map(|line| apply_horizontal_scroll(line, scroll_x))
+            .enumerate()
+            .map(|(i, line)| {
+                let cut = cuts.get(&(scroll_offset + i));
+                let before = cut.map_or(0, |cut| cut.before);
+                apply_horizontal_scroll(line, scroll_x.saturating_sub(before))
+            })
             .collect(),
     };
 
@@ -1051,6 +1089,8 @@ fn render_remote_threads_for_anchor(
 fn render_expanded_context_line(
     lines: &mut Vec<Line<'_>>,
     content_rows: &mut HashSet<usize>,
+    cuts: &mut HashMap<usize, Cut>,
+    visible_cols: Visible,
     line_idx: &mut usize,
     current_line_idx: usize,
     expanded_line: &crate::model::DiffLine,
@@ -1061,6 +1101,14 @@ fn render_expanded_context_line(
 ) {
     #[cfg(test)]
     crate::ui::diff_view::EXPANDED_ROWS_BUILT.with(|v| v.set(v.get() + 1));
+    // The line number field and two spaces scroll with the content.
+    let window = LineWindow::new(expanded_line, visible_cols.with_lead(lw + 3));
+    if window.cut != Cut::default() {
+        cuts.insert(*line_idx, window.cut);
+    }
+    let search = window.search(search);
+    let search = as_matcher(&search);
+    let expanded_line: &crate::model::DiffLine = &window.line;
     let indicator = cursor_indicator(*line_idx, current_line_idx);
     let line_num = crate::ui::diff_view::expanded_context_lineno_field(
         expanded_line,

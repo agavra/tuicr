@@ -179,6 +179,11 @@ fn syntax_set() -> syntect::parsing::SyntaxSet {
         .unwrap_or_else(two_face::syntax::extra_newlines)
 }
 
+/// Lines longer than this are not syntax highlighted: no hand-written code line
+/// gets near it, and a minified one costs seconds to parse. The renderers also
+/// window such lines to the viewport (`ui::line_window`).
+pub(crate) const MAX_HIGHLIGHT_LINE_BYTES: usize = 4096;
+
 /// Helper to highlight lines of code from a diff
 pub struct SyntaxHighlighter {
     pub syntax_set: syntect::parsing::SyntaxSet,
@@ -295,6 +300,12 @@ impl SyntaxHighlighter {
         let mut highlighter = HighlightLines::new(syntax, &self.theme);
 
         Self::collect_line_highlights(lines, |line| {
+            // syntect is superlinear in practice on minified lines. A skipped line
+            // is not fed to the parser, so the state carries over from the line
+            // before it, which is right for a self-contained long line.
+            if line.len() > MAX_HIGHLIGHT_LINE_BYTES {
+                return None;
+            }
             // Highlight failures are scoped to the single line; other lines still keep highlighting.
             highlighter
                 .highlight_line(&format!("{}\n", line), &self.syntax_set)
@@ -600,6 +611,35 @@ mod tests {
 
     use super::*;
     use crate::model::diff_types::DiffLine;
+
+    #[test]
+    fn should_skip_long_lines_and_keep_highlighting_the_following_ones() {
+        // given a block comment holding a line too long to parse
+        let highlighter = SyntaxHighlighter::default();
+        let long = "let x = 1; ".repeat(MAX_HIGHLIGHT_LINE_BYTES / 8);
+        let lines: Vec<String> = ["/* open", &long, "close */", "let y = \"s\";"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let without_long: Vec<String> = [0, 2, 3].map(|i| lines[i].clone()).into();
+
+        // when
+        let path = Path::new("a.rs");
+        let got = highlighter.highlight_file_lines(path, &lines).unwrap();
+        let expected = highlighter
+            .highlight_file_lines(path, &without_long)
+            .unwrap();
+
+        // then the long line is left plain, and the parser state carries over it
+        assert!(got[1].is_none());
+        assert_eq!(
+            [&got[0], &got[2], &got[3]],
+            [&expected[0], &expected[1], &expected[2]]
+        );
+        assert!(got[3].as_ref().unwrap().len() > 1);
+        let at_cap = vec!["x".repeat(MAX_HIGHLIGHT_LINE_BYTES)];
+        assert!(highlighter.highlight_file_lines(path, &at_cap).unwrap()[0].is_some());
+    }
 
     #[test]
     fn should_add_user_syntaxes_and_warn_about_broken_ones() {

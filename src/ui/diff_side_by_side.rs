@@ -18,10 +18,11 @@ use crate::ui::diff_view::{
     diff_stat_title, line_number_cell, paint_cursor_line_highlight, paint_visual_selection_overlay,
     populate_row_to_annotation, scroll_comment_input_into_view, skip_comment_box, stage_cell,
 };
+use crate::ui::line_window::{Cut, LineWindow, Panner, Visible, as_matcher};
 use crate::ui::styles;
 use crate::ui::text_utils::{
-    apply_search_highlight_pairs, apply_search_highlight_spans, apply_search_highlight_text,
-    apply_word_emphasis_pairs, truncate_or_pad_spans, wrap_spans,
+    SearchMatcher, apply_search_highlight_pairs, apply_search_highlight_spans,
+    apply_search_highlight_text, apply_word_emphasis_pairs, truncate_or_pad_spans, wrap_spans,
 };
 use crate::word_diff::ChangedRanges;
 
@@ -55,6 +56,8 @@ struct SbsRowMeta {
     right_prefix: Vec<Span<'static>>,
     left_pad_style: Style,
     right_pad_style: Style,
+    left_cut: Cut,
+    right_cut: Cut,
 }
 
 type WrappedRows = Vec<Vec<Span<'static>>>;
@@ -92,7 +95,7 @@ fn content_spans_for_diff_line(
     theme: &Theme,
     dl: &DiffLine,
     origin: LineOrigin,
-    search: Option<(&crate::ui::text_utils::SearchPattern, Style)>,
+    search: Option<(&dyn SearchMatcher, Style)>,
     changed: Changed,
 ) -> Vec<Span<'static>> {
     let base = match origin {
@@ -126,7 +129,7 @@ fn searched_cell_spans(
     pairs: &[(Style, String)],
     width: usize,
     pad_style: Style,
-    search: Option<(&crate::ui::text_utils::SearchPattern, Style)>,
+    search: Option<(&dyn SearchMatcher, Style)>,
 ) -> Vec<Span<'static>> {
     if let Some((needle, hl)) = search
         && let Some(highlighted) = apply_search_highlight_pairs(pairs, needle, hl)
@@ -140,7 +143,7 @@ fn plain_cell_spans(
     content: &str,
     style: Style,
     width: usize,
-    search: Option<(&crate::ui::text_utils::SearchPattern, Style)>,
+    search: Option<(&dyn SearchMatcher, Style)>,
 ) -> Vec<Span<'static>> {
     let pairs = search
         .and_then(|(needle, hl)| apply_search_highlight_text(content, style, needle, hl))
@@ -224,14 +227,14 @@ fn pan_sbs_row(meta: &SbsRowMeta, scroll_x: usize, content_width: usize) -> Line
     let mut spans = meta.left_prefix.clone();
     spans.extend(pan_spans(
         &meta.left_content,
-        scroll_x,
+        scroll_x.saturating_sub(meta.left_cut.before),
         content_width,
         meta.left_pad_style,
     ));
     spans.extend(meta.right_prefix.clone());
     spans.extend(pan_spans(
         &meta.right_content,
-        scroll_x,
+        scroll_x.saturating_sub(meta.right_cut.before),
         content_width,
         meta.right_pad_style,
     ));
@@ -381,6 +384,7 @@ struct SideBySideContext<'a> {
     visible_start: usize,
     visible_end: usize,
     search_style: Style,
+    visible: Visible,
 }
 
 impl SideBySideContext<'_> {
@@ -480,10 +484,19 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         visible_start,
         visible_end,
         search_style: styles::search_match_style(&app.theme),
+        visible: Visible::new(
+            Panner::SideBySide,
+            app.diff_state.wrap_lines,
+            app.diff_state.scroll_x,
+            content_width,
+            inner.height as usize,
+        ),
     };
 
     // Build all diff lines for side-by-side view
-    let mut lines: Vec<Line> = Vec::new();
+    // Roughly one line per annotation: reserving it keeps a large diff from
+    // reallocating (and holding on to) the buffer several times a frame.
+    let mut lines: Vec<Line> = Vec::with_capacity(app.line_annotations.len() + 16);
     let mut line_idx: usize = 0;
 
     crate::ui::pr_info_panel::append_pr_info_section(
@@ -637,8 +650,15 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
 
     let max_content_width = sbs_meta
         .values()
-        .flat_map(|meta| [&meta.left_content, &meta.right_content])
-        .map(|spans| spans.iter().map(|span| span.content.width()).sum::<usize>())
+        .flat_map(|meta| {
+            [
+                (&meta.left_content, meta.left_cut),
+                (&meta.right_content, meta.right_cut),
+            ]
+        })
+        .map(|(spans, cut)| {
+            spans.iter().map(|span| span.content.width()).sum::<usize>() + cut.total
+        })
         .max()
         .unwrap_or(0);
 
@@ -834,12 +854,10 @@ fn render_sbs_expanded_context_line(
         .map(|n| format!("{n:>lw$} "))
         .unwrap_or_else(|| " ".repeat(lw + 1));
     let ec_style = styles::expanded_context_style(theme);
-    let content_cell = plain_cell_spans(
-        &expanded_line.content,
-        ec_style,
-        content_width,
-        ctx.search_for(*line_idx),
-    );
+    let window = LineWindow::new(expanded_line, ctx.visible);
+    let search = window.search(ctx.search_for(*line_idx));
+    let search = as_matcher(&search);
+    let content_cell = plain_cell_spans(&window.line.content, ec_style, content_width, search);
     let mut line_spans = vec![
         Span::styled(indicator, styles::current_line_indicator_style(theme)),
         Span::styled(old_line_num.clone(), ec_style),
@@ -865,8 +883,8 @@ fn render_sbs_expanded_context_line(
         Span::styled(new_line_num, ec_style),
         Span::styled(" ", ec_style),
     ];
-    let mut content = vec![Span::styled(expanded_line.content.clone(), ec_style)];
-    if let Some((needle, hl)) = ctx.search_for(*line_idx) {
+    let mut content = vec![Span::styled(window.line.content.clone(), ec_style)];
+    if let Some((needle, hl)) = search {
         content = apply_search_highlight_spans(content, needle, hl);
     }
     ctx.sbs_meta.borrow_mut().insert(
@@ -878,6 +896,8 @@ fn render_sbs_expanded_context_line(
             right_prefix,
             left_pad_style: ec_style,
             right_pad_style: ec_style,
+            left_cut: window.cut,
+            right_cut: window.cut,
         },
     );
     *line_idx += 1;
@@ -1008,7 +1028,10 @@ fn render_context_line_side_by_side(
             Span::styled(" ".to_string(), styles::diff_context_style(ctx.theme)),
         ];
 
-        let search = ctx.search_for(line_idx);
+        let window = LineWindow::new(diff_line, ctx.visible);
+        let diff_line: &DiffLine = &window.line;
+        let search = window.search(ctx.search_for(line_idx));
+        let search = as_matcher(&search);
         let content_cell = if let Some(ref highlighted) = diff_line.highlighted_spans {
             searched_cell_spans(
                 highlighted,
@@ -1073,6 +1096,8 @@ fn render_context_line_side_by_side(
                 right_prefix: rp,
                 left_pad_style: ctx_style,
                 right_pad_style: ctx_style,
+                left_cut: window.cut,
+                right_cut: window.cut,
             },
         );
     } else {
@@ -1148,9 +1173,25 @@ fn render_deletion_addition_pair_side_by_side(
                 .and_then(|ranges| ranges.get(idx))
                 .and_then(Option::as_deref)
         };
-        let del_changed = changed_at(start_idx + offset);
-        let add_changed = changed_at(add_start + offset);
         if ctx.is_visible(line_idx) {
+            let del_window = del_opt.map(|line| LineWindow::new(line, ctx.visible));
+            let add_window = add_opt.map(|line| LineWindow::new(line, ctx.visible));
+            let del_opt = del_window.as_ref().map(|window| &*window.line);
+            let add_opt = add_window.as_ref().map(|window| &*window.line);
+            let del_changed = del_window
+                .as_ref()
+                .and_then(|window| window.changed(changed_at(start_idx + offset)));
+            let del_changed = del_changed.as_deref();
+            let add_changed = add_window
+                .as_ref()
+                .and_then(|window| window.changed(changed_at(add_start + offset)));
+            let add_changed = add_changed.as_deref();
+            let search = ctx.search_for(line_idx);
+            let del_search = del_window.as_ref().and_then(|window| window.search(search));
+            let del_search = as_matcher(&del_search);
+            let add_search = add_window.as_ref().and_then(|window| window.search(search));
+            let add_search = as_matcher(&add_search);
+
             let indicator = cursor_indicator(line_idx, ctx.current_line_idx);
 
             let mut spans = vec![Span::styled(
@@ -1167,7 +1208,7 @@ fn render_deletion_addition_pair_side_by_side(
                     ctx.content_width,
                     ctx.lineno_width,
                     ctx.display_lineno(del_line.old_lineno, line_idx),
-                    ctx.search_for(line_idx),
+                    del_search,
                     del_changed,
                 );
             } else {
@@ -1185,7 +1226,7 @@ fn render_deletion_addition_pair_side_by_side(
                     ctx.content_width,
                     ctx.lineno_width,
                     ctx.display_lineno(add_line.new_lineno, line_idx),
-                    ctx.search_for(line_idx),
+                    add_search,
                     add_changed,
                 );
             } else {
@@ -1202,7 +1243,7 @@ fn render_deletion_addition_pair_side_by_side(
                             ctx.theme,
                             dl,
                             LineOrigin::Deletion,
-                            ctx.search_for(line_idx),
+                            del_search,
                             del_changed,
                         ),
                         column_pad_style(ctx.theme, dl, LineOrigin::Deletion),
@@ -1223,7 +1264,7 @@ fn render_deletion_addition_pair_side_by_side(
                             ctx.theme,
                             al,
                             LineOrigin::Addition,
-                            ctx.search_for(line_idx),
+                            add_search,
                             add_changed,
                         ),
                         column_pad_style(ctx.theme, al, LineOrigin::Addition),
@@ -1263,6 +1304,8 @@ fn render_deletion_addition_pair_side_by_side(
                     right_prefix: rp,
                     left_pad_style: left_pad,
                     right_pad_style: right_pad,
+                    left_cut: del_window.as_ref().map_or_else(Cut::default, |w| w.cut),
+                    right_cut: add_window.as_ref().map_or_else(Cut::default, |w| w.cut),
                 },
             );
         } else {
@@ -1345,6 +1388,11 @@ fn render_standalone_addition_side_by_side(
     if ctx.is_visible(line_idx) {
         let indicator = cursor_indicator(line_idx, ctx.current_line_idx);
 
+        let window = LineWindow::new(diff_line, ctx.visible);
+        let diff_line: &DiffLine = &window.line;
+        let search = window.search(ctx.search_for(line_idx));
+        let search = as_matcher(&search);
+
         let mut spans = vec![Span::styled(
             indicator,
             styles::current_line_indicator_style(ctx.theme),
@@ -1358,20 +1406,15 @@ fn render_standalone_addition_side_by_side(
             ctx.content_width,
             ctx.lineno_width,
             ctx.display_lineno(diff_line.new_lineno, line_idx),
-            ctx.search_for(line_idx),
+            search,
             None,
         );
 
         lines.push(Line::from(spans));
 
         let w = ctx.lineno_width;
-        let right_content = content_spans_for_diff_line(
-            ctx.theme,
-            diff_line,
-            LineOrigin::Addition,
-            ctx.search_for(line_idx),
-            None,
-        );
+        let right_content =
+            content_spans_for_diff_line(ctx.theme, diff_line, LineOrigin::Addition, search, None);
         let right_pad = column_pad_style(ctx.theme, diff_line, LineOrigin::Addition);
         let (lp, rp) = sbs_row_prefixes(
             ctx.theme,
@@ -1403,6 +1446,8 @@ fn render_standalone_addition_side_by_side(
                 right_prefix: rp,
                 left_pad_style: Style::default(),
                 right_pad_style: right_pad,
+                left_cut: Cut::default(),
+                right_cut: window.cut,
             },
         );
     } else {
@@ -1508,7 +1553,7 @@ fn add_deletion_spans(
     content_width: usize,
     lw: usize,
     display_lineno: Option<u32>,
-    search: Option<(&crate::ui::text_utils::SearchPattern, Style)>,
+    search: Option<(&dyn SearchMatcher, Style)>,
     changed: Changed,
 ) {
     spans.push(Span::styled(
@@ -1563,7 +1608,7 @@ fn add_addition_spans(
     content_width: usize,
     lw: usize,
     display_lineno: Option<u32>,
-    search: Option<(&crate::ui::text_utils::SearchPattern, Style)>,
+    search: Option<(&dyn SearchMatcher, Style)>,
     changed: Changed,
 ) {
     spans.push(Span::styled(
