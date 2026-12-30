@@ -1,24 +1,18 @@
 use super::*;
 
 impl App {
-    /// Copy the selection; returns the character count and, when
-    /// `clipboard_command` failed, the fallback warning.
-    pub fn copy_visual_selection(&mut self) -> Result<(usize, Option<String>)> {
+    /// Start copying the selection; `false` when there is nothing to copy.
+    pub fn copy_visual_selection(&mut self) -> bool {
         let Some(sel) = self.visual_selection else {
-            return Ok((0, None));
+            return false;
         };
         let out = self.visual_selection_text(&sel);
         if out.is_empty() {
-            return Ok((0, None));
+            return false;
         }
         let count = out.chars().count();
-        let copy = crate::output::copy_text_to_clipboard_with(
-            &out,
-            self.clipboard_override.as_deref(),
-            self.clipboard_command.as_deref(),
-        )
-        .map_err(|e| TuicrError::Clipboard(format!("{e}")))?;
-        Ok((count, copy.fallback_warning))
+        self.start_copy(out, CopyStatus::Selection(count));
+        true
     }
 
     /// Text a visual selection copies, confined to the side it is anchored on:

@@ -228,33 +228,6 @@ pub fn export_to_clipboard(
     session_slug: Option<&str>,
     diff: &ExportDiff,
 ) -> Result<String> {
-    export_to_clipboard_with(
-        session,
-        diff_source,
-        comment_types,
-        export,
-        remote_threads,
-        session_slug,
-        diff,
-        None,
-        None,
-    )
-    .map(|copy| copy.message("Review"))
-}
-
-/// Export using the configured command and copy order.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn export_to_clipboard_with(
-    session: &ReviewSession,
-    diff_source: &DiffSource,
-    comment_types: &[CommentTypeDefinition],
-    export: &ExportConfig,
-    remote_threads: &[RemoteReviewThread],
-    session_slug: Option<&str>,
-    diff: &ExportDiff,
-    clipboard_override: Option<&[CopyMethod]>,
-    clipboard_command: Option<&str>,
-) -> Result<ClipboardCopy> {
     let content = generate_export_content(
         session,
         diff_source,
@@ -264,7 +237,7 @@ pub(crate) fn export_to_clipboard_with(
         session_slug,
         diff,
     )?;
-    copy_text_to_clipboard_with(&content, clipboard_override, clipboard_command)
+    copy_text_to_clipboard_with(&content, None, None).map(|copy| copy.message("Review"))
 }
 
 /// Write the same review `:clip` copies to `path`, replacing any file there.
@@ -307,12 +280,55 @@ pub(crate) fn copy_text_to_clipboard_with(
     clipboard_command: Option<&str>,
 ) -> Result<ClipboardCopy> {
     copy_with_command(text, clipboard_command, CLIPBOARD_COMMAND_TIMEOUT, |text| {
-        copy_with_method_order(text, clipboard_override)
+        copy_with_method_order(text, clipboard_override, |text| {
+            write_osc52_to_terminal(text, open_terminal)
+        })
     })
 }
 
+/// A copy made away from the UI thread, waiting for [`BackgroundCopy::finish`].
+pub(crate) struct BackgroundCopy {
+    result: Result<ClipboardCopy>,
+    /// Text the relay still has to write to the terminal as OSC 52.
+    osc52: Option<String>,
+}
+
+impl BackgroundCopy {
+    /// Write any deferred OSC 52. Call on the UI thread, between frames.
+    pub(crate) fn finish(self) -> Result<ClipboardCopy> {
+        if let Some(text) = self.osc52 {
+            write_osc52_to_terminal(&text, open_terminal)?;
+        }
+        self.result
+    }
+}
+
+/// Like [`copy_text_to_clipboard_with`], but never writes to the terminal.
+pub(crate) fn copy_text_off_thread(
+    text: String,
+    clipboard_override: Option<&[CopyMethod]>,
+    clipboard_command: Option<&str>,
+) -> BackgroundCopy {
+    let mut deferred = false;
+    let result = copy_with_command(
+        &text,
+        clipboard_command,
+        CLIPBOARD_COMMAND_TIMEOUT,
+        |text| {
+            copy_with_method_order(text, clipboard_override, |_| {
+                deferred = true;
+                Ok(())
+            })
+        },
+    );
+    BackgroundCopy {
+        result,
+        osc52: deferred.then_some(text),
+    }
+}
+
 /// How long `clipboard_command` may run before it is killed. It bounds how
-/// long a stuck command freezes the TUI.
+/// long a stuck command delays the status line, or quitting.
 pub(crate) const CLIPBOARD_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
 const VIA_TMUX: &str = "tmux load-buffer";
@@ -368,6 +384,7 @@ fn copy_with_command(
 fn copy_with_method_order(
     text: &str,
     clipboard_override: Option<&[CopyMethod]>,
+    mut write_relay: impl FnMut(&str) -> Result<()>,
 ) -> Result<&'static str> {
     let order = copy_method_order(&ClipboardEnv::detect(), clipboard_override);
     first_copy_success(order, |method| match method {
@@ -377,7 +394,7 @@ fn copy_with_method_order(
             .and_then(|mut cb| cb.set_text(text))
             .is_ok()
             .then_some("arboard")),
-        CopyMethod::TerminalRelay => copy_osc52(text).map(Some),
+        CopyMethod::TerminalRelay => copy_osc52(text, &mut write_relay).map(Some),
     })
 }
 
@@ -524,11 +541,12 @@ fn try_clipboard_cmd(program: &str, args: &[&str], text: &str) -> bool {
 /// Copy text to clipboard using OSC 52 escape sequence.
 /// In tmux, raw OSC 52 is intercepted and may not reach the outer terminal.
 /// We use `tmux load-buffer -w` which tells tmux to handle the clipboard copy itself.
-fn copy_osc52(text: &str) -> Result<&'static str> {
+/// `write` sends the raw escape when tmux is not there to take the text.
+fn copy_osc52(text: &str, write: impl FnOnce(&str) -> Result<()>) -> Result<&'static str> {
     if std::env::var("TMUX").is_ok() {
         copy_via_tmux(text).map(|()| VIA_TMUX)
     } else {
-        write_osc52_to_terminal(text, open_terminal).map(|()| VIA_OSC52)
+        write(text).map(|()| VIA_OSC52)
     }
 }
 

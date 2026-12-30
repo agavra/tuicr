@@ -5,6 +5,5 @@ pub use markdown::{
     generate_export_content,
 };
 pub(crate) use markdown::{
-    copy_text_to_clipboard_with, export_to_clipboard_with, has_exportable_comments,
-    has_exported_local_comments,
+    copy_text_to_clipboard_with, has_exportable_comments, has_exported_local_comments,
 };
