@@ -329,6 +329,9 @@ const MAX_HIGHLIGHT_FILE_BYTES: usize = 1024 * 1024;
 /// 1-based lineno from the full-file highlight. Lines whose side could not be
 /// fetched keep whatever the parser already assigned.
 ///
+/// Each side is parsed from line 1 only up to the last line its hunks show, and
+/// a side the hunks show no line of is neither fetched nor parsed.
+///
 /// Runs in three phases: fetch (serial, since fetch closures may close over
 /// `!Send` state such as `git2::Repository`), highlight (parallel via
 /// `std::thread::scope`, since syntect's `SyntaxSet` and `Theme` are `Sync`
@@ -354,8 +357,18 @@ pub(crate) fn enhance_with_full_file_highlight<F, G>(
         if !needs_full_file_highlight(syntax_path) {
             continue;
         }
-        let old_content = file.old_path.as_deref().and_then(&mut fetch_old);
-        let new_content = file.new_path.as_deref().and_then(&mut fetch_new);
+        let old_last_line = last_hunk_line(file, |line| line.old_lineno);
+        let new_last_line = last_hunk_line(file, |line| line.new_lineno);
+        let old_content = file
+            .old_path
+            .as_deref()
+            .filter(|_| old_last_line > 0)
+            .and_then(&mut fetch_old);
+        let new_content = file
+            .new_path
+            .as_deref()
+            .filter(|_| new_last_line > 0)
+            .and_then(&mut fetch_new);
         if old_content.is_none() && new_content.is_none() {
             continue;
         }
@@ -364,6 +377,8 @@ pub(crate) fn enhance_with_full_file_highlight<F, G>(
             syntax_path: syntax_path.to_path_buf(),
             old_content,
             new_content,
+            old_last_line,
+            new_last_line,
         });
     }
 
@@ -386,6 +401,18 @@ struct HighlightJob {
     syntax_path: PathBuf,
     old_content: Option<String>,
     new_content: Option<String>,
+    old_last_line: u32,
+    new_last_line: u32,
+}
+
+/// Highest line number any hunk line has on one side, 0 when none has one.
+fn last_hunk_line(file: &DiffFile, lineno: fn(&DiffLine) -> Option<u32>) -> u32 {
+    file.hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter_map(lineno)
+        .max()
+        .unwrap_or(0)
 }
 
 type HighlightResult = (usize, Option<HighlightedLines>, Option<HighlightedLines>);
@@ -430,11 +457,11 @@ fn highlight_single_job(job: &HighlightJob, highlighter: &SyntaxHighlighter) -> 
     let old = job
         .old_content
         .as_deref()
-        .and_then(|c| highlight_content(highlighter, &job.syntax_path, c));
+        .and_then(|c| highlight_content(highlighter, &job.syntax_path, c, job.old_last_line));
     let new = job
         .new_content
         .as_deref()
-        .and_then(|c| highlight_content(highlighter, &job.syntax_path, c));
+        .and_then(|c| highlight_content(highlighter, &job.syntax_path, c, job.new_last_line));
     (job.file_idx, old, new)
 }
 
@@ -442,11 +469,18 @@ fn highlight_content(
     highlighter: &SyntaxHighlighter,
     path: &Path,
     content: &str,
+    last_line: u32,
 ) -> Option<HighlightedLines> {
     if content.len() > MAX_HIGHLIGHT_FILE_BYTES || content.as_bytes().contains(&0u8) {
         return None;
     }
-    let lines: Vec<String> = content.lines().map(tabify).collect();
+    // Grammar state only flows forward, so lines past `last_line` cannot
+    // change the spans of the lines before it.
+    let lines: Vec<String> = content
+        .lines()
+        .take(last_line as usize)
+        .map(tabify)
+        .collect();
     highlighter.highlight_file_lines(path, &lines)
 }
 
@@ -937,6 +971,8 @@ mod tests {
                         syntax_path: path,
                         old_content: Some(old.clone()),
                         new_content: Some(new.clone()),
+                        old_last_line: last_hunk_line(f, |line| line.old_lineno),
+                        new_last_line: last_hunk_line(f, |line| line.new_lineno),
                     }
                 })
                 .collect();
@@ -967,6 +1003,195 @@ mod tests {
             println!(
                 "N={n:>3}: serial={ser_mean:>10.2?}  parallel={par_mean:>10.2?}  speedup={speedup:.2}x"
             );
+        }
+    }
+
+    /// A container-grammar file whose grammar state carries across lines (block
+    /// comments, multi-line strings, embedded blocks), 122 to 130 lines long.
+    fn cutoff_content(ext: &str) -> String {
+        let (head, block, tail) = match ext {
+            "vue" => (
+                "<template>\n  <div>{{ msg }}</div>\n</template>\n<script setup lang=\"ts\">\n",
+                "/* comment #\n   still comment */\nconst a# = `multi\nline ${a}`\nfunction f#(x: number) { return x + # }\n",
+                "</script>\n<style scoped>\n.a { color: red; }\n</style>\n",
+            ),
+            "svelte" => (
+                "<script lang=\"ts\">\n  import { onMount } from 'svelte'\n",
+                "/* comment #\n   still comment */\nconst a# = `multi\nline ${a}`\nfunction f#(x: number) { return x + # }\n",
+                "</script>\n{#if a0}\n  <p class=\"a\">{a0}</p>\n{/if}\n",
+            ),
+            "php" => (
+                "<html>\n<body>\n<?php\nnamespace App;\n",
+                "/* comment #\n   still comment */\n$a# = \"multi\nline $b\";\nfunction f#($x) { return $x + #; }\n",
+                "?>\n<p class=\"a\"><?= $a0 ?></p>\n</body>\n",
+            ),
+            "erb" => (
+                "<html>\n<body>\n",
+                "<!-- comment #\n     still comment -->\n<% a# = \"multi\nline #{b}\" %>\n<p class=\"c#\"><%= a# %></p>\n",
+                "</body>\n</html>\n",
+            ),
+            other => panic!("no fixture for {other}"),
+        };
+        let mut content = head.to_string();
+        for i in 0..24 {
+            content.push_str(&block.replace('#', &i.to_string()));
+        }
+        content.push_str(tail);
+        content
+    }
+
+    fn cutoff_file(
+        ext: &str,
+        old: bool,
+        new: bool,
+        lines: Vec<(LineOrigin, Option<u32>, Option<u32>, String)>,
+    ) -> DiffFile {
+        let path = PathBuf::from(format!("cutoff.{ext}"));
+        let mut file = vue_diff_file(0, "", "", 1);
+        file.old_path = old.then(|| path.clone());
+        file.new_path = new.then_some(path);
+        file.hunks[0].lines = lines
+            .into_iter()
+            .map(|(origin, old_lineno, new_lineno, content)| DiffLine {
+                origin,
+                content,
+                raw_content: None,
+                old_lineno,
+                new_lineno,
+                highlighted_spans: None,
+                stage: None,
+            })
+            .collect();
+        file
+    }
+
+    /// Cut-off highlighting must give every hunk line the spans that parsing
+    /// both sides to EOF gives it.
+    fn assert_matches_full_highlight(mut file: DiffFile, old: &str, new: &str) {
+        let highlighter = SyntaxHighlighter::default();
+        let path = file.new_path.clone().or(file.old_path.clone()).unwrap();
+        let full = |content: &str| {
+            let lines: Vec<String> = content.lines().map(tabify).collect();
+            highlighter.highlight_file_lines(&path, &lines).unwrap()
+        };
+        let mut expected = file.clone();
+        apply_full_file_spans(
+            &mut expected,
+            &highlighter,
+            Some(&full(old)),
+            Some(&full(new)),
+        );
+
+        enhance_with_full_file_highlight(
+            std::slice::from_mut(&mut file),
+            &highlighter,
+            |_| Some(old.to_string()),
+            |_| Some(new.to_string()),
+        );
+
+        for (line, want) in file.hunks[0].lines.iter().zip(&expected.hunks[0].lines) {
+            assert!(want.highlighted_spans.is_some(), "{path:?}: {want:?}");
+            assert_eq!(
+                line.highlighted_spans, want.highlighted_spans,
+                "{path:?} line {:?}/{:?}",
+                line.old_lineno, line.new_lineno
+            );
+        }
+    }
+
+    #[test]
+    fn container_highlight_cutoff_matches_full_highlight() {
+        for ext in ["vue", "svelte", "php", "erb"] {
+            let new = cutoff_content(ext);
+            let new_lines: Vec<&str> = new.lines().collect();
+            let total = new_lines.len() as u32;
+
+            // Early, mid-file and last-line changes, each with context above.
+            for changed in [8, total / 2, total] {
+                let before = new_lines[changed as usize - 1];
+                let old_line = format!("{before} old");
+                let mut old_lines = new_lines.clone();
+                old_lines[changed as usize - 1] = &old_line;
+                let old = format!("{}\n", old_lines.join("\n"));
+                let context = new_lines[changed as usize - 2].to_string();
+                let file = cutoff_file(
+                    ext,
+                    true,
+                    true,
+                    vec![
+                        (
+                            LineOrigin::Context,
+                            Some(changed - 1),
+                            Some(changed - 1),
+                            context,
+                        ),
+                        (LineOrigin::Deletion, Some(changed), None, old_line.clone()),
+                        (
+                            LineOrigin::Addition,
+                            None,
+                            Some(changed),
+                            before.to_string(),
+                        ),
+                    ],
+                );
+                assert_matches_full_highlight(file, &old, &new);
+            }
+
+            // Added-only and deleted-only files.
+            for added in [true, false] {
+                let lines = (1..)
+                    .zip(&new_lines)
+                    .map(|(n, content)| {
+                        let content = content.to_string();
+                        if added {
+                            (LineOrigin::Addition, None, Some(n), content)
+                        } else {
+                            (LineOrigin::Deletion, Some(n), None, content)
+                        }
+                    })
+                    .collect();
+                let file = cutoff_file(ext, !added, added, lines);
+                assert_matches_full_highlight(file, &new, &new);
+            }
+        }
+    }
+
+    #[test]
+    fn container_highlight_stops_at_the_last_hunk_line() {
+        let highlighter = SyntaxHighlighter::default();
+        let content = cutoff_content("php");
+
+        let lines = highlight_content(&highlighter, Path::new("a.php"), &content, 7).unwrap();
+
+        assert_eq!(lines.len(), 7);
+    }
+
+    #[test]
+    fn container_highlight_skips_a_side_with_no_hunk_lines() {
+        let new = cutoff_content("vue");
+        for (origin, old_lineno, new_lineno, fetched) in [
+            (LineOrigin::Addition, None, Some(1), (false, true)),
+            (LineOrigin::Deletion, Some(1), None, (true, false)),
+        ] {
+            let line = (origin, old_lineno, new_lineno, "<template>".to_string());
+            let mut file = cutoff_file("vue", true, true, vec![line]);
+            let (mut fetched_old, mut fetched_new) = (false, false);
+
+            enhance_with_full_file_highlight(
+                std::slice::from_mut(&mut file),
+                &SyntaxHighlighter::default(),
+                |_| {
+                    fetched_old = true;
+                    Some(new.clone())
+                },
+                |_| {
+                    fetched_new = true;
+                    Some(new.clone())
+                },
+            );
+
+            assert_eq!((fetched_old, fetched_new), fetched);
+            assert!(file.hunks[0].lines[0].highlighted_spans.is_some());
         }
     }
 
