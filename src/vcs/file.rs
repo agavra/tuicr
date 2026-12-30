@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use ignore::WalkBuilder;
 
@@ -31,9 +32,13 @@ pub struct FileBackend {
     info: VcsInfo,
     /// Absolute paths of every candidate file, in the order the diff lists
     /// them, paired with the size recorded at discovery time (the fallback
-    /// when the load-time stat fails). Binary files are still in here;
-    /// loading drops them.
+    /// when the load-time stat fails). Binary files are still in here; see
+    /// `excluded`.
     files: Vec<(PathBuf, u64)>,
+    /// Indices into `files` that were binary or unreadable on the first load
+    /// of a directory or pristine backend. Reloads leave them out even if
+    /// they have become text since.
+    excluded: OnceLock<HashSet<usize>>,
     /// Which entry point built this backend. Controls per-line rendering
     /// (addition coloring vs context) and the hunk-header math.
     mode: FileMode,
@@ -46,6 +51,15 @@ pub struct FileBackend {
 struct LineCount {
     identity: Vec<u8>,
     lines: u32,
+}
+
+/// A text file opened for review.
+struct OpenedFile {
+    handle: File,
+    /// The sniff window; `handle` is positioned after it.
+    head: Vec<u8>,
+    /// Taken from `handle` before anything was read.
+    metadata: Option<Metadata>,
 }
 
 struct LoadedFile {
@@ -131,6 +145,7 @@ impl FileBackend {
         Ok(Self {
             info,
             files,
+            excluded: OnceLock::new(),
             mode,
             line_counts: Mutex::default(),
         })
@@ -186,6 +201,7 @@ impl FileBackend {
         Ok(Self {
             info,
             files,
+            excluded: OnceLock::new(),
             mode: FileMode::Pristine,
             line_counts: Mutex::default(),
         })
@@ -195,18 +211,18 @@ impl FileBackend {
         &self,
         highlighter: &SyntaxHighlighter,
         abs_path: &Path,
+        opened: OpenedFile,
         discovered_size: u64,
     ) -> Option<LoadedFile> {
+        let OpenedFile {
+            mut handle,
+            head: mut bytes,
+            metadata,
+        } = opened;
         // The file may have grown or shrunk since discovery (`:e` reuses this
         // backend), so the ceiling applies to the size now; the cached one is
         // only a fallback when the stat fails.
-        let metadata = std::fs::metadata(abs_path).ok();
         let file_size = metadata.as_ref().map_or(discovered_size, |m| m.len());
-
-        // Binary check first so a too-large binary is skipped (not surfaced
-        // as a misleading is_too_large text placeholder), and before reading
-        // the rest so no binary is read in full.
-        let (mut handle, mut bytes) = open_text_file(abs_path)?;
 
         // Relative path from root (just the filename in single-file mode)
         let rel_path = abs_path
@@ -320,53 +336,76 @@ impl FileBackend {
             |_| None,
             |_| Some(content.clone()),
         );
-        // `metadata` predates the read, so a write racing it changes the
-        // identity and the count is read again.
-        let line_count = metadata.as_ref().map(|m| LineCount {
-            identity: crate::vcs::large_file_identity(m),
-            lines: total_lines,
-        });
+        // Cache the count only if the file held still while it was read. The
+        // identity needs inode and ctime to catch a same-size rewrite with the
+        // mtime restored, so elsewhere the count is always read again.
+        let identity = |m: &Metadata| crate::vcs::large_file_identity(m);
+        let before = metadata.as_ref().map(identity);
+        let after = handle.metadata().ok().as_ref().map(identity);
+        let line_count = before
+            .filter(|before| cfg!(unix) && after.as_ref() == Some(before))
+            .map(|identity| LineCount {
+                identity,
+                lines: total_lines,
+            });
         Some(LoadedFile {
             diff: file,
             line_count,
         })
     }
 
-    /// Load every file on a bounded set of worker threads. The result keeps
-    /// the order of `self.files`, whichever worker finishes first.
+    /// Load every file on a bounded set of threads, the caller's among them.
+    /// The result keeps the order of `self.files`, whichever thread finishes
+    /// first.
     fn load_files(&self, highlighter: &SyntaxHighlighter) -> Vec<LoadedFile> {
         let workers = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(MAX_LOAD_WORKERS)
             .min(self.files.len());
         let next = AtomicUsize::new(0);
+        let excluded = self.excluded.get();
         let work = || {
             let mut loaded = Vec::new();
+            let mut unopened = Vec::new();
             loop {
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 let Some((path, size)) = self.files.get(index) else {
-                    return loaded;
+                    return (loaded, unopened);
                 };
-                if let Some(file) = self.build_diff_file_for_path(highlighter, path, *size) {
+                if excluded.is_some_and(|excluded| excluded.contains(&index)) {
+                    continue;
+                }
+                let Some(opened) = open_text_file(path) else {
+                    unopened.push(index);
+                    continue;
+                };
+                if let Some(file) = self.build_diff_file_for_path(highlighter, path, opened, *size)
+                {
                     loaded.push((index, file));
                 }
             }
         };
 
-        let mut loaded = if workers <= 1 {
-            work()
-        } else {
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
-                handles
-                    .into_iter()
-                    .flat_map(|h| {
-                        h.join()
-                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                    })
-                    .collect()
-            })
-        };
+        let (mut loaded, unopened) = std::thread::scope(|scope| {
+            // A thread the OS refuses to start leaves its share of the queue
+            // to the others.
+            let handles: Vec<_> = (1..workers)
+                .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+                .collect();
+            let (mut loaded, mut unopened) = work();
+            for handle in handles {
+                let (more_loaded, more_unopened) = handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                loaded.extend(more_loaded);
+                unopened.extend(more_unopened);
+            }
+            (loaded, unopened)
+        });
+        // `--file <path>` names its one file, so it is retried on every load.
+        if self.mode != FileMode::Single {
+            self.excluded.get_or_init(|| unopened.into_iter().collect());
+        }
         loaded.sort_unstable_by_key(|(index, _)| *index);
         loaded.into_iter().map(|(_, file)| file).collect()
     }
@@ -500,15 +539,20 @@ fn collect_files(root: &Path) -> Vec<(PathBuf, u64)> {
 }
 
 /// Open `path` and read its sniff window. `None` when the file is binary or
-/// unreadable. The handle is positioned after the returned bytes.
-fn open_text_file(path: &Path) -> Option<(std::fs::File, Vec<u8>)> {
-    let file = std::fs::File::open(path).ok()?;
+/// unreadable.
+fn open_text_file(path: &Path) -> Option<OpenedFile> {
+    let handle = File::open(path).ok()?;
+    let metadata = handle.metadata().ok();
     let mut head = Vec::new();
-    (&file)
+    (&handle)
         .take(BINARY_SNIFF_BYTES as u64)
         .read_to_end(&mut head)
         .ok()?;
-    (!head.contains(&0)).then_some((file, head))
+    (!head.contains(&0)).then_some(OpenedFile {
+        handle,
+        head,
+        metadata,
+    })
 }
 
 /// Whether there is anything to review, stopping at the first text file.
@@ -1065,6 +1109,41 @@ mod tests {
         assert_eq!(count().unwrap(), 3);
         fs::remove_file(&path).unwrap();
         assert!(count().is_err());
+    }
+
+    #[test]
+    fn a_file_binary_on_first_load_stays_out_after_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let binary = root.join("a.bin");
+        let text = root.join("b.txt");
+        fs::write(&binary, [0u8]).unwrap();
+        fs::write(&text, "b\n").unwrap();
+
+        let directory = FileBackend::new(root.to_str().unwrap()).unwrap();
+        let pristine = FileBackend::new_pristine(vec![binary.clone(), text], root.clone()).unwrap();
+        for backend in [directory, pristine] {
+            fs::write(&binary, [0u8]).unwrap();
+            backend.get_working_tree_diff(&highlighter()).unwrap();
+            fs::write(&binary, "now text\n").unwrap();
+            let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
+
+            assert_eq!(names(&diffs), ["b.txt"]);
+        }
+    }
+
+    #[test]
+    fn a_single_binary_file_is_loaded_once_it_becomes_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        fs::write(&path, [0u8]).unwrap();
+        let backend = FileBackend::new(path.to_str().unwrap()).unwrap();
+        assert!(backend.get_working_tree_diff(&highlighter()).is_err());
+
+        fs::write(&path, "now text\n").unwrap();
+        let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
+
+        assert_eq!(names(&diffs), ["a.bin"]);
     }
 
     // ---------- Property test for open_text_file ----------
