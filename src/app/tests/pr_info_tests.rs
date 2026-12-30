@@ -673,3 +673,22 @@ fn single_file_view_config_sole_pane_header_names_first_file_on_first_frame() {
         "first-frame header still shows the overview:\n{header}"
     );
 }
+
+#[test]
+fn navigation_indexes_follow_pr_overview_and_issue_comments() {
+    use super::navigation_index_tests::assert_navigation_matches_linear_scan;
+    use super::render_perf_tests::file;
+
+    let mut app = build_pr_app();
+    app.diff_files = vec![file("src/a.rs", 4), file("src/b.rs", 5)];
+    App::register_diff_files(&mut app.session, &app.diff_files, false);
+    app.rebuild_annotations();
+    app.sync_viewport_width(35);
+    assert_navigation_matches_linear_scan(&mut app);
+    app.session.pr_description_reviewed = true;
+    app.rebuild_annotations();
+    assert_navigation_matches_linear_scan(&mut app);
+    app.jump_to_file(1);
+    app.toggle_single_file_view();
+    assert_navigation_matches_linear_scan(&mut app);
+}

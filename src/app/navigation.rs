@@ -1,6 +1,17 @@
 use super::*;
 use crate::ui::row_height::annotation_row_height;
 
+/// Logical rows from the annotation walk. Both coordinates in
+/// `file_start_offsets` increase, so either can be searched independently.
+#[derive(Default)]
+pub(super) struct NavigationIndex {
+    pub(super) valid: bool,
+    pub(super) overview_rows: usize,
+    pub(super) total_diff_lines: usize,
+    pub(super) file_start_offsets: Vec<(usize, usize)>,
+    pub(super) hunk_rows: Vec<usize>,
+}
+
 impl App {
     pub fn cursor_down(&mut self, lines: usize) {
         let max_line = self.max_cursor_line();
@@ -404,6 +415,8 @@ impl App {
     }
 
     pub fn set_diff_wrap(&mut self, enabled: bool) {
+        // Wrap changes the render-time screen row heights. The logical
+        // annotation indexes stay valid.
         self.diff_state.wrap_lines = enabled;
         if enabled {
             self.diff_state.scroll_x = 0;
@@ -1054,15 +1067,24 @@ impl App {
             self.down_released_since_arm = false;
             self.up_released_since_arm = false;
             self.diff_state.current_file_idx = idx;
-            self.diff_state.cursor_line = self.calculate_file_scroll_offset(idx);
+            self.diff_state.cursor_line = if self.is_single_file_view {
+                self.review_comments_render_height()
+            } else {
+                self.calculate_file_scroll_offset(idx)
+            };
             self.diff_state.cursor_line = skip_decoration_forward(
                 &self.line_annotations,
                 self.diff_state.cursor_line,
                 self.line_annotations.len().saturating_sub(1),
             );
+            // The new selection changes the single-file layout.
+            if self.is_single_file_view {
+                self.rebuild_annotations();
+            }
             let max_scroll = self.max_scroll_offset();
             self.diff_state.scroll_offset = self.diff_state.cursor_line.min(max_scroll);
 
+            self.cursor_tree_selection = None;
             let file_path = self.diff_files[idx].display_path().clone();
             let mut current = file_path.parent();
             while let Some(parent) = current {
@@ -1075,13 +1097,6 @@ impl App {
 
             if let Some(tree_idx) = self.file_idx_to_tree_idx(idx) {
                 self.file_list_state.select(tree_idx);
-            }
-
-            // Single-file view filters `line_annotations` by
-            // `current_file_idx`, so a file switch must rebuild them or
-            // click hit-testing would resolve against the previous file.
-            if self.is_single_file_view {
-                self.rebuild_annotations();
             }
         }
     }
@@ -1167,18 +1182,9 @@ impl App {
         None
     }
 
-    /// Render-line indices of every visible hunk header. Respects
-    /// single-file view (only the current file's hunks) and the
-    /// reviewed-collapse behavior in multi-file view (skipped entirely)
-    /// versus single-file view (body rendered under a banner).
+    #[cfg(test)]
     pub(in crate::app) fn hunk_positions(&self) -> Vec<usize> {
-        self.line_annotations
-            .iter()
-            .enumerate()
-            .filter_map(|(row, line)| {
-                matches!(line, AnnotatedLine::HunkHeader { .. }).then_some(row)
-            })
-            .collect()
+        self.navigation_index.hunk_rows.clone()
     }
 
     pub fn next_hunk(&mut self) {
@@ -1188,13 +1194,13 @@ impl App {
         self.primed_walk_prev = false;
         self.down_released_since_arm = false;
         self.up_released_since_arm = false;
-        for pos in self.hunk_positions() {
-            if pos > self.diff_state.cursor_line {
-                self.diff_state.cursor_line = pos;
-                self.align_after_jump();
-                self.update_current_file_from_cursor();
-                return;
-            }
+        let rows = &self.navigation_index.hunk_rows;
+        let next = rows.partition_point(|&row| row <= self.diff_state.cursor_line);
+        if let Some(&pos) = rows.get(next) {
+            self.diff_state.cursor_line = pos;
+            self.align_after_jump();
+            self.update_current_file_from_cursor();
+            return;
         }
         // No further hunks in the current frame. Single-file view crosses
         // into the next file's first hunk so `]` can step the codebase
@@ -1206,7 +1212,7 @@ impl App {
                 .find(|&idx| self.file_idx_passes_filter(idx));
             if let Some(next_idx) = next_idx {
                 self.jump_to_file(next_idx);
-                if let Some(&first) = self.hunk_positions().first() {
+                if let Some(&first) = self.navigation_index.hunk_rows.first() {
                     self.diff_state.cursor_line = first;
                     self.align_after_jump();
                     self.update_current_file_from_cursor();
@@ -1220,14 +1226,13 @@ impl App {
         self.primed_walk_prev = false;
         self.down_released_since_arm = false;
         self.up_released_since_arm = false;
-        let positions = self.hunk_positions();
-        for &pos in positions.iter().rev() {
-            if pos < self.diff_state.cursor_line {
-                self.diff_state.cursor_line = pos;
-                self.align_after_jump();
-                self.update_current_file_from_cursor();
-                return;
-            }
+        let rows = &self.navigation_index.hunk_rows;
+        let next = rows.partition_point(|&row| row < self.diff_state.cursor_line);
+        if let Some(prev) = next.checked_sub(1) {
+            self.diff_state.cursor_line = rows[prev];
+            self.align_after_jump();
+            self.update_current_file_from_cursor();
+            return;
         }
         // Symmetric to next_hunk: in single-file view, fall through to the
         // previous file's last hunk so `[` keeps stepping backward across
@@ -1238,7 +1243,7 @@ impl App {
                 .find(|&idx| self.file_idx_passes_filter(idx))
         {
             self.jump_to_file(prev_idx);
-            if let Some(&last) = self.hunk_positions().last() {
+            if let Some(&last) = self.navigation_index.hunk_rows.last() {
                 self.diff_state.cursor_line = last;
                 self.align_after_jump();
                 self.update_current_file_from_cursor();
@@ -1251,14 +1256,24 @@ impl App {
     }
 
     pub(in crate::app) fn calculate_file_scroll_offset(&self, file_idx: usize) -> usize {
-        let mut offset = self.review_comments_render_height();
-        for (i, file) in self.diff_files.iter().enumerate() {
-            if i == file_idx {
-                break;
-            }
-            offset += self.effective_file_height(i, file);
+        let layout = &self.navigation_index;
+        if !layout.valid {
+            // Sorting can restore the cursor before the new annotations exist.
+            return self.review_comments_render_height()
+                + self
+                    .diff_files
+                    .iter()
+                    .take(file_idx)
+                    .enumerate()
+                    .map(|(i, file)| self.effective_file_height(i, file))
+                    .sum::<usize>();
         }
-        offset
+        let offsets = &layout.file_start_offsets;
+        let next = offsets.partition_point(|&(_, idx)| idx < file_idx);
+        offsets
+            .get(next)
+            .map_or(layout.total_diff_lines, |&(row, _)| row)
+            + self.review_comment_input_height()
     }
 
     pub(in crate::app) fn snap_single_file_view_start(&mut self) {
@@ -1299,14 +1314,19 @@ impl App {
                 }
             }
         }
+        height + self.review_comment_input_height()
+    }
+
+    /// The inline review-level editor is inserted by the renderer.
+    fn review_comment_input_height(&self) -> usize {
         if self.input_mode == InputMode::Comment
             && self.comment_is_review_level
             && self.editing_comment_id.is_none()
         {
-            // Header + one content line + footer
-            height += 3;
+            3 // Header + one content line + footer
+        } else {
+            0
         }
-        height
     }
 
     pub(in crate::app) fn review_comments_render_height(&self) -> usize {
@@ -1709,31 +1729,56 @@ impl App {
         if self.is_single_file_view {
             return;
         }
-        let mut cumulative = self.review_comments_render_height();
-        if self.diff_state.cursor_line < cumulative {
-            if !self.diff_files.is_empty() {
-                self.diff_state.current_file_idx = 0;
-                self.ensure_valid_tree_selection();
-            }
-            return;
-        }
-        for (i, file) in self.diff_files.iter().enumerate() {
-            let height = self.file_render_height(i, file);
-            if cumulative + height > self.diff_state.cursor_line {
-                self.diff_state.current_file_idx = i;
-                self.ensure_valid_tree_selection();
+        if let Some(file_idx) = self.find_file_at_line(self.diff_state.cursor_line) {
+            self.diff_state.current_file_idx = file_idx;
+            // The same file and tree selection are common while walking rows.
+            // Tree layout changes clear this memo. A manual selection change
+            // still triggers the usual sync back to the cursor's file.
+            if let Some(row) = self.file_list_state.list_state.selected()
+                && self.cursor_tree_selection == Some((file_idx, row))
+            {
                 return;
             }
-            cumulative += height;
-        }
-        if !self.diff_files.is_empty() {
-            let file_idx = self.diff_files.len() - 1;
-            self.diff_state.current_file_idx = file_idx;
             self.ensure_valid_tree_selection();
+            self.cursor_tree_selection = Some((file_idx, self.file_list_state.selected()));
         }
     }
 
+    pub(in crate::app) fn find_file_at_line(&self, line: usize) -> Option<usize> {
+        let last = self.diff_files.len().checked_sub(1)?;
+        let layout = &self.navigation_index;
+        let input_rows = self.review_comment_input_height();
+        if !layout.valid {
+            let mut cumulative = self.review_comments_render_height();
+            if line < cumulative {
+                return Some(0);
+            }
+            return Some(
+                self.diff_files
+                    .iter()
+                    .enumerate()
+                    .find(|&(i, file)| {
+                        cumulative += self.effective_file_height(i, file);
+                        line < cumulative
+                    })
+                    .map_or(last, |(i, _)| i),
+            );
+        }
+        if line < layout.overview_rows + input_rows {
+            return Some(0);
+        }
+        if line >= layout.total_diff_lines + input_rows {
+            return Some(last);
+        }
+        let offsets = &layout.file_start_offsets;
+        let next = offsets.partition_point(|&(row, _)| row <= line - input_rows);
+        Some(offsets[next - 1].1)
+    }
+
     pub fn total_lines(&self) -> usize {
+        if self.navigation_index.valid {
+            return self.navigation_index.total_diff_lines + self.review_comment_input_height();
+        }
         self.review_comments_render_height()
             + self
                 .diff_files

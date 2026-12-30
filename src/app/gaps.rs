@@ -371,6 +371,7 @@ impl App {
 
     /// Clear all expanded gaps (called when reloading diffs)
     pub fn clear_expanded_gaps(&mut self) {
+        self.navigation_index.valid = false;
         self.expanded_top.clear();
         self.expanded_bottom.clear();
         self.invalidate_worktree_line_counts();

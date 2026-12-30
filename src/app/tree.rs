@@ -122,6 +122,7 @@ impl App {
         if !self.is_single_file_view {
             self.revealed_reviewed_hunk = None;
         }
+        self.rebuild_annotations();
         // `calculate_file_scroll_offset` changes meaning across modes
         // (single-file stops at review-comments header, all-files
         // accumulates), so re-snap the viewport to the current file. Before
@@ -143,7 +144,6 @@ impl App {
             "all files"
         };
         self.set_message(format!("View: {status}"));
-        self.rebuild_annotations();
     }
 
     pub(in crate::app) fn sort_files_by_directory(&mut self, reset_position: bool) {
@@ -151,6 +151,7 @@ impl App {
 
         // Only the view indices change. The revision/path counts survive.
         self.file_line_count_cache.clear();
+        self.navigation_index.valid = false;
 
         let current_path = if !reset_position {
             self.current_file_path().cloned()
@@ -294,6 +295,7 @@ impl App {
             })
             .unwrap_or_else(|| self.expanded_dirs.contains(dir_path));
         if expanded {
+            self.cursor_tree_selection = None;
             self.expanded_dirs.remove(dir_path);
             if let Some(tree_idx) = self
                 .build_visible_items()
@@ -326,6 +328,7 @@ impl App {
     pub(in crate::app) fn ensure_valid_tree_selection(&mut self) {
         use std::path::Path;
 
+        self.cursor_tree_selection = None;
         let visible_items = self.build_visible_items();
         if visible_items.is_empty() {
             self.file_list_state.select(0);

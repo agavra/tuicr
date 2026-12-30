@@ -178,6 +178,7 @@ impl App {
             // visually and at startup, since pristine still loads the whole
             // tree before render. `:focus` / `<leader>f` toggles back.
             app.is_single_file_view = true;
+            app.rebuild_annotations();
             if app.diff_state.viewport_width == 0 && app.review_comments_render_height() > 0 {
                 app.pending_single_file_view_start = true;
             } else {
@@ -697,6 +698,8 @@ impl App {
             line_counts: Default::default(),
             applied_pr_context: None,
             line_annotations: Vec::new(),
+            navigation_index: NavigationIndex::default(),
+            cursor_tree_selection: None,
             colored_hunks: HashSet::new(),
             word_diff_ranges: HashMap::new(),
             output_to_stdout,

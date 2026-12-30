@@ -299,6 +299,7 @@ impl App {
 
                     self.sort_files_by_directory(true);
                     self.expand_all_dirs();
+                    self.rebuild_annotations();
                 }
                 Err(_) => {
                     self.set_message("No staged or unstaged changes");

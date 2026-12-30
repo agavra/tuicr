@@ -90,13 +90,13 @@ impl App {
             self.apply_file_filter_change();
             return;
         }
-        self.rebuild_annotations();
         if let Some(&first) = self.filtered_file_indices().first() {
             self.diff_state.current_file_idx = first;
             if let Some(tree_idx) = self.file_idx_to_tree_idx(first) {
                 self.file_list_state.select(tree_idx);
             }
         }
+        self.rebuild_annotations();
     }
 
     pub fn set_show_reviewed(&mut self, show: bool) {

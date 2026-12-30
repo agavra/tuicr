@@ -904,8 +904,13 @@ impl App {
         else {
             return;
         };
+        if self.diff_state.current_file_idx != file_idx {
+            self.diff_state.current_file_idx = file_idx;
+            if self.is_single_file_view && self.navigation_index.valid {
+                self.rebuild_annotations();
+            }
+        }
         let start = self.calculate_file_scroll_offset(file_idx);
-        self.diff_state.current_file_idx = file_idx;
         self.diff_state.cursor_line = start;
         self.diff_state.scroll_offset = start;
     }
