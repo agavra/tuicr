@@ -45,10 +45,14 @@ class FakeClipboard:
             self.path.unlink()
         for b in ("pbcopy", "xclip", "wl-copy"):
             f = bindir / b
-            f.write_text(f'#!/bin/sh\ncat > "{self.path}"\n')
+            f.write_text(f'#!/bin/sh\ncat > "{self.path}.tmp" && mv "{self.path}.tmp" "{self.path}"\n')
             f.chmod(f.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         s.pre_path.insert(0, str(bindir))
         s.env["XDG_SESSION_TYPE"] = "x11"
+
+    def clear(self) -> None:
+        """Remove any prior recorded copy so the next `text()` waits for a fresh write."""
+        self.path.unlink(missing_ok=True)
 
     @property
     def copied(self) -> bool:
