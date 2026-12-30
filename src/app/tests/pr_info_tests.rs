@@ -692,3 +692,39 @@ fn navigation_indexes_follow_pr_overview_and_issue_comments() {
     app.toggle_single_file_view();
     assert_navigation_matches_linear_scan(&mut app);
 }
+
+#[test]
+fn navigation_drops_old_thread_rows_while_refetching_pr_threads() {
+    use super::render_perf_tests::file;
+
+    let mut app = build_pr_app();
+    app.diff_files = vec![file("src/a.rs", 4), file("src/b.rs", 5)];
+    app.rebuild_annotations();
+    let offset_without_thread = app.calculate_file_scroll_offset(1);
+
+    app.forge_review_threads.push(RemoteReviewThread {
+        id: "thread".into(),
+        path: "src/a.rs".into(),
+        line: Some(1),
+        side: RemoteCommentSide::Right,
+        is_resolved: false,
+        is_outdated: false,
+        comments: vec![RemoteReviewComment {
+            body: "Old comment".into(),
+            ..Default::default()
+        }],
+    });
+    app.rebuild_annotations();
+    assert!(app.calculate_file_scroll_offset(1) > offset_without_thread);
+
+    let mut details = sample_pr_info().details;
+    // Neither the CLI nor the HTTP transport accepts a URL with a NUL byte.
+    details.repository = ForgeRepository::azure("127.0.0.1:\0", "org/project", "repo");
+    app.spawn_pr_threads_fetch(&details, None);
+
+    assert_eq!(
+        app.calculate_file_scroll_offset(1),
+        offset_without_thread,
+        "cleared threads should stop shifting file offsets while the replacement fetch is pending"
+    );
+}

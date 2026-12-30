@@ -123,3 +123,28 @@ fn navigation_indexes_follow_layout_changes() {
     app.toggle_single_file_view();
     assert_navigation_matches_linear_scan(&mut app);
 }
+
+#[test]
+fn navigation_follows_current_file_after_expanding_its_directory() {
+    use super::render_perf_tests::{app_with, file};
+
+    let mut app = app_with(vec![file("src/a.rs", 4), file("src/b.rs", 5)]);
+    app.jump_to_file(1);
+    app.toggle_directory("src");
+    app.update_current_file_from_cursor();
+    assert!(matches!(
+        app.get_selected_tree_item(),
+        Some(FileTreeItem::Directory { .. })
+    ));
+
+    app.toggle_directory("src");
+    app.update_current_file_from_cursor();
+
+    assert!(
+        matches!(
+            app.get_selected_tree_item(),
+            Some(FileTreeItem::File { file_idx: 1, .. })
+        ),
+        "the tree should select the current file once its directory expands"
+    );
+}

@@ -1209,6 +1209,7 @@ impl App {
     pub fn reload_inline_selection(&mut self) -> Result<()> {
         let Some((start, end)) = self.commit_selection_range else {
             self.set_message("Select at least one commit");
+            self.rebuild_annotations();
             return Ok(());
         };
 
@@ -1299,7 +1300,10 @@ impl App {
             self.reload_pr_inline_selection();
             Ok(())
         } else {
+            // A failed reload leaves the old diff on screen with the new
+            // selection's comment visibility.
             self.reload_inline_selection()
+                .inspect_err(|_| self.rebuild_annotations())
         }
     }
 }

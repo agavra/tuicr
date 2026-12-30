@@ -5381,3 +5381,46 @@ fn poll_pr_draft_delete_clears_receiver_on_disconnect() {
     assert!(app.pr_draft_delete_rx.is_none());
     assert!(!app.has_pending_pr_work());
 }
+
+#[test]
+fn navigation_tracks_commit_comments_while_a_pr_range_diff_is_pending() {
+    use super::render_perf_tests::file;
+    use crate::model::{Comment, CommentType};
+
+    let reviews = TestReviewsDir::new();
+    let mut app = build_app();
+    open_two_commit_pr(&mut app, 42);
+    // This backend errors without a local checkout, so the worker cannot call a forge.
+    let DiffSource::PullRequest(pr) = &mut app.diff_source else {
+        panic!("expected a PR review");
+    };
+    pr.key.repository = ForgeRepository::azure("dev.azure.com", "org/project", "repo");
+    app.forge_backend = None;
+    // Force selection persistence to fail without changing the session on disk.
+    let unrelated = reviews._dir.path().join("unrelated-session.json");
+    std::fs::write(&unrelated, "").unwrap();
+    app.session_path = Some(unrelated);
+    app.diff_files = vec![file("a.rs", 4), file("b.rs", 5)];
+    App::register_diff_files(&mut app.session, &app.diff_files, false);
+    app.rebuild_annotations();
+    let hidden_offset = app.calculate_file_scroll_offset(1);
+
+    let mut comment = Comment::new("Old commit comment".into(), CommentType::default(), None);
+    comment.commit_id = Some(app.review_commits[1].id.clone());
+    app.session
+        .get_file_mut(&PathBuf::from("a.rs"))
+        .unwrap()
+        .add_file_comment(comment);
+    app.rebuild_annotations();
+    assert!(app.calculate_file_scroll_offset(1) > hidden_offset);
+
+    app.commit_selection_range = Some((0, 0));
+    app.reload_inline_selection_for_source().unwrap();
+
+    assert!(app.pr_range_reload_state.is_some());
+    assert_eq!(
+        app.calculate_file_scroll_offset(1),
+        hidden_offset,
+        "narrowing the selection should hide other commits' comment rows while the diff is pending"
+    );
+}

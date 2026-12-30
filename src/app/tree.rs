@@ -294,8 +294,8 @@ impl App {
                 _ => None,
             })
             .unwrap_or_else(|| self.expanded_dirs.contains(dir_path));
+        self.cursor_tree_selection = None;
         if expanded {
-            self.cursor_tree_selection = None;
             self.expanded_dirs.remove(dir_path);
             if let Some(tree_idx) = self
                 .build_visible_items()
