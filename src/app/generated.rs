@@ -136,6 +136,7 @@ impl App {
         self.collapse_generated = collapse;
         self.detect_generated_files();
         self.rebuild_annotations();
+        self.refresh_search_matches();
 
         self.diff_state.cursor_line = self.diff_state.cursor_line.min(self.max_cursor_line());
         let max_scroll = self

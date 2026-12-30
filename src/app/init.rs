@@ -549,6 +549,8 @@ impl App {
             review_watch_interval: Some(Duration::from_millis(DEFAULT_REVIEW_WATCH_INTERVAL_MS)),
             next_review_watch_at: Instant::now()
                 + Duration::from_millis(DEFAULT_REVIEW_WATCH_INTERVAL_MS),
+            search_foldopen: false,
+            search_fold_targets: std::collections::HashMap::new(),
             next_active_heartbeat_at: SystemTime::now() + ACTIVE_SESSION_HEARTBEAT,
             diff_watch_interval: None,
             next_diff_watch_at: Instant::now(),

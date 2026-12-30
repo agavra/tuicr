@@ -493,6 +493,11 @@ fn main() -> anyhow::Result<()> {
         if cfg.cursor_line == Some(false) {
             app.cursor_line_highlight = false;
         }
+        let foldopen = cfg
+            .foldopen
+            .as_ref()
+            .is_some_and(|values| values.iter().any(|value| value == "search"));
+        app.set_search_foldopen(foldopen);
         if cfg.search_highlight == Some(false) {
             app.search_highlight_enabled = false;
         }

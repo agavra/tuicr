@@ -55,6 +55,7 @@ relative_line_numbers = false
 word_diff = true
 cursor_line = true
 search_highlight = true
+foldopen = []
 transparent_background = true
 scroll_offset = 5
 hunk_jump_align = "visible"
@@ -154,6 +155,7 @@ count = true
 | `word_diff`                | `true`       | Pair each changed line's old and new versions and give the words that differ a stronger background. Lines rewritten past recognition stay unemphasized. Toggle with `:set worddiff!`. |
 | `cursor_line`              | `true`       | Highlight the current cursor line and visual selection.                                                                                                    |
 | `search_highlight`         | `true`       | Highlight `/` search matches in the diff view. Clear at runtime with `Esc`; `n` / `N` re-enable.                                                           |
+| `foldopen`                 | `[]`         | Vim-style folding behaviours. `["search"]` makes `/`, `n` and `N` search inside collapsed files and reveal the file containing a match without changing its reviewed mark. |
 | `transparent_background`   | `true`       | Let the terminal background show through panels. `false` paints the theme's `panel_bg`.                                                                    |
 | `scroll_offset`            | `0`          | Minimum lines visible above and below the cursor when scrolling (like Vim's `scrolloff`).                                                                  |
 | `hunk_jump_align`          | `visible`    | Where `]`/`[` hunk jumps and `}`/`{` file jumps leave their target: `visible` scrolls hunk jumps only as far as needed and keeps a file jump's new file header at the top, `top` puts the target at the top and `center` centers it. `top` and `center` leave `scroll_offset` lines above the target when the diff has them. |

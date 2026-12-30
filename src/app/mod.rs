@@ -1328,6 +1328,8 @@ pub struct App {
     pub(crate) command_completion: Option<CommandCompletionState>,
     pub(crate) command_return_mode: InputMode,
     pub search_buffer: String,
+    pub search_foldopen: bool,
+    pub(crate) search_fold_targets: std::collections::HashMap<usize, (usize, usize)>,
     pub last_search_pattern: Option<String>,
     pub(crate) diff_search_pattern: Option<crate::ui::text_utils::SearchPattern>,
     pub(crate) search_matches: Vec<usize>,

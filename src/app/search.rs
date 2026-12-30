@@ -63,6 +63,13 @@ impl HelpState {
 }
 
 impl App {
+    /// Enable Vim-like `foldopen=search`: `/`, `n` and `N` look inside
+    /// collapsed files and reveal a match's file without changing its
+    /// reviewed mark or `Space` override.
+    pub fn set_search_foldopen(&mut self, enabled: bool) {
+        self.search_foldopen = enabled;
+        self.refresh_search_matches();
+    }
     pub fn search_in_help_from_scroll(&mut self) -> bool {
         let pattern = self.search_buffer.clone();
         if pattern.trim().is_empty() {
@@ -196,7 +203,21 @@ impl App {
         let Some(&line_idx) = self.search_matches.get(match_idx) else {
             return false;
         };
-        self.diff_state.cursor_line = line_idx;
+        if let Some(&(file_idx, body_offset)) = self.search_fold_targets.get(&line_idx)
+            && self.should_collapse_file(file_idx)
+        {
+            self.reveal_file_if_collapsed(file_idx);
+            self.rebuild_annotations();
+            self.jump_to_file(file_idx);
+            let Some(new_header_idx) = self.line_annotations.iter().position(|annotation| {
+                matches!(annotation, AnnotatedLine::FileHeader { file_idx: candidate } if *candidate == file_idx)
+            }) else {
+                return false;
+            };
+            self.diff_state.cursor_line = new_header_idx + body_offset;
+        } else {
+            self.diff_state.cursor_line = line_idx;
+        }
         self.ensure_cursor_visible();
         self.center_cursor();
         self.update_current_file_from_cursor();
@@ -204,7 +225,7 @@ impl App {
     }
 
     pub(crate) fn refresh_search_matches(&mut self) {
-        if self.search_highlight_visible {
+        if self.search_highlight_visible || self.search_foldopen {
             self.recompute_search_matches();
         } else {
             self.search_matches_stale = true;
@@ -217,7 +238,9 @@ impl App {
             self.search_matches.clear();
             return;
         };
+        let mut collapsed_body: Option<(usize, usize, Vec<usize>)> = None;
         let mut matches = Vec::new();
+        self.search_fold_targets.clear();
         let mut pr_info_lines = None;
         let mut last_thread_match: Option<(usize, bool)> = None;
         for line_idx in 0..self.line_annotations.len() {
@@ -251,12 +274,125 @@ impl App {
                     .line_text_for_search(line_idx, &mut pr_info_lines)
                     .is_some_and(|text| needle.is_match(&text)),
             };
+            if let Some(AnnotatedLine::FileHeader { file_idx }) =
+                self.line_annotations.get(line_idx)
+            {
+                if let Some((file_idx, header_idx, body)) = collapsed_body.take() {
+                    for offset in body {
+                        let virtual_line = header_idx + offset;
+                        matches.push(virtual_line);
+                        self.search_fold_targets
+                            .insert(virtual_line, (file_idx, offset));
+                    }
+                }
+                if self.search_foldopen && self.should_collapse_file(*file_idx) {
+                    let body = self.collapsed_file_search_lines(*file_idx, needle);
+                    collapsed_body = Some((*file_idx, line_idx, body));
+                }
+            }
             if matched {
                 matches.push(line_idx);
             }
         }
+        if let Some((file_idx, header_idx, body)) = collapsed_body.take() {
+            for offset in body {
+                let virtual_line = header_idx + offset;
+                matches.push(virtual_line);
+                self.search_fold_targets
+                    .insert(virtual_line, (file_idx, offset));
+            }
+        }
+        matches.sort_unstable();
+        matches.dedup();
         debug_assert!(matches.is_sorted());
         self.search_matches = matches;
+    }
+
+    /// Line offsets (relative to the file header row) whose hidden diff body
+    /// matches `needle` in a collapsed file.
+    fn collapsed_file_search_lines(
+        &self,
+        file_idx: usize,
+        needle: &crate::ui::text_utils::SearchPattern,
+    ) -> Vec<usize> {
+        let Some(file) = self.diff_files.get(file_idx) else {
+            return Vec::new();
+        };
+        let mut matches = Vec::new();
+        let mut offset = 1;
+        if let Some(review) = self.session.files.get(file.display_path()) {
+            let commit_set = self.selected_commit_set();
+            for comment in &review.file_comments {
+                let lines = Self::comment_display_lines(comment, self.diff_state.viewport_width);
+                if Self::comment_visible_with(comment, commit_set.as_ref())
+                    && needle.is_match(&comment.content)
+                {
+                    matches.push(offset);
+                }
+                offset += lines;
+            }
+        }
+        for thread_idx in self.remote_threads_outside_hunks(file) {
+            let lines = crate::forge::remote_comments::thread_display_lines(
+                &self.forge_review_threads[thread_idx],
+            );
+            let thread = &self.forge_review_threads[thread_idx];
+            let text = format!(
+                "{} {}",
+                self.forge_kind().map_or("forge", |kind| kind.badge_label()),
+                thread.path
+            );
+            if needle.is_match(&text)
+                || thread
+                    .comments
+                    .iter()
+                    .any(|comment| needle.is_match(&comment.body))
+            {
+                matches.push(offset);
+            }
+            offset += lines;
+        }
+        if file.is_binary || file.hunks.is_empty() {
+            let label = if file.is_too_large {
+                "(file too large to display)"
+            } else if file.is_binary {
+                "(binary file)"
+            } else {
+                "(no changes)"
+            };
+            if needle.is_match(label) {
+                matches.push(offset);
+            }
+            return matches;
+        }
+        for hunk in &file.hunks {
+            offset += 1; // hunk header
+            for line in &hunk.lines {
+                match self.diff_view_mode {
+                    DiffViewMode::Unified => {
+                        if needle.is_match(&line.content) {
+                            matches.push(offset);
+                        }
+                        offset += 1;
+                    }
+                    DiffViewMode::SideBySide => {
+                        let left = line.old_lineno.is_some();
+                        let right = line.new_lineno.is_some();
+                        if left || right {
+                            let text = match (left, right) {
+                                (true, true) => format!("{} {}", line.content, line.content),
+                                _ => line.content.clone(),
+                            };
+                            if needle.is_match(&text) {
+                                matches.push(offset);
+                            }
+                            offset += 1;
+                        }
+                    }
+                }
+            }
+        }
+        matches
     }
 
     fn thread_matches_search(&self, thread_idx: usize, needle: &SearchPattern) -> bool {

@@ -425,3 +425,41 @@ fn should_match_remote_thread_and_review_summary_by_the_github_badge_on_github()
     );
     assert!(!search(&mut app, "gitlab a\\.rs"));
 }
+
+#[test]
+fn should_search_inside_a_reviewed_collapsed_file_and_expand_the_match() {
+    let mut app = app_with(vec![
+        file("a.rs", &["alpha", "beta"]),
+        file("b.rs", &["hidden needle", "tail"]),
+    ]);
+    let b_idx = app
+        .diff_files
+        .iter()
+        .position(|f| f.display_path().as_path() == std::path::Path::new("b.rs"))
+        .expect("b.rs exists");
+    app.toggle_reviewed_for_file_idx(b_idx, false);
+    assert!(app.should_collapse_file(b_idx));
+
+    app.search_buffer = "needle".to_string();
+    assert!(!app.search_in_diff_from_cursor());
+    assert!(app.search_matches.is_empty());
+
+    app.set_search_foldopen(true);
+    assert!(app.search_in_diff_from_cursor());
+    assert_eq!(app.diff_state.current_file_idx, b_idx);
+    assert!(!app.should_collapse_file(b_idx));
+    match app.line_annotations.get(app.diff_state.cursor_line) {
+        Some(AnnotatedLine::DiffLine {
+            file_idx,
+            hunk_idx,
+            line_idx,
+            ..
+        }) => {
+            assert_eq!(
+                app.diff_files[*file_idx].hunks[*hunk_idx].lines[*line_idx].content,
+                "hidden needle"
+            );
+        }
+        other => panic!("expected the expanded match line, got {other:?}"),
+    }
+}
