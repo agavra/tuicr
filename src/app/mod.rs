@@ -1624,6 +1624,9 @@ pub struct App {
     applied_pr_context: Option<(String, String)>,
     /// Cached annotations describing what each rendered line represents
     pub line_annotations: Vec<AnnotatedLine>,
+    navigation_index: NavigationIndex,
+    /// Last tree row selected by diff navigation, paired with its file index.
+    cursor_tree_selection: Option<(usize, usize)>,
     /// Hunks `color_visible_hunks` already visited, as `(file_idx, hunk_idx)`
     /// so that they aren't re-colored.
     /// Cleared by `rebuild_annotations`, which runs whenever the diff is replaced.
@@ -2379,6 +2382,7 @@ mod hunk_keys;
 mod init;
 mod modes;
 mod navigation;
+use navigation::NavigationIndex;
 mod pr;
 mod reviewed;
 mod search;

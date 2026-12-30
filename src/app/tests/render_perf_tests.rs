@@ -230,3 +230,69 @@ fn render_perf_with_comments() {
         );
     }
 }
+
+/// Measures the navigation actions bound to j, k, ] and [, with the cursor
+/// reset before each sample. The viewport starts near the middle of the diff.
+#[test]
+#[ignore = "timing measurement, run explicitly"]
+fn nav_index_perf() {
+    let files = (0..1_000)
+        .map(|i| {
+            let mut f = file(&format!("file_{i:04}.rs"), 8);
+            let hunk = f.hunks.pop().unwrap();
+            f.hunks = (0..10)
+                .map(|j| {
+                    let mut hunk = hunk.clone();
+                    let shift = j * 16;
+                    hunk.old_start += shift;
+                    hunk.new_start += shift;
+                    for line in &mut hunk.lines {
+                        line.old_lineno = line.old_lineno.map(|n| n + shift);
+                        line.new_lineno = line.new_lineno.map(|n| n + shift);
+                    }
+                    hunk
+                })
+                .collect();
+            f.content_hash = DiffFile::compute_content_hash(&f.hunks);
+            f
+        })
+        .collect();
+    let mut app = app_with(files);
+    app.sync_viewport_width(120);
+    app.diff_state.viewport_height = 40;
+    app.jump_to_file(500);
+    let origin = app.diff_state.cursor_line + 50;
+    let scroll = origin - 20;
+
+    type NavAction = fn(&mut App);
+    let actions: [(&str, NavAction); 4] = [
+        ("j", |app| app.cursor_down(1)),
+        ("k", |app| app.cursor_up(1)),
+        ("]", App::next_hunk),
+        ("[", App::prev_hunk),
+    ];
+    for (key, action) in actions {
+        // Time batches so cached operations exceed the clock's resolution.
+        const OPS_PER_SAMPLE: u128 = 32;
+        let mut samples = Vec::with_capacity(20);
+        for _ in 0..20 {
+            let start = Instant::now();
+            for _ in 0..OPS_PER_SAMPLE {
+                app.diff_state.cursor_line = origin;
+                app.diff_state.scroll_offset = scroll;
+                action(std::hint::black_box(&mut app));
+            }
+            samples.push(start.elapsed().as_nanos());
+            assert_ne!(app.diff_state.cursor_line, origin, "key {key}");
+        }
+        let samples = &mut samples[5..];
+        samples.sort_unstable();
+        let ms_per_op = |ns| ns as f64 / (OPS_PER_SAMPLE as f64 * 1_000_000.0);
+        println!(
+            "{key}: {:.6} ms median ({:.6}–{:.6} ms range)",
+            ms_per_op(samples[samples.len() / 2]),
+            ms_per_op(samples[0]),
+            ms_per_op(samples[samples.len() - 1]),
+        );
+    }
+}

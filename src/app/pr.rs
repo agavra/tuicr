@@ -361,23 +361,22 @@ impl App {
         if !matches!(self.diff_source, DiffSource::PullRequest(_)) {
             return;
         }
-        let Some(range) = self.commit_selection_range else {
-            return;
-        };
         let total = self.pr_commits.len();
-        if total == 0 {
-            return;
-        }
+        if let Some((start, end)) = self.commit_selection_range
+            && total > 0
+        {
+            // Full-range selection: restore the cached cumulative diff
+            // without hitting the network.
+            if start == 0 && end + 1 == total {
+                self.apply_cached_full_pr_diff();
+                return;
+            }
 
-        // Full-range selection: restore the cached cumulative diff
-        // without hitting the network.
-        if range.0 == 0 && range.1 + 1 == total {
-            self.apply_cached_full_pr_diff();
-            return;
+            // Strict subset → range re-fetch on a background thread.
+            self.spawn_pr_range_reload();
         }
-
-        // Strict subset → range re-fetch on a background thread.
-        self.spawn_pr_range_reload();
+        // The displayed diff stays in place while comment visibility changes.
+        self.rebuild_annotations();
     }
 
     /// Whether an async result for `(repository, number, head)` belongs to the
@@ -398,6 +397,7 @@ impl App {
     /// the user toggles the selector back to "all commits".
     pub(in crate::app) fn apply_cached_full_pr_diff(&mut self) {
         let Some(files) = self.range_diff_files.clone() else {
+            self.rebuild_annotations();
             return;
         };
         // A late subset result must not overwrite the all-commits view.
@@ -1318,6 +1318,7 @@ impl App {
         local_checkout: Option<std::path::PathBuf>,
     ) {
         self.forge_review_threads.clear();
+        self.rebuild_annotations();
         self.forge_review_threads_loading = true;
 
         let (tx, rx) = std::sync::mpsc::channel();

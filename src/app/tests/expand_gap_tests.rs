@@ -3086,3 +3086,24 @@ fn line_counts_refresh_with_the_worktree() {
     app.rebuild_annotations();
     assert_eq!(app.file_line_count_cache.get(&0), Some(&30));
 }
+
+#[test]
+fn navigation_indexes_follow_expanded_and_collapsed_gaps() {
+    use super::navigation_index_tests::assert_navigation_matches_linear_scan;
+
+    let files = vec![
+        make_file_with_hunks("a.rs", vec![make_hunk(1, 4), make_hunk(50, 4)]),
+        make_file_with_hunks("b.rs", vec![make_hunk(1, 4)]),
+    ];
+    let mut app = build_app_with_files(files, 54);
+    assert_navigation_matches_linear_scan(&mut app);
+    let gap = GapId {
+        file_idx: 0,
+        hunk_idx: 1,
+    };
+    app.expand_gap(gap.clone(), ExpandDirection::Down, Some(6))
+        .unwrap();
+    assert_navigation_matches_linear_scan(&mut app);
+    app.collapse_gap(gap);
+    assert_navigation_matches_linear_scan(&mut app);
+}

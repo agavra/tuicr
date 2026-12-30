@@ -46,6 +46,7 @@ Subsystem invariants, loaded on demand from `AGENTS.md`. Cross-cutting rules and
 
 ## Render, coloring, layout
 
+- `App::rebuild_annotations` records file starts, total height, and hunk headers in logical rows. Rebuild after changing which rows the diff emits. Viewport width can change the logical row count of comment boxes and PR details. Diff wrapping maps logical rows to screen rows at render time.
 **Generated files** (`src/vcs/git/attributes.rs`, re-exported as `vcs::detect_generated`; `src/app/generated.rs`): files `.gitattributes` marks `linguist-generated` or `gitlab-generated` collapse by default (`[generated] collapse`, `:set generated!`) but stay in the diff.
 - `App::should_collapse_file` is the single collapse predicate for annotations, both renderers and height math. Order: reveal (`revealed_reviewed_file`), then the `Space` override (`collapse_override`, keyed to the file's `content_hash`), then reviewed, then generated.
 - Collapsed bodies emit no annotations, so `collapsed_file_comment_count` puts `· N comments` on the header instead.

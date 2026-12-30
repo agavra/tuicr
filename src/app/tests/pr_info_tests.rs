@@ -673,3 +673,58 @@ fn single_file_view_config_sole_pane_header_names_first_file_on_first_frame() {
         "first-frame header still shows the overview:\n{header}"
     );
 }
+
+#[test]
+fn navigation_indexes_follow_pr_overview_and_issue_comments() {
+    use super::navigation_index_tests::assert_navigation_matches_linear_scan;
+    use super::render_perf_tests::file;
+
+    let mut app = build_pr_app();
+    app.diff_files = vec![file("src/a.rs", 4), file("src/b.rs", 5)];
+    App::register_diff_files(&mut app.session, &app.diff_files, false);
+    app.rebuild_annotations();
+    app.sync_viewport_width(35);
+    assert_navigation_matches_linear_scan(&mut app);
+    app.session.pr_description_reviewed = true;
+    app.rebuild_annotations();
+    assert_navigation_matches_linear_scan(&mut app);
+    app.jump_to_file(1);
+    app.toggle_single_file_view();
+    assert_navigation_matches_linear_scan(&mut app);
+}
+
+#[test]
+fn navigation_drops_old_thread_rows_while_refetching_pr_threads() {
+    use super::render_perf_tests::file;
+
+    let mut app = build_pr_app();
+    app.diff_files = vec![file("src/a.rs", 4), file("src/b.rs", 5)];
+    app.rebuild_annotations();
+    let offset_without_thread = app.calculate_file_scroll_offset(1);
+
+    app.forge_review_threads.push(RemoteReviewThread {
+        id: "thread".into(),
+        path: "src/a.rs".into(),
+        line: Some(1),
+        side: RemoteCommentSide::Right,
+        is_resolved: false,
+        is_outdated: false,
+        comments: vec![RemoteReviewComment {
+            body: "Old comment".into(),
+            ..Default::default()
+        }],
+    });
+    app.rebuild_annotations();
+    assert!(app.calculate_file_scroll_offset(1) > offset_without_thread);
+
+    let mut details = sample_pr_info().details;
+    // Neither the CLI nor the HTTP transport accepts a URL with a NUL byte.
+    details.repository = ForgeRepository::azure("127.0.0.1:\0", "org/project", "repo");
+    app.spawn_pr_threads_fetch(&details, None);
+
+    assert_eq!(
+        app.calculate_file_scroll_offset(1),
+        offset_without_thread,
+        "cleared threads should stop shifting file offsets while the replacement fetch is pending"
+    );
+}

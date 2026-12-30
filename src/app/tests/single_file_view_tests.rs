@@ -496,8 +496,7 @@ fn cursor_down_stops_at_last_line_without_keyboard_enhancement() {
     ];
     let mut app = app_with(files);
     assert!(!app.supports_keyboard_enhancement);
-    app.is_single_file_view = true;
-    app.diff_state.current_file_idx = 0;
+    app.toggle_single_file_view();
     app.diff_state.cursor_line = app.max_cursor_line();
     let max_a = app.max_cursor_line();
 
@@ -518,10 +517,10 @@ fn cursor_up_stops_at_first_line_without_keyboard_enhancement() {
     ];
     let mut app = app_with(files);
     assert!(!app.supports_keyboard_enhancement);
-    app.is_single_file_view = true;
-    app.diff_state.current_file_idx = 1;
-    let file_top = app.calculate_file_scroll_offset(1);
-    app.diff_state.cursor_line = file_top;
+    app.jump_to_file(1);
+    app.toggle_single_file_view();
+    let file_top = app.diff_state.cursor_line;
+    assert_eq!(file_top, 0);
 
     for _ in 0..10 {
         app.cursor_up(1);

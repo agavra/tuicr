@@ -349,3 +349,37 @@ fn export_diff_reports_the_loaded_commit_scope() {
         "exactly one commit"
     );
 }
+
+#[test]
+fn navigation_tracks_commit_comments_when_the_local_diff_does_not_reload() {
+    use super::render_perf_tests::file;
+
+    let mut app = build_app_with_review_commits(vec![commit("aaa"), commit("bbb")]);
+    app.diff_files = vec![file("a.rs", 4), file("b.rs", 5)];
+    App::register_diff_files(&mut app.session, &app.diff_files, false);
+    app.session
+        .get_file_mut(&PathBuf::from("a.rs"))
+        .unwrap()
+        .add_file_comment(line_comment("on bbb", Some("bbb")));
+    app.commit_list = app.review_commits.clone();
+    app.commit_selection_range = Some((0, 0));
+    app.rebuild_annotations();
+    let hidden_offset = app.calculate_file_scroll_offset(1);
+
+    app.toggle_commit_selection();
+    assert_eq!(app.commit_selection_range, None);
+    app.reload_inline_selection_for_source().unwrap();
+
+    assert!(
+        app.calculate_file_scroll_offset(1) > hidden_offset,
+        "deselecting the only commit should add the newly visible comment rows"
+    );
+
+    app.toggle_commit_selection();
+    assert!(app.reload_inline_selection_for_source().is_err());
+    assert_eq!(
+        app.calculate_file_scroll_offset(1),
+        hidden_offset,
+        "a failed reload should still remove the hidden comment rows"
+    );
+}

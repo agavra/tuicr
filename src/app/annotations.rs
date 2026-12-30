@@ -211,11 +211,9 @@ impl App {
         true
     }
 
-    /// Rebuild the line annotations cache. Call this when:
-    /// - Diff files change (load/reload)
-    /// - Expansion state changes (expand/collapse gap)
-    /// - Comments are added/removed
-    /// - Diff view mode changes
+    /// Rebuild logical line annotations and their navigation indexes after changes
+    /// to files, gaps, collapse state, filters, comments, the diff mode, or viewport
+    /// width. Line wrapping maps these logical rows onto screen rows at render time.
     pub fn rebuild_annotations(&mut self) {
         self.populate_file_line_count_cache();
         // Which files are code-generated has to be known before the walk
@@ -227,6 +225,9 @@ impl App {
         self.detect_generated_files();
 
         self.line_annotations.clear();
+        self.navigation_index.file_start_offsets.clear();
+        self.navigation_index.hunk_rows.clear();
+        self.cursor_tree_selection = None;
         self.colored_hunks.clear();
 
         // Pre-index remote threads by (path, line, side) for quick lookup
@@ -308,6 +309,7 @@ impl App {
             }
         }
 
+        self.navigation_index.overview_rows = self.line_annotations.len();
         for (file_idx, file) in self.diff_files.iter().enumerate() {
             // Single-file view renders only the currently focused file,
             // so the annotation stream must skip every other file or
@@ -320,6 +322,9 @@ impl App {
             if !self.file_passes_filter(file) {
                 continue;
             }
+            self.navigation_index
+                .file_start_offsets
+                .push((self.line_annotations.len(), file_idx));
             let path = file.display_path();
 
             // File header (only when shown — same gate as the renderer).
@@ -408,6 +413,9 @@ impl App {
                     }
 
                     // Hunk header
+                    self.navigation_index
+                        .hunk_rows
+                        .push(self.line_annotations.len());
                     self.line_annotations
                         .push(AnnotatedLine::HunkHeader { file_idx, hunk_idx });
                     if self.should_collapse_hunk(file_idx, hunk_idx) {
@@ -476,6 +484,8 @@ impl App {
             self.line_annotations.push(AnnotatedLine::Spacing);
         }
 
+        self.navigation_index.total_diff_lines = self.line_annotations.len();
+        self.navigation_index.valid = true;
         self.refresh_search_matches();
     }
 
