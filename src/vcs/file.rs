@@ -1,5 +1,8 @@
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use ignore::WalkBuilder;
 
@@ -21,17 +24,33 @@ use crate::vcs::{enhance_with_full_file_highlight, slice_context_lines};
 /// Directory mode walks the tree with `ignore::WalkBuilder`, honoring
 /// `.gitignore`, `.tuicrignore`, the user's global git excludes, hidden
 /// entries, and symlink boundaries. Binary and unreadable files are
-/// skipped silently. Pristine mode skips the walker and accepts a
+/// skipped silently when the diff is loaded, so each file is read once.
+/// Pristine mode skips the walker and accepts a
 /// pre-enumerated path list (from [`VcsBackend::list_tracked_paths`]).
 pub struct FileBackend {
     info: VcsInfo,
-    /// Absolute paths of every file the user can review, paired with the
-    /// file size recorded at discovery time so `build_diff_file_for_path`
-    /// does not need to re-stat each entry.
+    /// Absolute paths of every candidate file, in the order the diff lists
+    /// them, paired with the size recorded at discovery time (the fallback
+    /// when the load-time stat fails). Binary files are still in here;
+    /// loading drops them.
     files: Vec<(PathBuf, u64)>,
     /// Which entry point built this backend. Controls per-line rendering
     /// (addition coloring vs context) and the hunk-header math.
     mode: FileMode,
+    /// Line counts from the last load, keyed by relative path, so
+    /// [`VcsBackend::file_line_count`] need not re-read an unchanged file.
+    line_counts: Mutex<HashMap<PathBuf, LineCount>>,
+}
+
+/// A file's line count and the on-disk identity it was counted from.
+struct LineCount {
+    identity: Vec<u8>,
+    lines: u32,
+}
+
+struct LoadedFile {
+    diff: DiffFile,
+    line_count: Option<LineCount>,
 }
 
 /// How a [`FileBackend`] was constructed. Determines rendering semantics.
@@ -58,6 +77,9 @@ const MAX_FILE_BYTES: u64 = 10 * 1_024 * 1_024;
 /// Bytes inspected when classifying a file as text vs. binary.
 const BINARY_SNIFF_BYTES: usize = 8192;
 
+/// Upper bound on threads loading files at once.
+const MAX_LOAD_WORKERS: usize = 8;
+
 impl FileBackend {
     /// Create a new `FileBackend` for the given file or directory path
     /// (the `--file <path>` entry point).
@@ -82,8 +104,8 @@ impl FileBackend {
             let root = canonical.parent().unwrap_or(Path::new("/")).to_path_buf();
             (root, vec![(canonical, metadata.len())], FileMode::Single)
         } else if metadata.is_dir() {
-            let files = collect_text_files(&canonical);
-            if files.is_empty() {
+            let files = collect_files(&canonical);
+            if !contains_text_file(&files) {
                 return Err(TuicrError::NoChanges);
             }
             (canonical, files, FileMode::Directory)
@@ -106,7 +128,12 @@ impl FileBackend {
             vcs_type: VcsType::File,
         };
 
-        Ok(Self { info, files, mode })
+        Ok(Self {
+            info,
+            files,
+            mode,
+            line_counts: Mutex::default(),
+        })
     }
 
     pub(crate) fn mode(&self) -> FileMode {
@@ -119,9 +146,9 @@ impl FileBackend {
     ///
     /// Skips the `ignore::WalkBuilder` step entirely: the caller has
     /// already decided what should be included (from
-    /// [`VcsBackend::list_tracked_paths`]). Each path is `stat`-ed for its size, binary files
-    /// are dropped via [`is_probably_binary`], and the remaining set is
-    /// stored sorted. The session keying happens upstream, so this
+    /// [`VcsBackend::list_tracked_paths`]). Each path is `stat`-ed for its
+    /// size and the set is stored sorted; binary files are dropped when the
+    /// diff is loaded. The session keying happens upstream, so this
     /// constructor only handles the backend state.
     ///
     /// # Errors
@@ -140,17 +167,14 @@ impl FileBackend {
             if !metadata.file_type().is_file() {
                 continue;
             }
-            if is_probably_binary(&path) {
-                continue;
-            }
             files.push((path, metadata.len()));
         }
 
-        if files.is_empty() {
+        files.sort();
+
+        if !contains_text_file(&files) {
             return Err(TuicrError::NoChanges);
         }
-
-        files.sort();
 
         let info = VcsInfo {
             root_path: root,
@@ -163,6 +187,7 @@ impl FileBackend {
             info,
             files,
             mode: FileMode::Pristine,
+            line_counts: Mutex::default(),
         })
     }
 
@@ -171,7 +196,7 @@ impl FileBackend {
         highlighter: &SyntaxHighlighter,
         abs_path: &Path,
         discovered_size: u64,
-    ) -> Option<DiffFile> {
+    ) -> Option<LoadedFile> {
         // The file may have grown or shrunk since discovery (`:e` reuses this
         // backend), so the ceiling applies to the size now; the cached one is
         // only a fallback when the stat fails.
@@ -179,11 +204,9 @@ impl FileBackend {
         let file_size = metadata.as_ref().map_or(discovered_size, |m| m.len());
 
         // Binary check first so a too-large binary is skipped (not surfaced
-        // as a misleading is_too_large text placeholder), and so single-file
-        // mode (which never went through `collect_text_files`) is also guarded.
-        if is_probably_binary(abs_path) {
-            return None;
-        }
+        // as a misleading is_too_large text placeholder), and before reading
+        // the rest so no binary is read in full.
+        let (mut handle, mut bytes) = open_text_file(abs_path)?;
 
         // Relative path from root (just the filename in single-file mode)
         let rel_path = abs_path
@@ -198,19 +221,23 @@ impl FileBackend {
                 .map(crate::vcs::large_file_identity)
                 .unwrap_or_default();
             let content_hash = DiffFile::compute_identity_hash(&hunks, &[&identity]);
-            return Some(DiffFile {
-                old_path: None,
-                new_path: Some(rel_path),
-                status: FileStatus::Added,
-                hunks,
-                is_binary: false,
-                is_too_large: true,
-                is_commit_message: false,
-                content_hash,
+            return Some(LoadedFile {
+                diff: DiffFile {
+                    old_path: None,
+                    new_path: Some(rel_path),
+                    status: FileStatus::Added,
+                    hunks,
+                    is_binary: false,
+                    is_too_large: true,
+                    is_commit_message: false,
+                    content_hash,
+                },
+                line_count: None,
             });
         }
 
-        let content = std::fs::read_to_string(abs_path).ok()?;
+        handle.read_to_end(&mut bytes).ok()?;
+        let content = String::from_utf8(bytes).ok()?;
         let lines: Vec<&str> = content.lines().collect();
         if lines.is_empty() {
             return None;
@@ -293,7 +320,55 @@ impl FileBackend {
             |_| None,
             |_| Some(content.clone()),
         );
-        Some(file)
+        // `metadata` predates the read, so a write racing it changes the
+        // identity and the count is read again.
+        let line_count = metadata.as_ref().map(|m| LineCount {
+            identity: crate::vcs::large_file_identity(m),
+            lines: total_lines,
+        });
+        Some(LoadedFile {
+            diff: file,
+            line_count,
+        })
+    }
+
+    /// Load every file on a bounded set of worker threads. The result keeps
+    /// the order of `self.files`, whichever worker finishes first.
+    fn load_files(&self, highlighter: &SyntaxHighlighter) -> Vec<LoadedFile> {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(MAX_LOAD_WORKERS)
+            .min(self.files.len());
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut loaded = Vec::new();
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some((path, size)) = self.files.get(index) else {
+                    return loaded;
+                };
+                if let Some(file) = self.build_diff_file_for_path(highlighter, path, *size) {
+                    loaded.push((index, file));
+                }
+            }
+        };
+
+        let mut loaded = if workers <= 1 {
+            work()
+        } else {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+                handles
+                    .into_iter()
+                    .flat_map(|h| {
+                        h.join()
+                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    })
+                    .collect()
+            })
+        };
+        loaded.sort_unstable_by_key(|(index, _)| *index);
+        loaded.into_iter().map(|(_, file)| file).collect()
     }
 }
 
@@ -329,11 +404,21 @@ impl VcsBackend for FileBackend {
     }
 
     fn get_working_tree_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+        let mut line_counts = HashMap::new();
         let diff_files: Vec<DiffFile> = self
-            .files
-            .iter()
-            .filter_map(|(p, size)| self.build_diff_file_for_path(highlighter, p, *size))
+            .load_files(highlighter)
+            .into_iter()
+            .map(|LoadedFile { diff, line_count }| {
+                if let (Some(path), Some(count)) = (&diff.new_path, line_count) {
+                    line_counts.insert(path.clone(), count);
+                }
+                diff
+            })
             .collect();
+        *self
+            .line_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = line_counts;
 
         if diff_files.is_empty() {
             return Err(TuicrError::NoChanges);
@@ -374,6 +459,16 @@ impl VcsBackend for FileBackend {
                 file_path.to_string_lossy()
             )));
         };
+        if let Some(count) = self
+            .line_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(file_path)
+            && std::fs::metadata(&canonical)
+                .is_ok_and(|m| crate::vcs::large_file_identity(&m) == count.identity)
+        {
+            return Ok(count.lines);
+        }
         let content = std::fs::read_to_string(&canonical)?;
         Ok(content.lines().count() as u32)
     }
@@ -384,7 +479,7 @@ fn single_file_session_identity(path: &Path) -> String {
     format!("{hash:016x}")
 }
 
-fn collect_text_files(root: &Path) -> Vec<(PathBuf, u64)> {
+fn collect_files(root: &Path) -> Vec<(PathBuf, u64)> {
     let mut builder = WalkBuilder::new(root);
     builder
         .require_git(false)
@@ -396,11 +491,7 @@ fn collect_text_files(root: &Path) -> Vec<(PathBuf, u64)> {
         .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_file()))
         .filter_map(|entry| {
             let size = entry.metadata().ok()?.len();
-            let path = entry.into_path();
-            if is_probably_binary(&path) {
-                return None;
-            }
-            Some((path, size))
+            Some((entry.into_path(), size))
         })
         .collect();
 
@@ -408,16 +499,21 @@ fn collect_text_files(root: &Path) -> Vec<(PathBuf, u64)> {
     files
 }
 
-fn is_probably_binary(path: &Path) -> bool {
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return true;
-    };
-    let mut buf = [0u8; BINARY_SNIFF_BYTES];
-    let n = match file.read(&mut buf) {
-        Ok(n) => n,
-        Err(_) => return true,
-    };
-    buf[..n].contains(&0)
+/// Open `path` and read its sniff window. `None` when the file is binary or
+/// unreadable. The handle is positioned after the returned bytes.
+fn open_text_file(path: &Path) -> Option<(std::fs::File, Vec<u8>)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut head = Vec::new();
+    (&file)
+        .take(BINARY_SNIFF_BYTES as u64)
+        .read_to_end(&mut head)
+        .ok()?;
+    (!head.contains(&0)).then_some((file, head))
+}
+
+/// Whether there is anything to review, stopping at the first text file.
+fn contains_text_file(files: &[(PathBuf, u64)]) -> bool {
+    files.iter().any(|(path, _)| open_text_file(path).is_some())
 }
 
 #[cfg(test)]
@@ -822,17 +918,166 @@ mod tests {
         );
     }
 
-    // ---------- Property test for is_probably_binary ----------
+    // ---------- Single-read, parallel loading ----------
+
+    fn names(diffs: &[DiffFile]) -> Vec<String> {
+        diffs
+            .iter()
+            .map(|d| d.display_path().to_string_lossy().into_owned())
+            .collect()
+    }
 
     #[test]
-    fn is_probably_binary_detects_any_null_in_sniff_window() {
+    fn parallel_load_keeps_path_order_and_skips_unreviewable_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut paths = Vec::new();
+        let mut expected = Vec::new();
+        for i in 0..200usize {
+            let name = format!("f{i:03}.txt");
+            let path = root.join(&name);
+            // Uneven sizes so workers finish out of order.
+            let lines = if i % 17 == 0 { 2000 } else { i % 5 + 1 };
+            match i % 8 {
+                1 => fs::write(&path, [b'a', 0, b'b']).unwrap(),
+                2 => fs::write(&path, "").unwrap(),
+                3 => fs::write(&path, [b'o', b'k', b'\n', 0xff, 0xfe]).unwrap(),
+                _ => {
+                    fs::write(&path, format!("{i}\n").repeat(lines)).unwrap();
+                    expected.push((name, i, lines));
+                }
+            }
+            paths.push(path);
+        }
+        paths.push(root.join("missing.txt"));
+        paths.reverse();
+
+        let backend = FileBackend::new_pristine(paths, root).unwrap();
+        let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
+
+        assert_eq!(diffs.len(), expected.len());
+        for (diff, (name, i, lines)) in diffs.iter().zip(&expected) {
+            assert_eq!(diff.display_path(), Path::new(name));
+            assert_eq!(diff.hunks[0].lines.len(), *lines);
+            assert_eq!(diff.hunks[0].lines[0].content, i.to_string());
+            assert_eq!(
+                diff.content_hash,
+                DiffFile::compute_content_hash(&diff.hunks)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_past_the_sniff_window_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut late = vec![b'a'; BINARY_SNIFF_BYTES + 10];
+        late.push(0xff);
+        fs::write(dir.path().join("late.txt"), late).unwrap();
+        fs::write(dir.path().join("ok.txt"), "ok\n").unwrap();
+
+        let backend = FileBackend::new(dir.path().to_str().unwrap()).unwrap();
+        let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
+
+        assert_eq!(names(&diffs), ["ok.txt"]);
+    }
+
+    #[test]
+    fn multibyte_character_across_the_sniff_boundary_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = format!("{}é tail", "a".repeat(BINARY_SNIFF_BYTES - 1));
+        fs::write(dir.path().join("split.txt"), &content).unwrap();
+
+        let backend = FileBackend::new(dir.path().to_str().unwrap()).unwrap();
+        let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
+
+        assert_eq!(diffs[0].hunks[0].lines[0].content, content);
+    }
+
+    #[test]
+    fn too_large_binary_is_skipped_and_too_large_text_is_listed_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = MAX_FILE_BYTES as usize + 1;
+        fs::write(dir.path().join("a.bin"), vec![0u8; big]).unwrap();
+        fs::write(dir.path().join("b.log"), "x".repeat(big)).unwrap();
+        fs::write(dir.path().join("c.txt"), "c\n").unwrap();
+
+        let backend = FileBackend::new(dir.path().to_str().unwrap()).unwrap();
+        let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
+
+        assert_eq!(names(&diffs), ["b.log", "c.txt"]);
+        assert!(diffs[0].is_too_large);
+    }
+
+    #[test]
+    fn pristine_with_no_text_file_reports_no_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("a.bin");
+        fs::write(&binary, [0u8]).unwrap();
+
+        let result = FileBackend::new_pristine(
+            vec![binary, dir.path().join("missing")],
+            dir.path().to_path_buf(),
+        );
+
+        assert!(matches!(result, Err(TuicrError::NoChanges)));
+    }
+
+    #[test]
+    fn only_empty_files_report_no_changes_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("empty.txt"), "").unwrap();
+
+        let backend = FileBackend::new(dir.path().to_str().unwrap()).unwrap();
+
+        assert!(matches!(
+            backend.get_working_tree_diff(&highlighter()),
+            Err(TuicrError::NoChanges)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pristine_load_leaves_symlinks_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let kept = root.join("kept.txt");
+        fs::write(&kept, "ok\n").unwrap();
+        let link = root.join("link.txt");
+        std::os::unix::fs::symlink(&kept, &link).unwrap();
+
+        let backend = FileBackend::new_pristine(vec![link, kept], root).unwrap();
+        let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
+
+        assert_eq!(names(&diffs), ["kept.txt"]);
+    }
+
+    #[test]
+    fn line_count_follows_the_file_after_it_changes_or_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        fs::write(&path, "one\ntwo\n").unwrap();
+        let backend = FileBackend::new(dir.path().to_str().unwrap()).unwrap();
+        backend.get_working_tree_diff(&highlighter()).unwrap();
+        let count = || backend.file_line_count(Path::new("a.txt"), FileStatus::Modified, None);
+
+        assert_eq!(count().unwrap(), 2);
+        fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        assert_eq!(count().unwrap(), 3);
+        fs::remove_file(&path).unwrap();
+        assert!(count().is_err());
+    }
+
+    // ---------- Property test for open_text_file ----------
+
+    #[test]
+    fn open_text_file_rejects_any_null_in_sniff_window() {
         for trial in [0usize, 1, 100, 8000, BINARY_SNIFF_BYTES, 16_384] {
             // No nulls anywhere within sniff window -> text.
             let dir = tempfile::tempdir().unwrap();
             let text = dir.path().join(format!("text-{trial}.bin"));
             fs::write(&text, vec![b'a'; trial]).unwrap();
             assert!(
-                !is_probably_binary(&text),
+                open_text_file(&text).is_some(),
                 "no-null content of length {trial} must be classified text (got binary)"
             );
         }
@@ -845,7 +1090,7 @@ mod tests {
             content[null_at] = 0;
             fs::write(&bin, &content).unwrap();
             assert!(
-                is_probably_binary(&bin),
+                open_text_file(&bin).is_none(),
                 "null at offset {null_at} must classify as binary"
             );
         }
@@ -857,7 +1102,7 @@ mod tests {
         content[BINARY_SNIFF_BYTES + 5] = 0;
         fs::write(&bin_after, &content).unwrap();
         assert!(
-            !is_probably_binary(&bin_after),
+            open_text_file(&bin_after).is_some(),
             "null past the {BINARY_SNIFF_BYTES}-byte sniff window must NOT be detected"
         );
     }
