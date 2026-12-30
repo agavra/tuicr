@@ -15,6 +15,156 @@ fn make_file(path: &str) -> DiffFile {
     }
 }
 
+// Reference implementation from before the ancestor walk.
+fn collapsed_dirs_by_prefix(app: &App, new_files: &[DiffFile]) -> HashSet<String> {
+    let old_files = app.range_diff_files.as_ref().unwrap_or(&app.diff_files);
+    let subtree = |files: &[DiffFile], dir: &str| {
+        files
+            .iter()
+            .filter(|f| !f.is_commit_message && f.display_path().starts_with(dir))
+            .map(|f| {
+                let state = (f.old_path.clone(), f.status, f.content_hash);
+                (f.display_path().clone(), state)
+            })
+            .collect::<HashMap<_, _>>()
+    };
+    app.diff_files
+        .iter()
+        .flat_map(|f| f.display_path().ancestors().skip(1))
+        .filter(|dir| *dir != Path::new(""))
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .filter(|dir| !app.expanded_dirs.contains(dir))
+        .filter(|dir| subtree(old_files, dir) == subtree(new_files, dir))
+        .collect()
+}
+
+fn assert_unchanged_collapsed_dirs(app: &App, new_files: &[DiffFile], expected: &[&str]) {
+    let actual: HashSet<_> = app
+        .unchanged_collapsed_dirs(new_files)
+        .into_iter()
+        .collect();
+    assert_eq!(actual, collapsed_dirs_by_prefix(app, new_files));
+    assert_eq!(actual, expected.iter().map(|dir| dir.to_string()).collect());
+}
+
+#[test]
+fn reload_keeps_collapsed_only_subtrees_with_unchanged_file_identities() {
+    let mut app = app_with(&[
+        "a/nested/keep.rs",
+        "a/keep.rs",
+        "ab/nested/modified.rs",
+        "added/keep.rs",
+        "removed/keep.rs",
+        "removed/gone.rs",
+        "vanished/only.rs",
+        "from/renamed.rs",
+        "to/keep.rs",
+        "status/file.rs",
+        "origin/file.rs",
+        "open/file.rs",
+    ]);
+    app.collapse_all_dirs();
+    app.toggle_directory("open");
+
+    let mut renamed = make_file("to/renamed.rs");
+    renamed.old_path = Some(PathBuf::from("from/renamed.rs"));
+    renamed.status = FileStatus::Renamed;
+    let new_files = [
+        make_file("a/nested/keep.rs"),
+        make_file("a/keep.rs"),
+        DiffFile {
+            content_hash: 1,
+            ..make_file("ab/nested/modified.rs")
+        },
+        make_file("added/keep.rs"),
+        make_file("added/new.rs"),
+        make_file("removed/keep.rs"),
+        make_file("to/keep.rs"),
+        renamed,
+        DiffFile {
+            status: FileStatus::Added,
+            ..make_file("status/file.rs")
+        },
+        DiffFile {
+            old_path: Some(PathBuf::from("other/file.rs")),
+            ..make_file("origin/file.rs")
+        },
+        make_file("open/file.rs"),
+    ];
+    assert_unchanged_collapsed_dirs(&app, &new_files, &["a", "a/nested"]);
+    assert_unchanged_collapsed_dirs(&app, &[], &[]);
+    app.diff_files.clear();
+    assert_unchanged_collapsed_dirs(&app, &new_files, &[]);
+    assert_unchanged_collapsed_dirs(&app, &[], &[]);
+}
+
+#[test]
+fn reload_compares_last_duplicate_in_whole_pr_and_matches_paths_equal_to_the_dir() {
+    let mut app = app_with(&[]);
+    app.expanded_dirs.clear();
+    app.diff_files = vec![
+        DiffFile {
+            content_hash: 1,
+            ..make_file("duplicate/same.rs")
+        },
+        make_file("same/path/file.rs"),
+        make_file("pseudo/message"),
+    ];
+    let duplicate = make_file("duplicate/same.rs");
+    let alias = make_file("duplicate//./same.rs");
+    let ignored = DiffFile {
+        is_commit_message: true,
+        ..make_file("pseudo/message")
+    };
+    app.range_diff_files = Some(vec![
+        DiffFile {
+            content_hash: 2,
+            ..alias.clone()
+        },
+        duplicate.clone(),
+        make_file("same/path/file.rs"),
+        ignored,
+    ]);
+    let mut new_files = vec![
+        DiffFile {
+            content_hash: 3,
+            ..alias
+        },
+        duplicate,
+        make_file("same/path/file.rs"),
+        make_file("same/path"),
+        DiffFile {
+            is_commit_message: true,
+            content_hash: 4,
+            ..make_file("pseudo/message")
+        },
+    ];
+    assert_unchanged_collapsed_dirs(&app, &new_files, &["duplicate", "pseudo"]);
+    new_files.swap(0, 1);
+    assert_unchanged_collapsed_dirs(&app, &new_files, &["pseudo"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn reload_matches_lossy_tree_labels_against_exact_file_paths() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut app = app_with(&["valid/main.rs"]);
+    app.collapse_all_dirs();
+    let path = |bytes| Path::new(std::ffi::OsStr::from_bytes(bytes)).to_path_buf();
+    let invalid_file = DiffFile {
+        new_path: Some(path(b"valid/\xff/nested/\xfe.rs")),
+        ..make_file("unused")
+    };
+    app.diff_files.push(invalid_file);
+    let mut new_files = app.diff_files.clone();
+    new_files[1].new_path = Some(path(b"valid/\xff/nested/\xfd.rs"));
+    assert_unchanged_collapsed_dirs(&app, &new_files, &["valid/�", "valid/�/nested"]);
+
+    new_files.push(make_file("valid/�/nested/new.rs"));
+    assert_unchanged_collapsed_dirs(&app, &new_files, &[]);
+}
+
 fn visible_file_count(app: &App) -> usize {
     app.build_visible_items()
         .iter()

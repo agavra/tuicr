@@ -242,31 +242,55 @@ impl App {
     /// part of the whole-PR diff is the same in `new_files`. Call it before
     /// the reload replaces `diff_files`.
     pub(in crate::app) fn unchanged_collapsed_dirs(&self, new_files: &[DiffFile]) -> Vec<String> {
-        use std::path::Path;
-
-        // A narrowed commit selection shows only part of the PR.
-        let old_files = self.range_diff_files.as_ref().unwrap_or(&self.diff_files);
-        let subtree = |files: &[DiffFile], dir: &str| {
+        fn identities(files: &[DiffFile]) -> HashMap<&Path, (Option<&Path>, FileStatus, u64)> {
             files
                 .iter()
-                .filter(|f| !f.is_commit_message && f.display_path().starts_with(dir))
+                .filter(|f| !f.is_commit_message)
                 .map(|f| {
-                    let state = (f.old_path.clone(), f.status, f.content_hash);
-                    (f.display_path().clone(), state)
+                    let state = (f.old_path.as_deref(), f.status, f.content_hash);
+                    (f.display_path().as_path(), state)
                 })
-                .collect::<HashMap<_, _>>()
-        };
-        let collapsed: HashSet<String> = self
+                .collect()
+        }
+
+        let collapsed: HashSet<_> = self
             .diff_files
             .iter()
             .flat_map(|f| f.display_path().ancestors().skip(1))
             .filter(|dir| *dir != Path::new(""))
-            .map(|dir| dir.to_string_lossy().into_owned())
-            .filter(|dir| !self.expanded_dirs.contains(dir))
+            .map(Path::to_string_lossy)
+            .filter(|dir| !self.expanded_dirs.contains(dir.as_ref()))
             .collect();
+        if collapsed.is_empty() {
+            return Vec::new();
+        }
+
+        // The tree stores lossy labels. Match them as Paths against the
+        // original file paths, as the subtree prefix check did.
+        let mut remaining: HashSet<_> = collapsed
+            .iter()
+            .map(|dir| Path::new(dir.as_ref()))
+            .collect();
+
+        // A narrowed commit selection shows only part of the PR. Compare
+        // the whole diff and keep the last identity for duplicate paths.
+        let old = identities(self.range_diff_files.as_ref().unwrap_or(&self.diff_files));
+        let new = identities(new_files);
+        let changed_paths = old
+            .iter()
+            .filter_map(|(&path, state)| (new.get(path) != Some(state)).then_some(path))
+            .chain(new.keys().copied().filter(|path| !old.contains_key(path)));
+        for path in changed_paths {
+            // Include the path itself: it may have replaced a directory.
+            for ancestor in path.ancestors() {
+                remaining.remove(ancestor);
+            }
+        }
+
         collapsed
-            .into_iter()
-            .filter(|dir| subtree(old_files, dir) == subtree(new_files, dir))
+            .iter()
+            .filter(|dir| remaining.contains(Path::new(dir.as_ref())))
+            .map(ToString::to_string)
             .collect()
     }
 
