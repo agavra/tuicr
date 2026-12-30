@@ -228,33 +228,6 @@ pub fn export_to_clipboard(
     session_slug: Option<&str>,
     diff: &ExportDiff,
 ) -> Result<String> {
-    export_to_clipboard_with(
-        session,
-        diff_source,
-        comment_types,
-        export,
-        remote_threads,
-        session_slug,
-        diff,
-        None,
-        None,
-    )
-    .map(|copy| copy.message("Review"))
-}
-
-/// Export using the configured command and copy order.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn export_to_clipboard_with(
-    session: &ReviewSession,
-    diff_source: &DiffSource,
-    comment_types: &[CommentTypeDefinition],
-    export: &ExportConfig,
-    remote_threads: &[RemoteReviewThread],
-    session_slug: Option<&str>,
-    diff: &ExportDiff,
-    clipboard_override: Option<&[CopyMethod]>,
-    clipboard_command: Option<&str>,
-) -> Result<ClipboardCopy> {
     let content = generate_export_content(
         session,
         diff_source,
@@ -264,7 +237,7 @@ pub(crate) fn export_to_clipboard_with(
         session_slug,
         diff,
     )?;
-    copy_text_to_clipboard_with(&content, clipboard_override, clipboard_command)
+    copy_text_to_clipboard_with(&content, None, None).map(|copy| copy.message("Review"))
 }
 
 /// Write the same review `:clip` copies to `path`, replacing any file there.
@@ -307,12 +280,117 @@ pub(crate) fn copy_text_to_clipboard_with(
     clipboard_command: Option<&str>,
 ) -> Result<ClipboardCopy> {
     copy_with_command(text, clipboard_command, CLIPBOARD_COMMAND_TIMEOUT, |text| {
-        copy_with_method_order(text, clipboard_override)
+        let order = copy_method_order(&ClipboardEnv::detect(), clipboard_override);
+        copy_with_method_order(text, order, None, system_copy, |text| {
+            write_osc52_to_terminal(text, open_terminal)
+        })
     })
 }
 
+/// Copies with a method other than the relay; `None` when it cannot.
+type SystemCopy = fn(CopyMethod, &str) -> Option<&'static str>;
+
+/// A copy made away from the UI thread, waiting for [`BackgroundCopy::finish`].
+pub(crate) struct BackgroundCopy {
+    result: Result<ClipboardCopy>,
+    /// Set when the relay still has to write OSC 52 to the terminal.
+    relay: Option<PendingRelay>,
+}
+
+/// A deferred OSC 52 write, with what to try if it fails.
+pub(crate) struct PendingRelay {
+    text: String,
+    /// The methods configured after the relay.
+    rest: Vec<CopyMethod>,
+    command_failure: Option<String>,
+    system_copy: SystemCopy,
+}
+
+/// What [`BackgroundCopy::finish`] leaves to do.
+pub(crate) enum FinishedCopy {
+    Done(Result<ClipboardCopy>),
+    /// OSC 52 failed. [`RetryCopy::run`] tries the remaining methods, which
+    /// can block, so run it off the UI thread too.
+    Retry(RetryCopy),
+}
+
+pub(crate) struct RetryCopy {
+    relay: PendingRelay,
+    error: TuicrError,
+}
+
+impl BackgroundCopy {
+    /// Write any deferred OSC 52 to `terminal`. Call between frames.
+    pub(crate) fn finish(self, terminal: &mut impl IoWrite) -> FinishedCopy {
+        let Some(relay) = self.relay else {
+            return FinishedCopy::Done(self.result);
+        };
+        match write_osc52(terminal, &relay.text) {
+            Ok(()) => FinishedCopy::Done(self.result),
+            Err(error) => FinishedCopy::Retry(RetryCopy { relay, error }),
+        }
+    }
+}
+
+impl RetryCopy {
+    pub(crate) fn run(self) -> BackgroundCopy {
+        let PendingRelay {
+            text,
+            rest,
+            command_failure,
+            system_copy,
+        } = self.relay;
+        copy_by_methods(text, rest, Some(self.error), command_failure, system_copy)
+    }
+}
+
+/// Like [`copy_text_to_clipboard_with`], but never writes to the terminal.
+pub(crate) fn copy_text_off_thread(
+    text: String,
+    clipboard_override: Option<&[CopyMethod]>,
+    clipboard_command: Option<&str>,
+) -> BackgroundCopy {
+    let command_failure =
+        match try_clipboard_command(&text, clipboard_command, CLIPBOARD_COMMAND_TIMEOUT) {
+            Ok(()) => {
+                return BackgroundCopy {
+                    result: Ok(COPIED_BY_COMMAND),
+                    relay: None,
+                };
+            }
+            Err(failure) => failure,
+        };
+    let order = copy_method_order(&ClipboardEnv::detect(), clipboard_override);
+    copy_by_methods(text, order, None, command_failure, system_copy)
+}
+
+/// Try `order`, stopping at a raw OSC 52 write for the UI thread to make.
+fn copy_by_methods(
+    text: String,
+    order: Vec<CopyMethod>,
+    failure: Option<TuicrError>,
+    command_failure: Option<String>,
+    system_copy: SystemCopy,
+) -> BackgroundCopy {
+    let mut order = order.into_iter();
+    let mut deferred = false;
+    let via = copy_with_method_order(&text, order.by_ref(), failure, system_copy, |_| {
+        deferred = true;
+        Ok(())
+    });
+    BackgroundCopy {
+        result: fallback_outcome(via, command_failure.as_deref()),
+        relay: deferred.then(|| PendingRelay {
+            text,
+            rest: order.collect(),
+            command_failure,
+            system_copy,
+        }),
+    }
+}
+
 /// How long `clipboard_command` may run before it is killed. It bounds how
-/// long a stuck command freezes the TUI.
+/// long a stuck command delays the status line, or quitting.
 pub(crate) const CLIPBOARD_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
 const VIA_TMUX: &str = "tmux load-buffer";
@@ -337,25 +415,27 @@ impl ClipboardCopy {
     }
 }
 
-/// Try `command`, then `fallback` (which returns the method that copied).
-fn copy_with_command(
+const COPIED_BY_COMMAND: ClipboardCopy = ClipboardCopy {
+    via_terminal: false,
+    fallback_warning: None,
+};
+
+/// `Ok` when `command` copied the text. The error holds its failure, or
+/// `None` when no command is configured.
+fn try_clipboard_command(
     text: &str,
     command: Option<&str>,
     timeout: Duration,
-    fallback: impl FnOnce(&str) -> Result<&'static str>,
-) -> Result<ClipboardCopy> {
-    let command = command.filter(|c| !c.trim().is_empty());
-    let failure = match command.map(|command| run_clipboard_command(command, text, timeout)) {
-        Some(Ok(())) => {
-            return Ok(ClipboardCopy {
-                via_terminal: false,
-                fallback_warning: None,
-            });
-        }
-        Some(Err(failure)) => Some(failure),
-        None => None,
-    };
-    let via = fallback(text).map_err(|e| match &failure {
+) -> std::result::Result<(), Option<String>> {
+    match command.filter(|c| !c.trim().is_empty()) {
+        Some(command) => run_clipboard_command(command, text, timeout).map_err(Some),
+        None => Err(None),
+    }
+}
+
+/// The outcome of the fallback methods, after `failure` of `clipboard_command`.
+fn fallback_outcome(via: Result<&'static str>, failure: Option<&str>) -> Result<ClipboardCopy> {
+    let via = via.map_err(|e| match failure {
         Some(failure) => TuicrError::Clipboard(format!("{failure}; fallback failed: {e}")),
         None => e,
     })?;
@@ -365,31 +445,56 @@ fn copy_with_command(
     })
 }
 
+/// Try `command`, then `fallback` (which returns the method that copied).
+fn copy_with_command(
+    text: &str,
+    command: Option<&str>,
+    timeout: Duration,
+    fallback: impl FnOnce(&str) -> Result<&'static str>,
+) -> Result<ClipboardCopy> {
+    match try_clipboard_command(text, command, timeout) {
+        Ok(()) => Ok(COPIED_BY_COMMAND),
+        Err(failure) => fallback_outcome(fallback(text), failure.as_deref()),
+    }
+}
+
 fn copy_with_method_order(
     text: &str,
-    clipboard_override: Option<&[CopyMethod]>,
+    order: impl IntoIterator<Item = CopyMethod>,
+    failure: Option<TuicrError>,
+    system_copy: SystemCopy,
+    mut write_relay: impl FnMut(&str) -> Result<()>,
 ) -> Result<&'static str> {
-    let order = copy_method_order(&ClipboardEnv::detect(), clipboard_override);
-    first_copy_success(order, |method| match method {
-        CopyMethod::Pbcopy => Ok(try_clipboard_cmd("pbcopy", &[], text).then_some("pbcopy")),
-        CopyMethod::SubProcess => Ok(try_copy_via_subprocess(text)),
-        CopyMethod::Arboard => Ok(Clipboard::new()
+    first_copy_success(order, failure, |method| match method {
+        CopyMethod::TerminalRelay => copy_osc52(text, &mut write_relay).map(Some),
+        method => Ok(system_copy(method, text)),
+    })
+}
+
+fn system_copy(method: CopyMethod, text: &str) -> Option<&'static str> {
+    match method {
+        CopyMethod::Pbcopy => {
+            try_clipboard_cmd("pbcopy", &[], text, CLIPBOARD_COMMAND_TIMEOUT).then_some("pbcopy")
+        }
+        CopyMethod::SubProcess => try_copy_via_subprocess(text),
+        CopyMethod::Arboard => Clipboard::new()
             .and_then(|mut cb| cb.set_text(text))
             .is_ok()
-            .then_some("arboard")),
-        CopyMethod::TerminalRelay => copy_osc52(text).map(Some),
-    })
+            .then_some("arboard"),
+        CopyMethod::TerminalRelay => None,
+    }
 }
 
 /// Try each method in `order` until one copies. `attempt` returns the method
 /// that copied, `None` when it is unavailable, or an error. A failure falls
 /// through to the next method (the relay can sit anywhere in a configured
-/// order); the last error is reported when none copies.
+/// order); the last error is reported when none copies. `failure` is one
+/// from an earlier method.
 fn first_copy_success(
-    order: Vec<CopyMethod>,
+    order: impl IntoIterator<Item = CopyMethod>,
+    mut failure: Option<TuicrError>,
     mut attempt: impl FnMut(CopyMethod) -> Result<Option<&'static str>>,
 ) -> Result<&'static str> {
-    let mut failure = None;
     for method in order {
         match attempt(method) {
             Ok(Some(via)) => return Ok(via),
@@ -409,27 +514,48 @@ fn run_clipboard_command(
     text: &str,
     timeout: Duration,
 ) -> std::result::Result<(), String> {
-    use std::process::{Command, Stdio};
     let (shell, flag) = if cfg!(windows) {
         ("cmd", "/C")
     } else {
         ("sh", "-c")
     };
-    let mut cmd = Command::new(shell);
-    cmd.args([flag, command])
-        .stdin(Stdio::piped())
+    let mut cmd = std::process::Command::new(shell);
+    cmd.args([flag, command]);
+    run_with_stdin(cmd, text, timeout).map_err(|failure| match failure {
+        RunFailure::Spawn(e) => format!("clipboard_command could not start ({e})"),
+        RunFailure::Wait(e) => format!("clipboard_command failed ({e})"),
+        RunFailure::Exit(status) => format!("clipboard_command failed ({status})"),
+        RunFailure::Unread => "clipboard_command did not read all copied text".to_string(),
+        RunFailure::TimedOut => format!("clipboard_command timed out after {timeout:?}"),
+    })
+}
+
+enum RunFailure {
+    Spawn(std::io::Error),
+    Wait(std::io::Error),
+    Exit(std::process::ExitStatus),
+    /// The child exited 0 without reading all of its stdin.
+    Unread,
+    TimedOut,
+}
+
+/// Run a clipboard helper with `text` on stdin, killing it after `timeout`.
+fn run_with_stdin(
+    mut cmd: std::process::Command,
+    text: &str,
+    timeout: Duration,
+) -> std::result::Result<(), RunFailure> {
+    use std::process::Stdio;
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // Own process group, so a timeout also kills what the shell started.
+    // Own process group, so a timeout also kills what the child started.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("clipboard_command could not start ({e})"))?;
+    let mut child = cmd.spawn().map_err(RunFailure::Spawn)?;
     let deadline = Instant::now() + timeout;
-    let timed_out = || format!("clipboard_command timed out after {timeout:?}");
 
-    // Written from a thread so a command that never reads cannot outlast the
+    // Written from a thread so a child that never reads cannot outlast the
     // timeout. A stdin holder that escapes the group (Windows, setsid) leaves
     // this detached thread blocked until it exits: at most one per copy.
     let (written_tx, written_rx) = std::sync::mpsc::channel();
@@ -451,21 +577,21 @@ fn run_clipboard_command(
             waited => {
                 kill_and_reap(&mut child);
                 return Err(match waited {
-                    Err(e) => format!("clipboard_command failed ({e})"),
-                    _ => timed_out(),
+                    Err(e) => RunFailure::Wait(e),
+                    _ => RunFailure::TimedOut,
                 });
             }
         }
     };
     if !status.success() {
-        return Err(format!("clipboard_command failed ({status})"));
+        return Err(RunFailure::Exit(status));
     }
     // The child is reaped and its group id may be reused, so signal nothing.
     let remaining = deadline.saturating_duration_since(Instant::now());
     match written_rx.recv_timeout(remaining.max(Duration::from_millis(50))) {
         Ok(true) => Ok(()),
-        Ok(false) => Err("clipboard_command did not read all copied text".to_string()),
-        Err(_) => Err(timed_out()),
+        Ok(false) => Err(RunFailure::Unread),
+        Err(_) => Err(RunFailure::TimedOut),
     }
 }
 
@@ -492,9 +618,10 @@ fn try_copy_via_subprocess(text: &str) -> Option<&'static str> {
     }
     let session = session.unwrap();
     if session == "wayland" {
-        try_clipboard_cmd("wl-copy", &[], text).then_some("wl-copy")
+        try_clipboard_cmd("wl-copy", &[], text, CLIPBOARD_COMMAND_TIMEOUT).then_some("wl-copy")
     } else if session == "x11" {
-        try_clipboard_cmd("xclip", &["-selection", "clipboard"], text).then_some("xclip")
+        let args = ["-selection", "clipboard"];
+        try_clipboard_cmd("xclip", &args, text, CLIPBOARD_COMMAND_TIMEOUT).then_some("xclip")
     } else {
         // Session type unsupported
         None
@@ -503,32 +630,21 @@ fn try_copy_via_subprocess(text: &str) -> Option<&'static str> {
 
 /// Try copying via a CLI tool that forks into the background and holds
 /// clipboard ownership beyond tuicr's process lifetime. Returns true on success.
-fn try_clipboard_cmd(program: &str, args: &[&str], text: &str) -> bool {
-    use std::process::{Command, Stdio};
-    let Ok(mut child) = Command::new(program)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let written = child
-        .stdin
-        .take()
-        .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
-    matches!(child.wait(), Ok(s) if s.success()) && written
+fn try_clipboard_cmd(program: &str, args: &[&str], text: &str, timeout: Duration) -> bool {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    run_with_stdin(cmd, text, timeout).is_ok()
 }
 
 /// Copy text to clipboard using OSC 52 escape sequence.
 /// In tmux, raw OSC 52 is intercepted and may not reach the outer terminal.
 /// We use `tmux load-buffer -w` which tells tmux to handle the clipboard copy itself.
-fn copy_osc52(text: &str) -> Result<&'static str> {
+/// `write` sends the raw escape when tmux is not there to take the text.
+fn copy_osc52(text: &str, write: impl FnOnce(&str) -> Result<()>) -> Result<&'static str> {
     if std::env::var("TMUX").is_ok() {
         copy_via_tmux(text).map(|()| VIA_TMUX)
     } else {
-        write_osc52_to_terminal(text, open_terminal).map(|()| VIA_OSC52)
+        write(text).map(|()| VIA_OSC52)
     }
 }
 
@@ -577,33 +693,19 @@ fn write_osc52_to_terminal(
 /// the display server directly. See `copy_method_order`; the relay is the
 /// fallback and the preferred path only for SSH.
 fn copy_via_tmux(text: &str) -> Result<()> {
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new("tmux")
-        .args(["load-buffer", "-w", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| TuicrError::Clipboard(format!("Failed to run tmux: {e}")))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(text.as_bytes())
-            .map_err(|e| TuicrError::Clipboard(format!("Failed to write to tmux: {e}")))?;
-    }
-
-    let status = child
-        .wait()
-        .map_err(|e| TuicrError::Clipboard(format!("tmux load-buffer failed: {e}")))?;
-
-    if !status.success() {
-        return Err(TuicrError::Clipboard(
-            "tmux load-buffer exited with error".to_string(),
-        ));
-    }
-
-    Ok(())
+    let mut cmd = std::process::Command::new("tmux");
+    cmd.args(["load-buffer", "-w", "-"]);
+    run_with_stdin(cmd, text, CLIPBOARD_COMMAND_TIMEOUT).map_err(|failure| {
+        TuicrError::Clipboard(match failure {
+            RunFailure::Spawn(e) => format!("Failed to run tmux: {e}"),
+            RunFailure::Wait(e) => format!("tmux load-buffer failed: {e}"),
+            RunFailure::Exit(_) => "tmux load-buffer exited with error".to_string(),
+            RunFailure::Unread => "Failed to write to tmux".to_string(),
+            RunFailure::TimedOut => {
+                format!("tmux load-buffer timed out after {CLIPBOARD_COMMAND_TIMEOUT:?}")
+            }
+        })
+    })
 }
 
 /// Write the OSC 52 clipboard escape sequence to `writer`.
@@ -3269,7 +3371,7 @@ mod tests {
         let mut tried = Vec::new();
 
         // when
-        let via = first_copy_success(order, |method| {
+        let via = first_copy_success(order, None, |method| {
             tried.push(method);
             match method {
                 CopyMethod::TerminalRelay => Err(relay_failure()),
@@ -3288,7 +3390,7 @@ mod tests {
         let order = vec![CopyMethod::TerminalRelay, CopyMethod::Arboard];
 
         // when
-        let err = first_copy_success(order, |method| match method {
+        let err = first_copy_success(order, None, |method| match method {
             CopyMethod::TerminalRelay => Err(relay_failure()),
             _ => Ok(None),
         })
@@ -3296,6 +3398,82 @@ mod tests {
 
         // then
         assert_eq!(err.to_string(), relay_failure().to_string());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_fallback_clipboard_tool_is_killed_after_the_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = format!("echo $$ > '{}'; exec sleep 60", pid_file.display());
+        let started = Instant::now();
+
+        let copied = try_clipboard_cmd("sh", &["-c", &script], "text", TEST_TIMEOUT);
+
+        assert!(!copied);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // SAFETY: signal 0 only checks that the process exists.
+        let alive = unsafe { libc::kill(read_pid(&pid_file), 0) };
+        assert_eq!(alive, -1, "the helper was not killed and reaped");
+    }
+
+    struct BrokenTerminal;
+
+    impl IoWrite for BrokenTerminal {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A background copy whose next method is the OSC 52 write, then `rest`.
+    fn pending_relay(rest: Vec<CopyMethod>) -> BackgroundCopy {
+        BackgroundCopy {
+            result: Ok(ClipboardCopy {
+                via_terminal: true,
+                fallback_warning: None,
+            }),
+            relay: Some(PendingRelay {
+                text: "text".to_string(),
+                rest,
+                command_failure: Some("command failed".to_string()),
+                system_copy: |method, _| (method == CopyMethod::Pbcopy).then_some("pbcopy"),
+            }),
+        }
+    }
+
+    fn retry_after_broken_terminal(copy: BackgroundCopy) -> Result<ClipboardCopy> {
+        let FinishedCopy::Retry(retry) = copy.finish(&mut BrokenTerminal) else {
+            panic!("a failed OSC 52 write must be retried");
+        };
+        match retry.run().finish(&mut BrokenTerminal) {
+            FinishedCopy::Done(result) => result,
+            FinishedCopy::Retry(_) => panic!("nothing is left to retry"),
+        }
+    }
+
+    #[test]
+    fn clipboard_tries_the_methods_after_a_failed_osc52_write() {
+        let copy = retry_after_broken_terminal(pending_relay(vec![CopyMethod::Pbcopy])).unwrap();
+
+        assert!(!copy.via_terminal);
+        assert_eq!(
+            copy.fallback_warning.as_deref(),
+            Some("command failed; copied via pbcopy")
+        );
+    }
+
+    #[test]
+    fn clipboard_reports_a_failed_osc52_write_when_no_later_method_copies() {
+        let error = retry_after_broken_terminal(pending_relay(vec![CopyMethod::Arboard]))
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("command failed; fallback failed"), "{error}");
+        assert!(error.contains("Failed to write OSC 52"), "{error}");
     }
 
     #[test]

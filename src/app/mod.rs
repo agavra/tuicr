@@ -32,6 +32,7 @@ use crate::vcs::{
     gap_before_hunk, last_new_line_before, last_old_line_before, offset_after_hunk,
 };
 use crate::word_diff::ChangedRanges;
+pub(crate) use clipboard::CopyStatus;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
@@ -1640,6 +1641,8 @@ pub struct App {
     pub pending_stdout_output: Option<String>,
     /// Warning raised as the TUI quits, printed to stderr after teardown.
     pub pending_exit_warning: Option<String>,
+    /// Interactive copies still running or waiting.
+    pub(crate) clipboard_jobs: clipboard::ClipboardJobs,
     /// Calculated screen position for comment input cursor (col, row) for IME positioning.
     /// Set during render when in Comment mode, None otherwise.
     pub comment_cursor_screen_pos: Option<(u16, u16)>,
@@ -2360,6 +2363,7 @@ impl AppStartupOptions<'_> {
 }
 
 mod annotations;
+mod clipboard;
 mod coloring;
 mod comment_vim;
 mod comments;

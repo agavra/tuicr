@@ -612,6 +612,14 @@ fn should_copy_the_selection_on_y_in_a_visual_selection() {
     press(&mut app, "y");
 
     assert_eq!(app.input_mode, InputMode::Normal);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !app.poll_clipboard_copies(&mut std::io::sink()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the copy never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let copied = app.message.as_ref().map(|message| message.content.as_str());
     assert_eq!(copied.map(|text| text.starts_with("Copied ")), Some(true));
 }

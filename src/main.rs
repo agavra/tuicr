@@ -571,6 +571,7 @@ fn main() -> anyhow::Result<()> {
         needs_redraw |= app.poll_persisted_session_changes();
         needs_redraw |= app.poll_active_session_heartbeat();
         needs_redraw |= app.poll_diff_watch_changes();
+        needs_redraw |= app.poll_clipboard_copies(terminal.backend_mut());
         needs_redraw |= pr_pending;
 
         if needs_redraw {
@@ -676,6 +677,9 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
+    // While the TUI still owns the terminal: a copy still running must land,
+    // and may write OSC 52 or add an exit warning.
+    app.flush_clipboard_copies(terminal.backend_mut());
     terminal.restore()?;
 
     if let Err(e) = app.cleanup_empty_ephemeral_sessions() {
