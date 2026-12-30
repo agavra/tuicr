@@ -1243,6 +1243,8 @@ impl App {
                     Err(TuicrError::NoChanges) => Vec::new(),
                     Err(e) => return Err(e),
                 };
+                // A revision ID can still refer to the same change after an amend.
+                self.invalidate_local_line_counts();
                 if cacheable {
                     self.commit_diff_cache.insert((start, end), fetched.clone());
                 }

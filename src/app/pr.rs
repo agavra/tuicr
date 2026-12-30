@@ -837,6 +837,7 @@ impl App {
         self.sort_files_by_directory(true);
         self.expand_all_dirs();
         self.collapse_dirs(&collapsed);
+        self.clear_failed_pr_line_counts();
         self.rebuild_annotations();
     }
 

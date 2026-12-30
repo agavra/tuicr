@@ -30,6 +30,12 @@ impl App {
         self.file_line_count_cache.clear();
     }
 
+    pub(super) fn clear_failed_pr_line_counts(&mut self) {
+        for counts in self.line_counts.revisions.values_mut() {
+            counts.retain(|_, count| count.is_some());
+        }
+    }
+
     /// Fill the current view's index lookup from the revision/path cache.
     /// PR misses are handed to a worker in bounded batches. Only one batch
     /// for the current PR can be in flight, and each new batch uses the diff
@@ -142,7 +148,7 @@ impl App {
     }
 
     /// Apply a completed PR batch on the main thread. EOF rows can shift the
-    /// cursor even if the user's file did not change.
+    /// cursor and viewport even if the user's file did not change.
     pub fn poll_pr_line_counts(&mut self) -> bool {
         // Visual selections hold annotation indices. Leave the diff stable
         // until the user finishes the selection.
@@ -179,17 +185,23 @@ impl App {
         }
         let previous = std::mem::take(&mut self.line_annotations);
         let cursor = self.diff_state.cursor_line;
+        let scroll = self.diff_state.scroll_offset;
         self.rebuild_annotations();
-        // Existing rows are a subsequence of the rebuilt annotations. Walk
-        // the prefix in order so duplicate spacing and comment rows keep
-        // their original position relative to the cursor.
+        // Match existing rows in order, including duplicate spacing and comment
+        // rows. An expander between the viewport top and the cursor can move
+        // the cursor without moving the top.
         let mut current = self.line_annotations.iter().enumerate();
         let mut target = cursor;
-        for row in previous.iter().take(cursor + 1) {
+        for (old_idx, row) in previous.iter().enumerate().take(cursor.max(scroll) + 1) {
             let Some((idx, _)) = current.find(|(_, candidate)| *candidate == row) else {
                 break;
             };
-            target = idx;
+            if old_idx == scroll {
+                self.diff_state.scroll_offset = idx;
+            }
+            if old_idx <= cursor {
+                target = idx;
+            }
         }
         if target != cursor {
             self.move_cursor_to_annotation(target);
@@ -1039,5 +1051,95 @@ mod tests {
         assert!(tx.send(vec![Some(99)]).is_err());
         assert!(!app.poll_pr_line_counts());
         assert!(app.file_line_count_cache.is_empty());
+    }
+
+    #[test]
+    fn pr_line_count_above_the_viewport_keeps_scroll_anchored() {
+        let above = make_file_with_hunks("a.rs", vec![make_hunk(1, 4)]);
+        let path = above.display_path().clone();
+        let visible = make_file_with_hunks("b.rs", vec![make_hunk(1, 8)]);
+        let mut app = build_app_with_files(vec![above, visible], 8);
+        app.diff_source = DiffSource::PullRequest(Box::new(pr_source("head")));
+        app.rebuild_annotations();
+
+        let top = app.hunk_header_line(1, 0).unwrap();
+        let top_row = app.line_annotations[top].clone();
+        let cursor_row = app.line_annotations[top + 2].clone();
+        app.diff_state.viewport_height = 6;
+        app.diff_state.scroll_offset = top;
+        app.diff_state.cursor_line = top + 2;
+
+        let (tx, rx) = mpsc::channel();
+        app.line_counts.pending = Some(PrLineCountBatch {
+            revision: "head".into(),
+            paths: vec![path],
+            rx,
+        });
+        tx.send(vec![Some(10)]).unwrap();
+        assert!(app.poll_pr_line_counts());
+        assert_eq!(app.line_annotations[app.diff_state.cursor_line], cursor_row);
+        assert_eq!(
+            app.line_annotations[app.diff_state.scroll_offset], top_row,
+            "the top of the viewport must stay on the same row"
+        );
+    }
+
+    #[test]
+    fn same_head_pr_reload_retries_failed_line_counts_and_keeps_successes() {
+        let files = vec![
+            make_file_with_hunks("known.rs", vec![make_hunk(1, 4)]),
+            make_file_with_hunks("missing.rs", vec![make_hunk(1, 4)]),
+        ];
+        let mut app = build_app_with_files(files.clone(), 4);
+        let pr = pr_source("head");
+        let details = crate::forge::traits::PullRequestDetails {
+            repository: pr.key.repository.clone(),
+            number: pr.key.number,
+            title: pr.title.clone(),
+            url: pr.url.clone(),
+            state: pr.state.clone(),
+            is_draft: false,
+            author: None,
+            head_ref_name: pr.head_ref_name.clone(),
+            base_ref_name: pr.base_ref_name.clone(),
+            head_sha: pr.key.head_sha.clone(),
+            base_sha: pr.base_sha.clone(),
+            body: String::new(),
+            updated_at: None,
+            closed: false,
+            merged_at: None,
+            diff_start_sha: None,
+        };
+        let key = pr.key.clone();
+        app.diff_source = DiffSource::PullRequest(Box::new(pr));
+        app.rebuild_annotations();
+        for revision in ["head", "older"] {
+            app.line_counts.revisions.insert(
+                Some(revision.into()),
+                HashMap::from([
+                    (PathBuf::from("known.rs"), Some(10)),
+                    (PathBuf::from("missing.rs"), None),
+                ]),
+            );
+        }
+
+        app.apply_same_head_pr_reload(crate::forge::pr_open::OpenedPullRequest {
+            pr_info: crate::forge::traits::PullRequestInfo::from_details(details.clone()),
+            details,
+            diff_files: files,
+            session: app.session.clone(),
+            key,
+            commits: Vec::new(),
+            review_metadata: Default::default(),
+        });
+
+        assert_eq!(app.file_line_count_cache.get(&0), Some(&10));
+        for revision in ["head", "older"] {
+            assert_eq!(
+                app.line_counts.revisions[&Some(revision.into())],
+                HashMap::from([(PathBuf::from("known.rs"), Some(10))]),
+                "same-head reload must evict failed EOF reads for {revision}"
+            );
+        }
     }
 }
