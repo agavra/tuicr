@@ -498,8 +498,14 @@ pub fn syntaxes_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("syntaxes"))
 }
 
-fn config_path_env_parts() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
+fn config_path_env_parts() -> (
+    Option<PathBuf>,
+    Option<PathBuf>,
+    Option<PathBuf>,
+    Option<PathBuf>,
+) {
     (
+        std::env::var_os("TUICR_CONFIG_DIR").map(PathBuf::from),
         std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),
         std::env::var_os("APPDATA").map(PathBuf::from),
@@ -507,33 +513,42 @@ fn config_path_env_parts() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>
 }
 
 fn config_dir() -> Result<PathBuf> {
-    let (xdg_config_home, home, appdata) = config_path_env_parts();
-    config_dir_from_parts(xdg_config_home, home, appdata)
+    let (tuicr_config_dir, xdg_config_home, home, appdata) = config_path_env_parts();
+    config_dir_from_parts(tuicr_config_dir, xdg_config_home, home, appdata)
 }
 
 #[cfg(test)]
 fn config_path_from_parts(
+    tuicr_config_dir: Option<PathBuf>,
     xdg_config_home: Option<PathBuf>,
     home: Option<PathBuf>,
-    _appdata: Option<PathBuf>,
+    appdata: Option<PathBuf>,
 ) -> Result<PathBuf> {
-    Ok(config_dir_from_parts(xdg_config_home, home, _appdata)?.join("config.toml"))
+    let dir = config_dir_from_parts(tuicr_config_dir, xdg_config_home, home, appdata)?;
+    Ok(dir.join("config.toml"))
 }
 
 #[cfg(test)]
 fn themes_dir_from_parts(
+    tuicr_config_dir: Option<PathBuf>,
     xdg_config_home: Option<PathBuf>,
     home: Option<PathBuf>,
-    _appdata: Option<PathBuf>,
+    appdata: Option<PathBuf>,
 ) -> Result<PathBuf> {
-    config_dir_from_parts(xdg_config_home, home, _appdata).map(|dir| dir.join("themes"))
+    let dir = config_dir_from_parts(tuicr_config_dir, xdg_config_home, home, appdata)?;
+    Ok(dir.join("themes"))
 }
 
 fn config_dir_from_parts(
+    tuicr_config_dir: Option<PathBuf>,
     _xdg_config_home: Option<PathBuf>,
     _home: Option<PathBuf>,
     _appdata: Option<PathBuf>,
 ) -> Result<PathBuf> {
+    if let Some(dir) = tuicr_config_dir.filter(|p| !p.as_os_str().is_empty()) {
+        return Ok(dir);
+    }
+
     #[cfg(windows)]
     {
         let base = _appdata
@@ -3725,23 +3740,47 @@ collapse = "yes"
 
     // config path resolution
 
-    #[cfg(not(windows))]
     #[test]
-    fn should_use_xdg_config_home_when_set() {
+    fn should_use_tuicr_config_dir_for_config_over_platform_defaults() {
         let path = config_path_from_parts(
-            Some(PathBuf::from("/tmp/xdg-config")),
-            Some(PathBuf::from("/tmp/home")),
-            None,
+            Some(PathBuf::from("custom")),
+            Some(PathBuf::from("xdg")),
+            Some(PathBuf::from("home")),
+            Some(PathBuf::from("appdata")),
         )
         .expect("config path should resolve");
 
-        assert_eq!(path, PathBuf::from("/tmp/xdg-config/tuicr/config.toml"));
+        assert_eq!(path, Path::new("custom").join("config.toml"));
+    }
+
+    #[test]
+    fn should_use_tuicr_config_dir_for_themes_without_platform_defaults() {
+        let path = themes_dir_from_parts(Some(PathBuf::from("custom")), None, None, None)
+            .expect("themes dir should resolve");
+
+        assert_eq!(path, Path::new("custom").join("themes"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn should_use_xdg_config_home_when_set() {
+        for config_dir in [None, Some(PathBuf::new())] {
+            let path = config_path_from_parts(
+                config_dir,
+                Some(PathBuf::from("/tmp/xdg-config")),
+                Some(PathBuf::from("/tmp/home")),
+                None,
+            )
+            .expect("config path should resolve");
+
+            assert_eq!(path, PathBuf::from("/tmp/xdg-config/tuicr/config.toml"));
+        }
     }
 
     #[cfg(not(windows))]
     #[test]
     fn should_fallback_to_home_dot_config_when_xdg_unset() {
-        let path = config_path_from_parts(None, Some(PathBuf::from("/home/tester")), None)
+        let path = config_path_from_parts(None, None, Some(PathBuf::from("/home/tester")), None)
             .expect("config path should resolve");
 
         assert_eq!(
@@ -3754,6 +3793,7 @@ collapse = "yes"
     #[test]
     fn should_ignore_empty_xdg_config_home() {
         let path = config_path_from_parts(
+            None,
             Some(PathBuf::from("")),
             Some(PathBuf::from("/home/tester")),
             None,
@@ -3770,6 +3810,7 @@ collapse = "yes"
     #[test]
     fn should_append_tuicr_config_toml_suffix() {
         let path = config_path_from_parts(
+            None,
             Some(PathBuf::from("/tmp/xdg-config")),
             Some(PathBuf::from("/tmp/home")),
             None,
@@ -3783,6 +3824,7 @@ collapse = "yes"
     #[test]
     fn should_use_xdg_themes_dir_when_set() {
         let path = themes_dir_from_parts(
+            None,
             Some(PathBuf::from("/tmp/xdg-config")),
             Some(PathBuf::from("/tmp/home")),
             None,
@@ -3795,32 +3837,39 @@ collapse = "yes"
     #[cfg(not(windows))]
     #[test]
     fn should_fallback_to_home_dot_config_themes_dir_when_xdg_unset() {
-        let path = themes_dir_from_parts(None, Some(PathBuf::from("/home/tester")), None)
-            .expect("themes dir should resolve");
+        for config_dir in [None, Some(PathBuf::new())] {
+            let path =
+                themes_dir_from_parts(config_dir, None, Some(PathBuf::from("/home/tester")), None)
+                    .expect("themes dir should resolve");
 
-        assert_eq!(path, PathBuf::from("/home/tester/.config/tuicr/themes"));
+            assert_eq!(path, PathBuf::from("/home/tester/.config/tuicr/themes"));
+        }
     }
 
     #[cfg(windows)]
     #[test]
     fn should_use_windows_appdata_base_dir() {
-        let path = config_path_from_parts(
-            Some(PathBuf::from(r"C:\xdg\ignored")),
-            Some(PathBuf::from(r"C:\Users\tester")),
-            Some(PathBuf::from(r"C:\Users\tester\AppData\Roaming")),
-        )
-        .expect("config path should resolve");
+        for config_dir in [None, Some(PathBuf::new())] {
+            let path = config_path_from_parts(
+                config_dir,
+                Some(PathBuf::from(r"C:\xdg\ignored")),
+                Some(PathBuf::from(r"C:\Users\tester")),
+                Some(PathBuf::from(r"C:\Users\tester\AppData\Roaming")),
+            )
+            .expect("config path should resolve");
 
-        assert_eq!(
-            path,
-            PathBuf::from(r"C:\Users\tester\AppData\Roaming\tuicr\config.toml")
-        );
+            assert_eq!(
+                path,
+                PathBuf::from(r"C:\Users\tester\AppData\Roaming\tuicr\config.toml")
+            );
+        }
     }
 
     #[cfg(windows)]
     #[test]
     fn should_use_windows_appdata_themes_dir() {
         let path = themes_dir_from_parts(
+            None,
             Some(PathBuf::from(r"C:\xdg\ignored")),
             Some(PathBuf::from(r"C:\Users\tester")),
             Some(PathBuf::from(r"C:\Users\tester\AppData\Roaming")),
