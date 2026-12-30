@@ -17,8 +17,7 @@ use crate::input::{
 };
 use crate::model::{ClearScope, LineSide};
 use crate::output::{
-    copy_text_to_clipboard_with, export_to_file, generate_export_content, has_exportable_comments,
-    has_exported_local_comments,
+    export_to_file, generate_export_content, has_exportable_comments, has_exported_local_comments,
 };
 use crate::text_edit::{
     delete_char_before, delete_word_after, delete_word_before, next_char_boundary,
@@ -778,12 +777,7 @@ fn export_review(app: &mut App, quitting: bool) -> bool {
         app.start_copy(content, CopyStatus::Review);
     } else {
         // Synchronous: nothing may be left pending when the process exits.
-        app.supersede_clipboard_copies();
-        match copy_text_to_clipboard_with(
-            &content,
-            app.clipboard_override.as_deref(),
-            app.clipboard_command.as_deref(),
-        ) {
+        match app.copy_before_quit(&content) {
             Ok(copy) => app.pending_exit_warning = copy.fallback_warning,
             Err(e) => {
                 app.set_warning(format!("{e}"));

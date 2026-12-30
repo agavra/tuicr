@@ -570,7 +570,7 @@ fn main() -> anyhow::Result<()> {
         needs_redraw |= app.poll_persisted_session_changes();
         needs_redraw |= app.poll_active_session_heartbeat();
         needs_redraw |= app.poll_diff_watch_changes();
-        needs_redraw |= app.poll_clipboard_copies();
+        needs_redraw |= app.poll_clipboard_copies(terminal.backend_mut());
         needs_redraw |= pr_pending;
 
         if needs_redraw {
@@ -676,6 +676,9 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
+    // While the TUI still owns the terminal: a copy still running must land,
+    // and may write OSC 52 or add an exit warning.
+    app.flush_clipboard_copies(terminal.backend_mut());
     terminal.restore()?;
 
     if let Err(e) = app.cleanup_empty_ephemeral_sessions() {
@@ -684,9 +687,6 @@ fn main() -> anyhow::Result<()> {
     if let Err(e) = app.clear_active_session_marker() {
         eprintln!("Warning: failed to clear active review session marker: {e}");
     }
-    // Before the exit warning and the `--stdout` export: a copy still running
-    // must land, and may add a warning or write OSC 52.
-    app.flush_clipboard_copies();
     if let Some(warning) = &app.pending_exit_warning {
         eprintln!("Warning: {warning}");
     }
