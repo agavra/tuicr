@@ -1,9 +1,12 @@
+use crate::app::tests::render_perf_tests::file;
 use crate::app::*;
 use crate::handler::handle_theme_picker_action;
 use crate::input::Action;
 use crate::model::{DiffFile, DiffHunk, DiffLine, FileStatus, LineOrigin};
 use crate::vcs::traits::{VcsBackend, VcsInfo, VcsType};
+use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Style};
+use ratatui::{Terminal, backend::TestBackend};
 use std::path::PathBuf;
 
 struct StubVcs(VcsInfo);
@@ -384,81 +387,202 @@ fn list_scrolls_to_keep_selection_visible_in_a_short_viewport() {
     assert!(app.theme_picker.list_state.offset() > 0);
 }
 
-// ---- rehighlight scoping (foreground colors during preview/confirm/cancel) ----
-
 const MARKER_BG: Color = Color::Rgb(1, 2, 3);
 
+fn render(app: &mut App) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+    terminal
+        .draw(|frame| crate::ui::render(frame, app))
+        .expect("draw");
+    terminal.backend().buffer().clone()
+}
+
 #[test]
-fn preview_rehighlights_only_the_currently_visible_file() {
-    let mut app = app_with_files(vec![
-        diff_file_with_marker_bg("a.rs", MARKER_BG),
-        diff_file_with_marker_bg("b.rs", MARKER_BG),
-    ]);
-    app.diff_state.current_file_idx = 0;
+fn runtime_theme_matches_eager_rendering_when_jumping_between_files() {
+    let files: Vec<_> = (0..8).map(|n| file(&format!("f{n}.rs"), 40)).collect();
+    for mode in [DiffViewMode::Unified, DiffViewMode::SideBySide] {
+        let mut app = app_with_files(files.clone());
+        let mut eager = app_with_files(files.clone());
+        app.diff_view_mode = mode;
+        eager.diff_view_mode = mode;
+        app.rebuild_annotations();
+        eager.rebuild_annotations();
+        render(&mut app); // Populate the viewport's visited-hunk and word-diff caches.
+
+        assert!(app.apply_theme("light"));
+        assert!(
+            app.diff_files[7].hunks[0].lines[0]
+                .highlighted_spans
+                .is_none(),
+            "the theme change eagerly recolored a distant file"
+        );
+        eager.theme = Theme::light();
+        eager.message = app.message.clone();
+        for file in &mut eager.diff_files {
+            eager
+                .theme
+                .syntax_highlighter()
+                .rehighlight_file_in_place(file);
+        }
+
+        for idx in [0, 7] {
+            app.jump_to_file(idx);
+            eager.jump_to_file(idx);
+            assert_eq!(render(&mut app), render(&mut eager), "{mode:?}, file {idx}");
+        }
+    }
+}
+
+#[test]
+fn runtime_theme_updates_expanded_context_and_word_emphasis() {
+    let mut file = diff_file_with_marker_bg("a.rs", MARKER_BG);
+    let hunk = &mut file.hunks[0];
+    hunk.header = "@@ -2,1 +2,1 @@".into();
+    hunk.old_start = 2;
+    hunk.old_count = 1;
+    hunk.new_start = 2;
+    hunk.lines[0].new_lineno = Some(2);
+    hunk.lines.insert(
+        0,
+        DiffLine {
+            origin: LineOrigin::Deletion,
+            content: "let x = 7;".into(),
+            old_lineno: Some(2),
+            new_lineno: None,
+            raw_content: None,
+            highlighted_spans: None,
+            stage: None,
+        },
+    );
+    file.content_hash = DiffFile::compute_content_hash(&file.hunks);
+
+    for mode in [DiffViewMode::Unified, DiffViewMode::SideBySide] {
+        let mut app = app_with_files(vec![file.clone()]);
+        app.diff_view_mode = mode;
+        app.expanded_bottom.insert(
+            GapId {
+                file_idx: 0,
+                hunk_idx: 0,
+            },
+            vec![DiffLine {
+                origin: LineOrigin::Context,
+                content: "// § Expanded context".into(),
+                old_lineno: Some(1),
+                new_lineno: Some(1),
+                raw_content: None,
+                highlighted_spans: None,
+                stage: None,
+            }],
+        );
+        app.rebuild_annotations();
+        render(&mut app);
+
+        assert!(app.apply_theme("light"));
+        let buffer = render(&mut app);
+        let context = buffer
+            .content
+            .iter()
+            .find(|cell| cell.symbol() == "§")
+            .unwrap();
+        assert_eq!(context.fg, app.theme.expanded_context_fg, "{mode:?}");
+        let changed_word = buffer
+            .content
+            .iter()
+            .find(|cell| cell.symbol() == "7")
+            .unwrap();
+        let emphasis =
+            crate::ui::styles::word_emphasis_style(&app.theme, LineOrigin::Deletion, true);
+        assert_eq!(Some(changed_word.bg), emphasis.bg, "{mode:?}");
+    }
+}
+
+#[test]
+fn picker_preview_and_escape_recolor_syntax() {
+    let mut app = app_with_files(vec![diff_file_with_marker_bg("a.rs", MARKER_BG)]);
+    let highlighter = app.theme.syntax_highlighter();
+    highlighter.rehighlight_file_in_place(&mut app.diff_files[0]);
+    let original = render(&mut app);
+    let original_add_bg = app.theme.syntax_add_bg;
     app.enter_theme_picker_mode();
 
-    // Move to a different built-in theme; "light" is index 1, right after "dark".
     handle_theme_picker_action(&mut app, Action::CursorDown(1));
-    assert_eq!(app.theme_picker.selected_name(), Some("light"));
-
-    // The visible file (index 0) was rehighlighted under the new theme, so
-    // its marker background is gone, replaced by "light"'s real syntax_add_bg.
-    assert_ne!(addition_bg(&app.diff_files[0]), Some(MARKER_BG));
+    assert_ne!(app.theme.syntax_add_bg, original_add_bg);
+    assert_eq!(
+        addition_bg(&app.diff_files[0]),
+        None,
+        "preview recolored eagerly"
+    );
+    render(&mut app);
     assert_eq!(
         addition_bg(&app.diff_files[0]),
         Some(app.theme.syntax_add_bg)
     );
 
-    // The other file was never on screen, so its cached spans are left
-    // exactly as they were -- proportional-to-visible-file scoping, not a
-    // full-diff rehighlight, is what keeps scrubbing cheap.
-    assert_eq!(addition_bg(&app.diff_files[1]), Some(MARKER_BG));
+    handle_theme_picker_action(&mut app, Action::ExitMode);
+    assert_eq!(render(&mut app), original);
+    assert_eq!(addition_bg(&app.diff_files[0]), Some(original_add_bg));
 }
 
 #[test]
-fn esc_reverts_the_rehighlighted_file_back_to_the_original_theme() {
-    let mut app = app_with_files(vec![diff_file_with_marker_bg("a.rs", MARKER_BG)]);
-    app.diff_state.current_file_idx = 0;
-    let original_syntax_add_bg = app.theme.syntax_add_bg;
-    app.enter_theme_picker_mode();
+fn runtime_theme_keeps_container_syntax_spans() {
+    let mut app = app_with_files(vec![diff_file_with_marker_bg("index.php", MARKER_BG)]);
 
-    handle_theme_picker_action(&mut app, Action::CursorDown(1));
-    assert_ne!(
-        addition_bg(&app.diff_files[0]),
-        Some(original_syntax_add_bg)
-    );
+    assert!(app.apply_theme("light"));
+    render(&mut app);
 
-    handle_theme_picker_action(&mut app, Action::ExitMode);
-
-    // Cancelling restores `app.theme` to the original and must also undo the
-    // scrub-time rehighlight, or the file would stay recolored under a theme
-    // that was never actually chosen.
     assert_eq!(
         addition_bg(&app.diff_files[0]),
-        Some(original_syntax_add_bg)
+        Some(MARKER_BG),
+        "theme changes must preserve the container's full-file syntax spans"
     );
 }
 
 #[test]
-fn confirm_rehighlights_every_loaded_file_not_just_the_visible_one() {
-    let mut app = app_with_files(vec![
-        diff_file_with_marker_bg("a.rs", MARKER_BG),
-        diff_file_with_marker_bg("b.rs", MARKER_BG),
-    ]);
-    app.diff_state.current_file_idx = 0;
-    app.enter_theme_picker_mode();
-    handle_theme_picker_action(&mut app, Action::CursorDown(1));
-    let chosen_syntax_add_bg = app.theme.syntax_add_bg;
+fn runtime_theme_invalidates_cached_commit_and_range_diffs() {
+    let mut app = app();
+    app.commit_diff_cache
+        .insert((0, 0), vec![diff_file_with_marker_bg("a.rs", MARKER_BG)]);
+    app.range_diff_files = Some(vec![diff_file_with_marker_bg("b.rs", MARKER_BG)]);
 
-    // Before confirming, the non-visible file is still stale (previous test
-    // already covers this) -- confirming must catch it up.
-    assert_eq!(addition_bg(&app.diff_files[1]), Some(MARKER_BG));
+    assert!(app.apply_theme("light"));
 
-    handle_theme_picker_action(&mut app, Action::Select);
-    assert_eq!(app.input_mode, InputMode::Normal);
+    for files in [
+        &app.commit_diff_cache[&(0, 0)],
+        app.range_diff_files.as_ref().unwrap(),
+    ] {
+        assert!(files[0].hunks[0].lines[0].highlighted_spans.is_none());
+    }
+}
 
-    assert_eq!(addition_bg(&app.diff_files[0]), Some(chosen_syntax_add_bg));
-    assert_eq!(addition_bg(&app.diff_files[1]), Some(chosen_syntax_add_bg));
+#[test]
+fn watched_diff_uses_the_theme_selected_while_the_fetch_was_running() {
+    let mut app = app_with_files(vec![diff_file_with_marker_bg("a.rs", MARKER_BG)]);
+    let request = DiffWatchReloadRequest {
+        diff_source: DiffSource::WorkingTree,
+        commit_selection_range: None,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.diff_watch_reload = Some(DiffWatchReload {
+        request: request.clone(),
+        rx,
+    });
+    let fetched = diff_file_with_marker_bg("b.rs", MARKER_BG);
+
+    assert!(app.apply_theme("light"));
+    tx.send(DiffWatchReloadEvent::Done {
+        request,
+        result: Ok(Some(vec![fetched])),
+        commits: None,
+        change_status: None,
+    })
+    .expect("send watch result");
+
+    assert!(app.poll_diff_watch_changes());
+    render(&mut app);
+    assert_eq!(
+        addition_bg(&app.diff_files[0]),
+        Some(app.theme.syntax_add_bg)
+    );
 }
 
 #[test]
@@ -559,6 +683,7 @@ fn failed_confirm_after_preview_restores_original_theme_and_cached_syntax() {
 
     assert_eq!(app.theme.panel_bg, original_panel_bg);
     assert_eq!(app.theme.syntax_add_bg, original_add_bg);
+    render(&mut app);
     for file in &app.diff_files {
         assert_eq!(addition_bg(file), Some(original_add_bg));
     }

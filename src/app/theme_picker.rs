@@ -28,6 +28,32 @@ impl App {
     pub(crate) fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.pr_info_rows_cache.replace(None);
+        self.colored_hunks.clear();
+        // Word diff caches byte ranges derived from the text alone.
+        Self::invalidate_diff_highlights(&mut self.diff_files);
+        if let Some(files) = &mut self.range_diff_files {
+            Self::invalidate_diff_highlights(files);
+        }
+        for files in self.commit_diff_cache.values_mut() {
+            Self::invalidate_diff_highlights(files);
+        }
+        if self.diff_watch_reload.is_some() {
+            self.diff_watch_highlights_stale = true;
+        }
+    }
+
+    pub(super) fn invalidate_diff_highlights(files: &mut [DiffFile]) {
+        for file in files {
+            // Container grammars depend on the full file loaded by the backend.
+            if crate::syntax::needs_full_file_highlight(file.display_path()) {
+                continue;
+            }
+            for hunk in &mut file.hunks {
+                for line in &mut hunk.lines {
+                    line.highlighted_spans = None;
+                }
+            }
+        }
     }
 
     /// `Esc` on the picker itself (not the filter draft): revert the live
@@ -35,10 +61,6 @@ impl App {
     pub fn cancel_theme_picker(&mut self) {
         if let Some(original) = self.theme_picker.original.take() {
             self.set_theme(original);
-            // Undo the scrub-time rehighlight of the current file (see
-            // `preview_theme`) so nothing is left recolored under a theme
-            // that was never actually chosen.
-            self.rehighlight_current_file();
         }
         self.message = self.theme_picker.original_message.take();
         self.exit_theme_picker_mode();
@@ -60,7 +82,6 @@ impl App {
             && let Some(original) = original
         {
             self.set_theme(original);
-            self.rehighlight_all_files();
         }
     }
 
@@ -97,11 +118,7 @@ impl App {
     /// Resolve `name` and assign it as the live preview. Leaves the current
     /// preview untouched (with a warning) if `name` doesn't resolve.
     ///
-    /// Only rehighlights the file currently on screen (`rehighlight_current_file`),
-    /// not the whole diff -- this runs on every picker navigation, so it has to
-    /// stay cheap enough for rapid `j`/`k` scrubbing. Other loaded files keep
-    /// their foreground syntax colors from whatever theme was active when they
-    /// were last highlighted until `rehighlight_all_files` runs (on confirm).
+    /// Syntax highlighting is rebuilt as hunks enter the viewport.
     pub fn preview_theme(&mut self, name: &str) {
         let theme_dir = match themes_dir() {
             Ok(dir) => dir,
@@ -113,7 +130,6 @@ impl App {
         match resolve_theme_name(name, &theme_dir) {
             Ok(Some((theme, warnings))) => {
                 self.set_theme(self.with_transparency(theme));
-                self.rehighlight_current_file();
                 self.show_theme_preview_warnings(&warnings);
             }
             Ok(None) => {
@@ -149,7 +165,6 @@ impl App {
                 self.set_theme(self.with_transparency(theme));
                 self.show_theme_preview_warnings(&warnings);
                 self.announce_session_theme(name);
-                self.rehighlight_all_files();
                 return true;
             }
             Ok(None) => {
@@ -200,32 +215,6 @@ impl App {
         self.set_message(format!(
             "Theme: {name} (this session; set theme = \"{name}\" in config.toml to keep it)"
         ));
-    }
-
-    /// Re-derive `highlighted_spans` for the file currently on screen under
-    /// `self.theme`, without touching the VCS. Cheap: proportional to one
-    /// file's size, safe to call on every picker keystroke.
-    ///
-    /// `pub(crate)` (rather than private) so tests can exercise the
-    /// rehighlight scoping directly.
-    pub(crate) fn rehighlight_current_file(&mut self) {
-        let highlighter = self.theme.syntax_highlighter();
-        if let Some(file) = self.diff_files.get_mut(self.diff_state.current_file_idx) {
-            highlighter.rehighlight_file_in_place(file);
-        }
-    }
-
-    /// Re-derive `highlighted_spans` for every loaded file under `self.theme`,
-    /// without touching the VCS. Proportional to the whole diff's size, so
-    /// this is reserved for one-time actions (confirming a theme), not
-    /// per-keystroke preview. No-op for container-grammar files, which need
-    /// real full-file content this cache doesn't retain -- those stay stale
-    /// until an actual reload (`:e`).
-    pub(crate) fn rehighlight_all_files(&mut self) {
-        let highlighter = self.theme.syntax_highlighter();
-        for file in &mut self.diff_files {
-            highlighter.rehighlight_file_in_place(file);
-        }
     }
 
     // ---- `/` filter draft ---------------------------------------------

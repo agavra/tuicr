@@ -1594,6 +1594,7 @@ impl App {
         let highlighter = self.theme.syntax_highlighter_arc();
 
         let (tx, rx) = std::sync::mpsc::channel();
+        self.diff_watch_highlights_stale = false;
         self.diff_watch_reload = Some(DiffWatchReload {
             request: request.clone(),
             rx,
@@ -1715,6 +1716,7 @@ impl App {
         // diff-watch never lets a second fetch supersede the first (see the
         // guard in `diff_watch_tick`), so this event answers exactly
         // the request recorded here.
+        let invalidate_highlights = std::mem::take(&mut self.diff_watch_highlights_stale);
         self.diff_watch_reload = None;
 
         let DiffWatchReloadEvent::Done {
@@ -1750,7 +1752,7 @@ impl App {
                 self.last_diff_watch_error = None;
                 false
             }
-            Ok(Some(diff_files)) => {
+            Ok(Some(mut diff_files)) => {
                 self.last_diff_watch_error = None;
                 if diff_files.is_empty() && self.reload_can_empty() {
                     if self.diff_files.is_empty() {
@@ -1762,6 +1764,9 @@ impl App {
                 } else if diff_files.is_empty() {
                     false
                 } else {
+                    if invalidate_highlights {
+                        Self::invalidate_diff_highlights(&mut diff_files);
+                    }
                     self.apply_watched_diff(diff_files, preserve_scope)
                 }
             }

@@ -5,7 +5,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 use two_face::theme::EmbeddedThemeName;
 
-use crate::model::diff_types::{DiffFile, DiffHunk, LineOrigin};
+#[cfg(test)]
+use crate::model::diff_types::DiffFile;
+use crate::model::diff_types::{DiffHunk, LineOrigin};
 
 /// A single line of highlighted spans (style + text pairs).
 pub(crate) type HighlightedSpans = Vec<(Style, String)>;
@@ -416,10 +418,8 @@ impl SyntaxHighlighter {
     }
 
     /// Recompute `highlighted_spans` for every line of `hunk` in place, using
-    /// this highlighter. Use it for all per-hunk coloring: `app/coloring.rs`
-    /// calls it as hunks scroll into view, and theme changes call it to
-    /// recolor. It reads only each line's cached `content`/`origin`, never
-    /// the patch text.
+    /// this highlighter as hunks scroll into view. It reads each line's
+    /// cached `content` and `origin`.
     ///
     /// Skip container-grammar files (`needs_full_file_highlight`): they need
     /// full-file content this cache doesn't hold, so keep their existing spans
@@ -448,6 +448,7 @@ impl SyntaxHighlighter {
 
     /// Recompute `highlighted_spans` for every hunk of `file` in place. See
     /// `rehighlight_hunk_in_place` for what this can and can't fix.
+    #[cfg(test)]
     pub(crate) fn rehighlight_file_in_place(&self, file: &mut DiffFile) {
         let file_path = file.display_path().clone();
         for hunk in &mut file.hunks {

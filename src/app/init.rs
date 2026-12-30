@@ -554,6 +554,7 @@ impl App {
             next_diff_watch_at: Instant::now(),
             last_diff_watch_error: None,
             diff_watch_reload: None,
+            diff_watch_highlights_stale: false,
             vcs_open_options: VcsOpenOptions::default(),
             ephemeral_session_paths: HashSet::new(),
             diff_files,
