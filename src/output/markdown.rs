@@ -1,7 +1,9 @@
-use std::collections::HashSet;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::io::Write as IoWrite;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use arboard::Clipboard;
@@ -15,8 +17,7 @@ use crate::forge::remote_comments::{
     filter_threads, group_threads_by_path,
 };
 use crate::model::{
-    Comment, CommentType, DiffFile, DiffHunk, DiffLine, LineOrigin, LineRange, LineSide,
-    ReviewSession,
+    Comment, CommentType, DiffFile, DiffLine, LineOrigin, LineRange, LineSide, ReviewSession,
 };
 use crate::slug::short_sha;
 /// (file_path, line_range, side, comment_type, content, commit_id, code_block)
@@ -891,16 +892,24 @@ fn generate_markdown(
         ));
     }
 
+    // `[export] code_context` looks up each session file in the loaded diff.
+    // The first entry for a path wins.
+    let mut diff_files: HashMap<&Path, &DiffFile> = HashMap::new();
+    if export.code_context() {
+        for file in diff.files {
+            diff_files.entry(file.display_path()).or_insert(file);
+        }
+    }
+
     // Sort files by path for consistent output
     let mut files: Vec<_> = session.files.iter().collect();
     files.sort_by_key(|(path, _)| path.to_string_lossy().to_string());
 
     for (path, review) in files {
         let path_str = path.display().to_string();
-        let diff_file = export
-            .code_context()
-            .then(|| diff.files.iter().find(|f| f.display_path() == path))
-            .flatten();
+        let diff_file = diff_files
+            .get(path.as_path())
+            .map(|file| IndexedDiffFile::new(file));
 
         // File comments (no line number)
         for comment in review.file_comments.iter().filter(exported) {
@@ -926,6 +935,7 @@ fn generate_markdown(
                     .line_range
                     .unwrap_or_else(|| LineRange::single(*line));
                 let code_block = diff_file
+                    .as_ref()
                     .filter(|_| comment_addresses_loaded_diff(comment, diff))
                     .and_then(|file| {
                         code_context_block(file, line_range, comment.side.unwrap_or(LineSide::New))
@@ -1103,27 +1113,105 @@ fn comment_addresses_loaded_diff(comment: &Comment, diff: &ExportDiff) -> bool {
     }
 }
 
+/// A numbered row's position in a file: `(hunk index, line index)`.
+type RowPos = (usize, usize);
+
+/// The rows of one diff side that carry a line number, so comments do not each
+/// rescan the hunks.
+struct SideIndex {
+    /// In diff order.
+    by_position: Vec<(RowPos, u32)>,
+    /// Sorted by line number, which need not be unique or follow diff order.
+    by_number: Vec<(u32, RowPos)>,
+}
+
+impl SideIndex {
+    fn new(file: &DiffFile, lineno: impl Fn(&DiffLine) -> Option<u32>) -> Self {
+        let mut by_position = Vec::new();
+        for (h, hunk) in file.hunks.iter().enumerate() {
+            for (l, line) in hunk.lines.iter().enumerate() {
+                if let Some(n) = lineno(line) {
+                    by_position.push(((h, l), n));
+                }
+            }
+        }
+        let mut by_number: Vec<_> = by_position.iter().map(|&(pos, n)| (n, pos)).collect();
+        by_number.sort_unstable();
+        Self {
+            by_position,
+            by_number,
+        }
+    }
+
+    /// Positions numbered within `range`, in diff order.
+    fn rows_in(&self, range: LineRange) -> Vec<RowPos> {
+        let from = self.by_number.partition_point(|&(n, _)| n < range.start);
+        let mut rows: Vec<RowPos> = self.by_number[from..]
+            .iter()
+            .take_while(|&&(n, _)| n <= range.end)
+            .map(|&(_, pos)| pos)
+            .collect();
+        rows.sort_unstable();
+        rows
+    }
+
+    /// The last line number above `pos` in the same hunk.
+    fn number_before(&self, pos: RowPos) -> Option<u32> {
+        let end = self.by_position.partition_point(|&(p, _)| p < pos);
+        let &((hunk, _), n) = self.by_position[..end].last()?;
+        (hunk == pos.0).then_some(n)
+    }
+}
+
+/// A loaded diff file whose side indexes are built on first use.
+struct IndexedDiffFile<'a> {
+    file: &'a DiffFile,
+    old: OnceCell<SideIndex>,
+    new: OnceCell<SideIndex>,
+}
+
+impl<'a> IndexedDiffFile<'a> {
+    fn new(file: &'a DiffFile) -> Self {
+        Self {
+            file,
+            old: OnceCell::new(),
+            new: OnceCell::new(),
+        }
+    }
+
+    fn side(&self, side: LineSide) -> &SideIndex {
+        match side {
+            LineSide::Old => self
+                .old
+                .get_or_init(|| SideIndex::new(self.file, |l| l.old_lineno)),
+            LineSide::New => self
+                .new
+                .get_or_init(|| SideIndex::new(self.file, |l| l.new_lineno)),
+        }
+    }
+}
+
 /// Quote the range plus [`CODE_CONTEXT_LINES`] rows either side, clipped to
 /// each hunk with its own `@@` header. Skip commit messages and missing anchors.
-fn code_context_block(file: &DiffFile, range: LineRange, side: LineSide) -> Option<String> {
+fn code_context_block(
+    indexed: &IndexedDiffFile,
+    range: LineRange,
+    side: LineSide,
+) -> Option<String> {
+    let file = indexed.file;
     if file.is_commit_message {
         return None;
     }
-    let lineno = |line: &DiffLine| match side {
-        LineSide::Old => line.old_lineno,
-        LineSide::New => line.new_lineno,
-    };
-    let in_range = |line: &DiffLine| lineno(line).is_some_and(|n| range.contains(n));
 
     let mut body: Vec<String> = Vec::new();
-    for hunk in &file.hunks {
-        let Some(first) = hunk.lines.iter().position(in_range) else {
-            continue;
-        };
-        let last = hunk.lines.iter().rposition(in_range).unwrap_or(first);
+    let rows = indexed.side(side).rows_in(range);
+    for in_hunk in rows.chunk_by(|a, b| a.0 == b.0) {
+        let (hunk_idx, first) = in_hunk[0];
+        let (_, last) = in_hunk[in_hunk.len() - 1];
+        let hunk = &file.hunks[hunk_idx];
         let lo = first.saturating_sub(CODE_CONTEXT_LINES);
         let hi = (last + CODE_CONTEXT_LINES).min(hunk.lines.len() - 1);
-        body.push(slice_header(hunk, lo, hi));
+        body.push(slice_header(indexed, hunk_idx, lo, hi));
         for line in &hunk.lines[lo..=hi] {
             let prefix = match line.origin {
                 LineOrigin::Addition => '+',
@@ -1156,20 +1244,19 @@ fn code_context_block(file: &DiffFile, range: LineRange, side: LineSide) -> Opti
     Some(block)
 }
 
-/// Unified-diff header for `hunk.lines[lo..=hi]`.
-fn slice_header(hunk: &DiffHunk, lo: usize, hi: usize) -> String {
+/// Unified-diff header for `lines[lo..=hi]` of hunk `hunk_idx`.
+fn slice_header(indexed: &IndexedDiffFile, hunk_idx: usize, lo: usize, hi: usize) -> String {
+    let hunk = &indexed.file.hunks[hunk_idx];
     let (old_start, old_count) = side_span(
-        hunk,
-        lo,
-        hi,
+        &hunk.lines[lo..=hi],
+        || indexed.side(LineSide::Old).number_before((hunk_idx, lo)),
         |l| l.old_lineno,
         hunk.old_start,
         hunk.old_count,
     );
     let (new_start, new_count) = side_span(
-        hunk,
-        lo,
-        hi,
+        &hunk.lines[lo..=hi],
+        || indexed.side(LineSide::New).number_before((hunk_idx, lo)),
         |l| l.new_lineno,
         hunk.new_start,
         hunk.new_count,
@@ -1180,19 +1267,17 @@ fn slice_header(hunk: &DiffHunk, lo: usize, hi: usize) -> String {
 /// Start line and line count one side of a hunk slice covers. A side with
 /// no lines in the slice names the line before it, as unified diffs do.
 fn side_span(
-    hunk: &DiffHunk,
-    lo: usize,
-    hi: usize,
+    slice: &[DiffLine],
+    number_before: impl FnOnce() -> Option<u32>,
     lineno: impl Fn(&DiffLine) -> Option<u32>,
     hunk_start: u32,
     hunk_count: u32,
 ) -> (u32, u32) {
-    let mut numbers = hunk.lines[lo..=hi].iter().filter_map(&lineno);
+    let mut numbers = slice.iter().filter_map(&lineno);
     match numbers.next() {
         Some(first) => (first, 1 + numbers.count() as u32),
         None => {
-            let before = hunk.lines[..lo].iter().rev().find_map(&lineno);
-            let start = before.unwrap_or(if hunk_count == 0 {
+            let start = number_before().unwrap_or(if hunk_count == 0 {
                 hunk_start
             } else {
                 hunk_start.saturating_sub(1)
@@ -1212,6 +1297,7 @@ fn draft_marker(comment: &RemoteReviewComment) -> &'static str {
 mod tests {
     use super::*;
     use crate::app::CommentTypeDefinition;
+    use crate::model::DiffHunk;
     use crate::model::{Comment, CommentType, FileStatus, LineRange, LineSide, SessionDiffSource};
     use std::path::PathBuf;
 
@@ -4037,5 +4123,167 @@ mod tests {
         assert!(md.contains("   ````diff\n"));
         assert!(md.contains("+    let z = \"```\";\n"));
         assert!(md.contains("\n   ````\n"));
+    }
+
+    /// One comment per anchor shape, over hunks that include repeated and
+    /// out-of-order line numbers, plus a second file absent from the diff.
+    fn anchor_shapes_export() -> String {
+        use LineOrigin::{Addition, Context, Deletion};
+        let mut file = code_context_diff_file();
+        file.hunks
+            .push(hunk((40, 3), (41, 3), context_lines(40..=42)));
+        file.hunks.push(hunk(
+            (60, 3),
+            (60, 3),
+            vec![
+                diff_line(Context, Some(62), Some(62), "late"),
+                diff_line(Deletion, Some(60), None, "gone"),
+                diff_line(Addition, None, Some(60), "new"),
+                diff_line(Context, Some(61), Some(61), "middle"),
+                diff_line(Context, Some(62), Some(62), "again"),
+            ],
+        ));
+        let mut session = code_context_session(vec![
+            line_comment("single", LineSide::New, 13, 13),
+            line_comment("same anchor", LineSide::New, 13, 13),
+            line_comment("range", LineSide::New, 11, 14),
+            line_comment("old single", LineSide::Old, 12, 12),
+            line_comment("old range", LineSide::Old, 11, 13),
+            line_comment("across hunks", LineSide::New, 15, 41),
+            line_comment("partly outside", LineSide::New, 1, 10),
+            line_comment("missing", LineSide::New, 30, 30),
+            line_comment("past the end", LineSide::Old, 500, 600),
+            line_comment("repeated", LineSide::New, 62, 62),
+            line_comment("unordered", LineSide::Old, 60, 61),
+            stamped(
+                line_comment("scoped", LineSide::New, 13, 13),
+                "aaaaaaaaaaaa",
+            ),
+        ]);
+        session
+            .get_file_mut(&PathBuf::from("src/lib.rs"))
+            .unwrap()
+            .add_file_comment(Comment::new(
+                "file level".to_string(),
+                CommentType::from_id("note"),
+                None,
+            ));
+        let other = PathBuf::from("src/other.rs");
+        session.add_file(other.clone(), FileStatus::Modified, 0);
+        session
+            .get_file_mut(&other)
+            .unwrap()
+            .add_line_comment(13, line_comment("not loaded", LineSide::New, 13, 13));
+        export_with_code(&session, &[file])
+    }
+
+    #[test]
+    fn should_keep_code_context_export_stable_across_anchor_shapes() {
+        assert_eq!(
+            anchor_shapes_export(),
+            "I reviewed your code and have the following comments. Please address them.\n\nComment types: NOTE (observations), ISSUE (problems to fix)\n\n## Local tuicr Comments\n\n1. **[NOTE]** `src/lib.rs` - file level\n2. **[ISSUE]** `src/lib.rs:1-10` - partly outside\n   ```diff\n   @@ -10,3 +10,2 @@\n    fn total() -> u32 {\n        let x = 1;\n   -    let y = 2;\n   ```\n3. **[ISSUE]** `src/lib.rs:11-14` - range\n   ```diff\n   @@ -10,6 +10,7 @@\n    fn total() -> u32 {\n        let x = 1;\n   -    let y = 2;\n   +    let y = 3;\n   +    let z = 4;\n        x + y + z\n    }\n    \n   ```\n4. **[ISSUE]** `src/lib.rs:~11-~13` - old range\n   ```diff\n   @@ -10,6 +10,7 @@\n    fn total() -> u32 {\n        let x = 1;\n   -    let y = 2;\n   +    let y = 3;\n   +    let z = 4;\n        x + y + z\n    }\n    \n   ```\n5. **[ISSUE]** `src/lib.rs:~12` - old single\n   ```diff\n   @@ -10,3 +10,4 @@\n    fn total() -> u32 {\n        let x = 1;\n   -    let y = 2;\n   +    let y = 3;\n   +    let z = 4;\n   ```\n6. **[ISSUE]** `src/lib.rs:13` - single\n   ```diff\n   @@ -12,3 +12,4 @@\n   -    let y = 2;\n   +    let y = 3;\n   +    let z = 4;\n        x + y + z\n    }\n   ```\n7. **[ISSUE]** `src/lib.rs:13` - same anchor\n   ```diff\n   @@ -12,3 +12,4 @@\n   -    let y = 2;\n   +    let y = 3;\n   +    let z = 4;\n        x + y + z\n    }\n   ```\n8. **[ISSUE]** `src/lib.rs:13` (commit aaaaaaa) - scoped\n9. **[ISSUE]** `src/lib.rs:15-41` - across hunks\n   ```diff\n   @@ -13,3 +13,4 @@\n   +    let z = 4;\n        x + y + z\n    }\n    \n   @@ -40,3 +40,3 @@\n    line 40\n    line 41\n    line 42\n   ```\n10. **[ISSUE]** `src/lib.rs:30` - missing\n11. **[ISSUE]** `src/lib.rs:~60-~61` - unordered\n    ```diff\n    @@ -62,4 +62,4 @@\n     late\n    -gone\n    +new\n     middle\n     again\n    ```\n12. **[ISSUE]** `src/lib.rs:62` - repeated\n    ```diff\n    @@ -62,4 +62,4 @@\n     late\n    -gone\n    +new\n     middle\n     again\n    ```\n13. **[ISSUE]** `src/lib.rs:~500-~600` - past the end\n14. **[ISSUE]** `src/other.rs:13` - not loaded\n"
+        );
+    }
+
+    /// The linear scans the index replaced: the rows each hunk quotes and the
+    /// number preceding them on each side.
+    fn scanned_context(file: &DiffFile, range: LineRange, side: LineSide) -> Vec<String> {
+        let number = |line: &DiffLine, side| match side {
+            LineSide::Old => line.old_lineno,
+            LineSide::New => line.new_lineno,
+        };
+        let mut out = Vec::new();
+        for hunk in &file.hunks {
+            let in_range = |line: &DiffLine| number(line, side).is_some_and(|n| range.contains(n));
+            let Some(first) = hunk.lines.iter().position(in_range) else {
+                continue;
+            };
+            let last = hunk.lines.iter().rposition(in_range).unwrap_or(first);
+            let lo = first.saturating_sub(CODE_CONTEXT_LINES);
+            let hi = (last + CODE_CONTEXT_LINES).min(hunk.lines.len() - 1);
+            let [(a, b), (c, d)] = [
+                (LineSide::Old, hunk.old_start, hunk.old_count),
+                (LineSide::New, hunk.new_start, hunk.new_count),
+            ]
+            .map(|(s, start, count)| {
+                let mut numbers = hunk.lines[lo..=hi].iter().filter_map(|l| number(l, s));
+                match numbers.next() {
+                    Some(n) => (n, 1 + numbers.count()),
+                    None => {
+                        let before = hunk.lines[..lo].iter().rev().find_map(|l| number(l, s));
+                        let fallback = if count == 0 {
+                            start
+                        } else {
+                            start.saturating_sub(1)
+                        };
+                        (before.unwrap_or(fallback), 0)
+                    }
+                }
+            });
+            out.push(format!("@@ -{a},{b} +{c},{d} @@"));
+            out.extend(hunk.lines[lo..=hi].iter().map(|l| l.content.clone()));
+        }
+        out
+    }
+
+    #[test]
+    fn should_match_linear_scan_for_every_range() {
+        use LineOrigin::{Addition, Context, Deletion};
+        // Every origin pattern of five rows, in a middle hunk whose numbers
+        // overlap and precede its neighbours'.
+        for pattern in 0..3u32.pow(5) {
+            let (mut old, mut new) = (4, 4);
+            let lines = (0..5)
+                .map(|i| {
+                    let origin =
+                        [Context, Addition, Deletion][(pattern / 3u32.pow(i) % 3) as usize];
+                    let o = (origin != Addition).then(|| {
+                        old += 1;
+                        old - 1
+                    });
+                    let n = (origin != Deletion).then(|| {
+                        new += 1;
+                        new - 1
+                    });
+                    diff_line(origin, o, n, &format!("row {i}"))
+                })
+                .collect();
+            let file = lib_file(
+                vec![
+                    hunk((8, 2), (8, 2), context_lines(8..=9)),
+                    hunk((4, old - 4), (4, new - 4), lines),
+                    hunk((0, 0), (20, 0), Vec::new()),
+                    hunk((6, 2), (6, 2), context_lines(6..=7)),
+                ],
+                FileStatus::Modified,
+            );
+            let indexed = IndexedDiffFile::new(&file);
+            for side in [LineSide::Old, LineSide::New] {
+                for start in 0..12 {
+                    for end in 0..12 {
+                        // Built directly: a loaded session may hold `start > end`.
+                        let range = LineRange { start, end };
+                        let block = code_context_block(&indexed, range, side);
+                        let got: Vec<String> = block
+                            .iter()
+                            .flat_map(|b| b.lines())
+                            .filter(|l| !l.starts_with("```"))
+                            .map(|l| {
+                                if l.starts_with("@@") {
+                                    l.to_string()
+                                } else {
+                                    l[1..].to_string()
+                                }
+                            })
+                            .collect();
+                        assert_eq!(
+                            got,
+                            scanned_context(&file, range, side),
+                            "pattern {pattern} {side:?} {start}..{end}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
