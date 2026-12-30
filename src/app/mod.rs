@@ -338,6 +338,14 @@ pub enum AnnotatedLine {
     Spacing,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes `App::remote_threads_at` scan every thread, as the renderers did
+    /// before the index, so tests can compare frames.
+    pub(crate) static LINEAR_REMOTE_THREAD_SCAN: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 /// Per-file index of remote threads keyed by `(line, side)` so the
 /// renderer / annotation builder can place threads inline at the right
 /// anchor without scanning all threads on every diff line.
@@ -350,13 +358,16 @@ pub struct RemoteThreadIndex {
 }
 
 impl RemoteThreadIndex {
-    #[allow(dead_code)]
     pub fn threads_at(
         &self,
         path: &std::path::Path,
         line: u32,
         side: LineSide,
     ) -> Option<&Vec<usize>> {
+        // Skip the path conversion on every diff line of a review without threads.
+        if self.by_file.is_empty() {
+            return None;
+        }
         self.by_file
             .get(path.to_string_lossy().as_ref())
             .and_then(|m| m.get(&(line, side)))

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 
 use crate::forge::traits::{ForgeFileLinesRequest, PrSessionKey};
@@ -556,7 +558,7 @@ impl App {
     /// Per-file map of `(line, side)` -> indices into `forge_review_threads`.
     /// Sides use the `RemoteCommentSide` mapping: `Right` -> `LineSide::New`,
     /// `Left` -> `LineSide::Old`.
-    fn build_remote_thread_index(&self) -> RemoteThreadIndex {
+    pub(crate) fn build_remote_thread_index(&self) -> RemoteThreadIndex {
         use crate::forge::remote_comments::RemoteCommentSide;
         let mut by_file: std::collections::HashMap<
             String,
@@ -582,6 +584,54 @@ impl App {
         }
 
         RemoteThreadIndex { by_file }
+    }
+
+    /// Indices into `forge_review_threads` of the visible threads anchored at
+    /// `(path, line, side)`, in thread order. The renderers build `index` once
+    /// per frame, so it cannot go stale and no anchor row scans every thread.
+    pub(crate) fn remote_threads_at<'a>(
+        &self,
+        index: &'a RemoteThreadIndex,
+        path: &std::path::Path,
+        line: u32,
+        side: LineSide,
+    ) -> Cow<'a, [usize]> {
+        #[cfg(test)]
+        if LINEAR_REMOTE_THREAD_SCAN.get() {
+            return Cow::Owned(self.scan_remote_threads_at(path, line, side));
+        }
+        Cow::Borrowed(
+            index
+                .threads_at(path, line, side)
+                .map_or(&[], Vec::as_slice),
+        )
+    }
+
+    /// Reference implementation for the renderer parity tests.
+    #[cfg(test)]
+    fn scan_remote_threads_at(
+        &self,
+        path: &std::path::Path,
+        line: u32,
+        side: LineSide,
+    ) -> Vec<usize> {
+        use crate::forge::remote_comments::RemoteCommentSide;
+        let visibility = self.session.remote_comments_visibility;
+        let path = path.to_string_lossy();
+        self.forge_review_threads
+            .iter()
+            .enumerate()
+            .filter(|(_, thread)| visibility.render_decision(thread).is_some())
+            .filter(|(_, thread)| thread.path == *path && thread.line == Some(line))
+            .filter(|(_, thread)| {
+                matches!(
+                    (thread.side, side),
+                    (RemoteCommentSide::Right, LineSide::New)
+                        | (RemoteCommentSide::Left, LineSide::Old)
+                )
+            })
+            .map(|(thread_idx, _)| thread_idx)
+            .collect()
     }
 
     /// Indices into `forge_review_threads` of the visible line-anchored threads
