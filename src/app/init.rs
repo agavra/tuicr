@@ -694,6 +694,8 @@ impl App {
             expanded_top: HashMap::new(),
             expanded_bottom: HashMap::new(),
             file_line_count_cache: HashMap::new(),
+            line_counts: Default::default(),
+            applied_pr_context: None,
             line_annotations: Vec::new(),
             colored_hunks: HashSet::new(),
             word_diff_ranges: HashMap::new(),
@@ -738,7 +740,6 @@ impl App {
         }
         app.sort_files_by_directory(true);
         app.expand_all_dirs();
-        app.populate_file_line_count_cache();
         app.rebuild_annotations();
         app.detect_forge_repository();
         Ok(app)

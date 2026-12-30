@@ -61,6 +61,7 @@ impl App {
         self.diff_files = diff_files;
         self.reset_persisted_session_tracking()?;
         self.diff_source = DiffSource::PullRequest(Box::new(pr_source));
+        self.applied_pr_context = None;
         self.forge_backend = Some(backend);
         self.forge_repository = Some(key.repository.clone());
         // Reset remote-comment state on every PR mode entry; the new PR's
@@ -404,6 +405,7 @@ impl App {
         self.pr_range_reload_rx = None;
         let anchor = self.capture_pr_cursor_anchor();
         self.diff_files = files;
+        self.applied_pr_context = None;
         self.clear_expanded_gaps();
         Self::register_diff_files(&mut self.session, &self.diff_files, true);
         self.rebuild_pr_diff_view(true);
@@ -557,6 +559,7 @@ impl App {
         };
 
         self.diff_files = parsed;
+        self.applied_pr_context = Some((request.start_sha.clone(), request.end_sha.clone()));
         self.clear_expanded_gaps();
         // Range diffs can hide hunks that are still reviewed in the broader
         // PR session, so registration must not prune them.
@@ -747,6 +750,7 @@ impl App {
         self.pr_range_reload_state = None;
         self.pr_range_reload_rx = None;
         self.diff_files = diff_files;
+        self.applied_pr_context = None;
         self.clear_expanded_gaps();
         Self::register_diff_files(&mut self.session, &self.diff_files, false);
         if !commits.is_empty() {
@@ -833,6 +837,7 @@ impl App {
         self.sort_files_by_directory(true);
         self.expand_all_dirs();
         self.collapse_dirs(&collapsed);
+        self.clear_failed_pr_line_counts();
         self.rebuild_annotations();
     }
 

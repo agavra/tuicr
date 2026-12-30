@@ -11,7 +11,7 @@ mod diff_search_tests;
 mod diff_source_tests;
 mod diff_watch_tests;
 mod dispatch_tests;
-mod expand_gap_tests;
+pub(in crate::app) mod expand_gap_tests;
 mod file_filter_tests;
 mod file_picker_tests;
 mod file_session_identity_tests;

@@ -658,6 +658,10 @@ impl ForgeBackend for GerritBackend {
         self.file_content(&request)
     }
 
+    fn line_count_batch_size(&self) -> usize {
+        1
+    }
+
     fn file_line_count(&self, request: ForgeFileLinesRequest) -> Result<u32> {
         let content = self.file_content(&request)?;
         Ok(content.lines().count() as u32)

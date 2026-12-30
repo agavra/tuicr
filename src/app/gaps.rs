@@ -225,9 +225,6 @@ impl App {
         if limit == Some(0) {
             return Ok(());
         }
-        // Ensure file line count is cached for EOF gaps
-        self.ensure_file_line_count_cached(gap_id.file_idx);
-
         let (gap_start, gap_end) = self
             .gap_boundaries(&gap_id)
             .ok_or_else(|| TuicrError::CorruptedSession(format!("Invalid gap: {:?}", gap_id)))?;
@@ -336,15 +333,26 @@ impl App {
         }
     }
 
+    pub(super) fn pr_context_revisions<'a>(
+        pr: &'a PullRequestDiffSource,
+        applied: Option<&'a (String, String)>,
+    ) -> (&'a str, &'a str) {
+        applied.map_or(
+            (pr.base_sha.as_str(), pr.key.head_sha.as_str()),
+            |(base, head)| (base.as_str(), head.as_str()),
+        )
+    }
+
     pub(in crate::app) fn context_provider(&self) -> Box<dyn ContextProvider + '_> {
         if let (DiffSource::PullRequest(pr), Some(backend)) =
             (&self.diff_source, self.forge_backend.as_ref())
         {
+            let (base, head) = Self::pr_context_revisions(pr, self.applied_pr_context.as_ref());
             Box::new(ForgeContextProvider {
                 forge: backend.as_ref(),
                 repository: pr.key.repository.clone(),
-                base_sha: pr.base_sha.clone(),
-                head_sha: pr.key.head_sha.clone(),
+                base_sha: base.to_owned(),
+                head_sha: head.to_owned(),
             })
         } else {
             Box::new(VcsContextProvider {
@@ -365,7 +373,7 @@ impl App {
     pub fn clear_expanded_gaps(&mut self) {
         self.expanded_top.clear();
         self.expanded_bottom.clear();
-        self.file_line_count_cache.clear();
+        self.invalidate_worktree_line_counts();
     }
 
     pub(crate) fn eof_gap_enabled(&self) -> bool {

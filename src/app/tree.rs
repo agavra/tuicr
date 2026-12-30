@@ -149,6 +149,7 @@ impl App {
     pub(in crate::app) fn sort_files_by_directory(&mut self, reset_position: bool) {
         use std::collections::BTreeMap;
 
+        // Only the view indices change. The revision/path counts survive.
         self.file_line_count_cache.clear();
 
         let current_path = if !reset_position {

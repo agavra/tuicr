@@ -3,7 +3,9 @@
 Fixtures: data/github/. Knobs (env): E2E_VARIANT / E2E_VARIANT_FILE (overlay dir),
 E2E_LIST_ROWS / E2E_LIST_FAIL_ABOVE (PR list size, failing load-more),
 E2E_HEAD_MODE=once|every (PR head moves while the PR opens), E2E_HOLD_DIR (core),
-E2E_BASE_OID / E2E_HEAD_OID (PR SHAs that a local repo holds), E2E_DIFF_TOO_LARGE=1 (GitHub refuses the PR diff).
+E2E_BASE_OID / E2E_HEAD_OID (PR SHAs that a local repo holds),
+E2E_DIFF_TOO_LARGE=1 (GitHub refuses the PR diff), E2E_GH_BLOB_TEXTS=<dir> (GraphQL blob fixtures),
+E2E_GH_BLOB_FAILURE_FILE=<path> (return HTTP 503 for blob queries while this file exists).
 """
 
 from __future__ import annotations
@@ -148,11 +150,17 @@ def graphql(f: Fake, fields: dict[str, str]) -> None:
         }
         f.out(json.dumps({"data": {"repository": repo}}) + "\n")
     if "object(expression" in q:
+        f.hold("blob line counts", gate="blob-gate")
+        failure = os.environ.get("E2E_GH_BLOB_FAILURE_FILE")
+        if failure and os.path.exists(failure):
+            f.record("injected failure: blob line counts")
+            f.fail("gh: Service Unavailable (HTTP 503)")
+        contents = os.environ.get("E2E_GH_BLOB_TEXTS") or os.path.join(f.data_dir, "contents")
         repo = {}
         for k, v in fields.items():
             m = re.fullmatch(r"e(\d+)", k)
             if m:
-                p = os.path.join(f.data_dir, "contents", fixture_name(v.split(":", 1)[1]))
+                p = os.path.join(contents, fixture_name(v.split(":", 1)[1]))
                 repo[f"f{m.group(1)}"] = {"text": open(p).read(), "isTruncated": False} if os.path.exists(p) else None
         f.out(json.dumps({"data": {"repository": repo}}) + "\n")
     if "reviewThreads" in q:

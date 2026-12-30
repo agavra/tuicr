@@ -115,20 +115,17 @@ class Fake:
     def serve(self, rel: str, default: Any = None) -> NoReturn:
         """Print fixture `rel` and exit 0; `default` if the fixture is absent; else an unexpected call."""
         if self.has(rel):
-            self._hold(rel)
+            if rel in ("files.json", "commits.json", "pr_diff.patch"):
+                self.hold(rel)
             self.out(self.load(rel))
         if default is not None:
             self.out(default)
         self.unexpected("no fixture data " + self.data_path(rel))
 
-    def _hold(self, rel: str) -> None:
+    def hold(self, rel: str, *, gate: str = "gate") -> None:
         """$E2E_HOLD_DIR: data calls made while <dir>/gate exists block until <dir>/release (async-race scenarios)."""
         hold = os.environ.get("E2E_HOLD_DIR")
-        if (
-            hold
-            and os.path.exists(os.path.join(hold, "gate"))
-            and rel in ("files.json", "commits.json", "pr_diff.patch")
-        ):
+        if hold and os.path.exists(os.path.join(hold, gate)):
             self.record("HELD " + rel)
             for _ in range(600):
                 if os.path.exists(os.path.join(hold, "release")):

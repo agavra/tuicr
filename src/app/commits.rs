@@ -1174,6 +1174,7 @@ impl App {
             self.diff_watch_reload = None;
         }
         self.diff_source = DiffSource::CommitRange(selected_ids);
+        self.invalidate_local_line_counts();
         self.revision_review = None;
         self.input_mode = InputMode::Normal;
 
@@ -1242,6 +1243,8 @@ impl App {
                     Err(TuicrError::NoChanges) => Vec::new(),
                     Err(e) => return Err(e),
                 };
+                // A revision ID can still refer to the same change after an amend.
+                self.invalidate_local_line_counts();
                 if cacheable {
                     self.commit_diff_cache.insert((start, end), fetched.clone());
                 }
@@ -1273,8 +1276,7 @@ impl App {
         // Reset navigation, rebuild file tree + annotations
         self.reset_diff_state();
         self.file_list_state = FileListState::default();
-        self.expanded_top.clear();
-        self.expanded_bottom.clear();
+        self.clear_expanded_gaps();
         self.insert_commit_message_if_single();
         self.sort_files_by_directory(true);
         self.expand_all_dirs();

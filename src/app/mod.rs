@@ -266,8 +266,7 @@ pub enum GapCursorHit {
 }
 
 /// Describes what a rendered line represents - built once and used for O(1) cursor queries
-#[derive(Debug, Clone)]
-#[cfg_attr(test, derive(PartialEq))]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AnnotatedLine {
     /// A rendered line of [`App::pr_info`] content
     PrInfoLine { line_idx: usize },
@@ -1603,8 +1602,11 @@ pub struct App {
     pub expanded_top: HashMap<GapId, Vec<DiffLine>>,
     /// Stores lines expanded upward from the lower boundary of each gap (in ascending line order)
     pub expanded_bottom: HashMap<GapId, Vec<DiffLine>>,
-    /// Cached file line counts (keyed by file_idx) to avoid repeated disk reads
+    /// Index lookup for known line counts in the current diff.
     pub file_line_count_cache: HashMap<usize, u32>,
+    line_counts: annotations::LineCounts,
+    /// Base/head of the range diff that has landed, if narrower than the PR.
+    applied_pr_context: Option<(String, String)>,
     /// Cached annotations describing what each rendered line represents
     pub line_annotations: Vec<AnnotatedLine>,
     /// Hunks `color_visible_hunks` already visited, as `(file_idx, hunk_idx)`

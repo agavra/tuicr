@@ -532,10 +532,14 @@ where
         Ok(content.lines().count() as u32)
     }
 
+    fn line_count_batch_size(&self) -> usize {
+        BLOB_TEXTS_PER_QUERY
+    }
+
     /// One `git cat-file --batch` for the blobs the checkout has, then one
     /// GraphQL query per [`BLOB_TEXTS_PER_QUERY`] files for the rest (the PR
-    /// head is often not fetched yet). Blobs GraphQL can't return as text, and
-    /// every blob of a query that fails, fall back to a REST call each.
+    /// head is often not fetched yet). Individual blobs missing from a
+    /// successful GraphQL response can fall back to REST.
     fn file_line_counts(&self, requests: Vec<ForgeFileLinesRequest>) -> Vec<Option<u32>> {
         let specs: Vec<String> = requests
             .iter()
@@ -561,16 +565,17 @@ where
             .collect();
         for chunk in missing.chunks(BLOB_TEXTS_PER_QUERY) {
             let chunk_specs: Vec<&str> = chunk.iter().map(|&i| specs[i].as_str()).collect();
-            if let Ok(texts) = self.fetch_blob_texts(&requests[0].repository, &chunk_specs) {
-                for (&i, text) in chunk.iter().zip(texts) {
-                    counts[i] = text.map(|text| text.lines().count() as u32);
-                }
-            }
-        }
-
-        for (i, request) in requests.into_iter().enumerate() {
-            if counts[i].is_none() {
-                counts[i] = self.file_line_count(request).ok();
+            let Ok(texts) = self.fetch_blob_texts(&requests[0].repository, &chunk_specs) else {
+                continue;
+            };
+            for (&i, text) in chunk.iter().zip(texts) {
+                counts[i] = match text {
+                    Some(text) => Some(text.lines().count() as u32),
+                    None => self
+                        .fetch_file_via_api(&requests[i])
+                        .ok()
+                        .map(|text| text.lines().count() as u32),
+                };
             }
         }
         counts
@@ -780,10 +785,12 @@ where
         push_hostname(&mut args, &repository.host);
         let output = self.run_gh(args, &repository.host)?;
         let value: serde_json::Value = serde_json::from_str(&output)?;
-        let blobs = &value["data"]["repository"];
+        let blobs = value["data"]["repository"].as_object().ok_or_else(|| {
+            TuicrError::Forge("GitHub returned no repository for the blob batch".to_string())
+        })?;
         Ok((0..specs.len())
             .map(|i| {
-                let blob = &blobs[format!("f{i}")];
+                let blob = blobs.get(&format!("f{i}"))?;
                 match blob["isTruncated"].as_bool() {
                     Some(false) => blob["text"].as_str().map(str::to_owned),
                     _ => None,
@@ -3490,6 +3497,7 @@ mod line_count_tests {
         texts: HashMap<String, String>,
         /// Body of every REST `contents` call.
         rest_text: String,
+        batch_error: Option<GhCommandError>,
         calls: Mutex<Vec<Vec<String>>>,
     }
 
@@ -3498,6 +3506,9 @@ mod line_count_tests {
             self.calls.lock().unwrap().push(args.to_vec());
             if args.iter().any(|arg| arg.contains("/contents/")) {
                 return Ok(self.rest_text.clone());
+            }
+            if let Some(error) = &self.batch_error {
+                return Err(error.clone());
             }
             let mut blobs = serde_json::Map::new();
             for arg in args {
@@ -3584,6 +3595,23 @@ mod line_count_tests {
         assert_eq!(calls.len(), 1);
         assert!(calls[0].contains(&format!("e0={head}:b.rs")));
         assert!(!calls[0].iter().any(|arg| arg.ends_with(":a.rs")));
+    }
+
+    #[test]
+    fn failed_blob_batch_does_not_fall_back_to_individual_rest_calls() {
+        for failure in ["HTTP 403", "HTTP 500", "connection reset by peer"] {
+            let runner = BlobRunner {
+                batch_error: Some(GhCommandError::Failed {
+                    status: Some(1),
+                    stderr: failure.to_owned(),
+                }),
+                ..Default::default()
+            };
+            let backend = GitHubGhBackend::with_runner(None, runner);
+            let counts = backend.file_line_counts(vec![request("a.rs"), request("b.rs")]);
+            assert_eq!(counts, vec![None, None], "{failure}");
+            assert_eq!(backend.runner.calls.lock().unwrap().len(), 1, "{failure}");
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@ struct DummyVcs {
     info: VcsInfo,
     range_diff: Vec<DiffFile>,
     draft_diff: Vec<DiffFile>,
+    total_lines: u32,
 }
 
 impl VcsBackend for DummyVcs {
@@ -50,7 +51,7 @@ impl VcsBackend for DummyVcs {
         _file_status: FileStatus,
         _ref_commit: Option<&str>,
     ) -> Result<u32> {
-        Ok(0)
+        Ok(self.total_lines)
     }
 }
 
@@ -85,6 +86,7 @@ fn build_app_with_range_diff_and_drafts(
             info: vcs_info.clone(),
             range_diff,
             draft_diff,
+            total_lines: 0,
         }),
         vcs_info,
         Theme::dark(),
@@ -1583,4 +1585,46 @@ fn should_reconcile_an_edited_draft_on_a_narrowed_reload() {
         !draft.reviewed,
         "a narrowed reload kept the edited draft marked reviewed"
     );
+}
+
+#[test]
+fn fresh_inline_diff_refreshes_line_counts_for_the_same_change_id() {
+    use super::expand_gap_tests::{make_file_with_hunks, make_hunk};
+
+    let file = make_file_with_hunks("modified.rs", vec![make_hunk(1, 4)]);
+    let mut app = build_app(Vec::new());
+    app.vcs_info.vcs_type = VcsType::Jujutsu;
+    app.review_commits = vec![normal_commit("working-copy"), normal_commit("parent")];
+    app.diff_source = DiffSource::CommitRange(vec!["parent".into(), "working-copy".into()]);
+    app.commit_selection_range = Some((0, 1));
+    app.diff_files = vec![file.clone()];
+    let backend = |info, total_lines| {
+        Box::new(DummyVcs {
+            info,
+            range_diff: vec![file.clone()],
+            draft_diff: Vec::new(),
+            total_lines,
+        })
+    };
+    app.vcs = backend(app.vcs_info.clone(), 20);
+    app.rebuild_annotations();
+    assert_eq!(app.file_line_count_cache.get(&0), Some(&20));
+
+    app.vcs = backend(app.vcs_info.clone(), 30);
+    app.commit_selection_range = Some((0, 0));
+    app.reload_inline_selection().unwrap();
+    let idx = app
+        .diff_files
+        .iter()
+        .position(|file| file.display_path() == Path::new("modified.rs"))
+        .unwrap();
+    assert_eq!(
+        app.file_line_count_cache.get(&idx),
+        Some(&30),
+        "a fresh diff of an amended jj change must refresh its EOF line count"
+    );
+
+    app.vcs = backend(app.vcs_info.clone(), 40);
+    app.reload_inline_selection().unwrap();
+    assert_eq!(app.file_line_count_cache.get(&idx), Some(&30));
 }

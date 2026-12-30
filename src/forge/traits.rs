@@ -822,10 +822,15 @@ pub trait ForgeBackend {
     fn file_line_count(&self, _request: ForgeFileLinesRequest) -> Result<u32> {
         Ok(0)
     }
+    /// Maximum number of line-count requests to hand a background worker
+    /// before giving the diff view another chance to change priorities. A
+    /// backend without line-count support returns zero.
+    fn line_count_batch_size(&self) -> usize {
+        0
+    }
+
     /// [`Self::file_line_count`] for many files of one repository at once, in
-    /// request order, with `None` where a file could not be read. PR open needs
-    /// every changed file's count, so backends that can batch the reads should
-    /// override the default, which asks one file at a time.
+    /// request order, with `None` where a file could not be read.
     fn file_line_counts(&self, requests: Vec<ForgeFileLinesRequest>) -> Vec<Option<u32>> {
         requests
             .into_iter()
