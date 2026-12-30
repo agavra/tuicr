@@ -6,7 +6,7 @@
 //! char-col), both UTF-8 aware.
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use edtui::actions::{DeleteChar, Execute};
+use edtui::actions::{DeleteChar, Execute, InsertChar};
 use edtui::{EditorEventHandler, EditorMode, EditorState, Index2, Lines};
 
 /// Key codes edtui can convert; anything else makes it panic.
@@ -131,6 +131,16 @@ impl CommentVimEditor {
         }
         // Delete the whole range as one undoable edit.
         DeleteChar(text[start..cursor].chars().count()).execute(&mut self.state);
+    }
+
+    /// Replace the `typed` characters before the cursor with `text`, as if
+    /// typed in Insert mode, returning the synced `(text, byte_cursor)`.
+    pub fn replace_before_cursor(&mut self, typed: usize, text: &str) -> (String, usize) {
+        DeleteChar(typed).execute(&mut self.state);
+        for c in text.chars() {
+            InsertChar(c).execute(&mut self.state);
+        }
+        self.text_and_cursor()
     }
 
     /// Feed a bracketed-paste payload, returning the synced `(text, byte_cursor)`.
@@ -285,6 +295,14 @@ mod tests {
         let mut editor = CommentVimEditor::from_buffer("hello world", 6);
         let ctrl_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
         assert_eq!(editor.feed_key(ctrl_w), ("world".to_string(), 0));
+    }
+
+    #[test]
+    fn replace_before_cursor_swaps_the_typed_fragment() {
+        let mut editor = CommentVimEditor::from_buffer("ok :ta end", 6);
+        let result = editor.replace_before_cursor(3, ":tada:");
+        assert_eq!(result, ("ok :tada: end".to_string(), 9));
+        assert_eq!(editor.label(), "INSERT");
     }
 
     #[test]

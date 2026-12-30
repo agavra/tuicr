@@ -3,6 +3,7 @@ pub mod cli;
 pub mod comment_vim;
 pub mod config;
 pub mod editor;
+pub(crate) mod emoji;
 pub mod error;
 pub mod forge;
 pub mod handler;

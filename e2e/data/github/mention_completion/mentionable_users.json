@@ -1,0 +1,1 @@
+{"data": {"repository": {"mentionableUsers": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [{"login": "alice", "name": "Alice Liddell"}, {"login": "erin", "name": "Erin Example"}, {"login": "frank", "name": null}]}}}}

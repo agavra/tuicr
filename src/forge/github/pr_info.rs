@@ -26,7 +26,7 @@ pub(crate) struct GhPullRequestInfoResponse {
     #[serde(default)]
     pub merge_state_status: Option<String>,
     #[serde(default, deserialize_with = "deserialize_review_requests")]
-    review_requests: Vec<String>,
+    review_requests: Vec<(String, bool)>,
     #[serde(default, deserialize_with = "deserialize_latest_reviews")]
     latest_reviews: Vec<PullRequestReviewStatus>,
     #[serde(default, deserialize_with = "deserialize_status_checks")]
@@ -199,7 +199,17 @@ impl GhPullRequestInfoResponse {
             review_decision: non_empty(self.review_decision),
             mergeable: non_empty(self.mergeable),
             merge_state: non_empty(self.merge_state_status),
-            requested_reviewers: self.review_requests,
+            requested_teams: self
+                .review_requests
+                .iter()
+                .filter(|(_, team)| *team)
+                .map(|(label, _)| label.clone())
+                .collect(),
+            requested_reviewers: self
+                .review_requests
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect(),
             latest_reviews: self.latest_reviews,
             checks: self.status_check_rollup,
             issue_comments: self.issue_comments,
@@ -209,7 +219,7 @@ impl GhPullRequestInfoResponse {
 
 fn deserialize_review_requests<'de, D>(
     deserializer: D,
-) -> std::result::Result<Vec<String>, D::Error>
+) -> std::result::Result<Vec<(String, bool)>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -298,13 +308,18 @@ fn issue_comment_label(comment: GhIssueComment) -> Option<PullRequestIssueCommen
     })
 }
 
-fn review_request_flat_label(node: GhReviewRequestFlat) -> Option<String> {
+/// The reviewer's label and whether it is a team.
+fn review_request_flat_label(node: GhReviewRequestFlat) -> Option<(String, bool)> {
     match node.type_name.as_deref() {
         Some("Team") => node
             .name
             .filter(|s| !s.is_empty())
-            .or(node.slug.filter(|s| !s.is_empty())),
-        _ => node.login.filter(|s| !s.is_empty()),
+            .or(node.slug.filter(|s| !s.is_empty()))
+            .map(|label| (label, true)),
+        _ => node
+            .login
+            .filter(|s| !s.is_empty())
+            .map(|login| (login, false)),
     }
 }
 
@@ -423,6 +438,7 @@ mod tests {
 
         let info = parse_pull_request_info(&json, &repo()).unwrap();
         assert_eq!(info.requested_reviewers, vec!["bob", "security"]);
+        assert_eq!(info.requested_teams, vec!["security"]);
         assert_eq!(info.latest_reviews.len(), 1);
         assert_eq!(info.checks.len(), 1);
     }

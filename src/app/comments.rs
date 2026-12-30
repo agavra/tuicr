@@ -890,10 +890,12 @@ impl App {
         let mut byte = 0usize;
         let mut line_start = 0usize;
         let mut line_len = 0usize;
-        for line in content.split('\n') {
+        // Rows wrap as displayed, with shortcodes shown as emoji.
+        let shown = crate::emoji::render_shortcodes(content);
+        for (line, shown) in content.split('\n').zip(shown.split('\n')) {
             line_start = byte;
             line_len = line.len();
-            let segs = crate::ui::comment_panel::wrap_segments(line, content_area)
+            let segs = crate::ui::comment_panel::wrap_segments(shown, content_area)
                 .len()
                 .max(1);
             if visual_target < visual + segs {
@@ -1037,6 +1039,8 @@ impl App {
         self.comment_cursor = 0;
         self.comment_preferred_column = None;
         self.comment_vim_editor = None;
+        self.comment_completion = None;
+        self.comment_completion_dismissed = None;
         self.comment_vim_command = None;
         self.comment_vim_pending = CommentVimPending::None;
         self.comment_is_review_level = false;
