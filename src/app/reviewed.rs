@@ -464,7 +464,7 @@ impl App {
 
     fn hunk_review_target(&self, file_idx: usize, hunk_idx: usize) -> Option<(PathBuf, String)> {
         let file = self.diff_files.get(file_idx)?;
-        let key = file.hunk_review_key(hunk_idx)?;
+        let key = self.hunk_keys.keys(file).get(hunk_idx)?.clone();
         Some((file.display_path().clone(), key))
     }
 
@@ -485,8 +485,8 @@ impl App {
     }
 
     pub fn is_hunk_reviewed(&self, file_idx: usize, hunk_idx: usize) -> bool {
-        // Skip key computation (which hashes every hunk in the file) when this
-        // file has no reviewed hunks — the common case for users not using `R`.
+        // Skip key computation (which hashes every hunk in the file the first
+        // time) when this file has no reviewed hunks — the common case for users not using `R`.
         let Some(file) = self.diff_files.get(file_idx) else {
             return false;
         };
@@ -693,8 +693,9 @@ impl App {
             return false;
         };
         !file.hunks.is_empty()
-            && file
-                .hunk_review_keys()
+            && self
+                .hunk_keys
+                .keys(file)
                 .iter()
                 .all(|key| review.reviewed_hunks.contains(key))
     }

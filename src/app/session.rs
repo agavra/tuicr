@@ -996,13 +996,12 @@ impl App {
         };
 
         let unchanged_file = previous_review.content_hash == Some(file.content_hash);
-        let valid_hunks: HashSet<_> = file.hunk_review_keys().into_iter().collect();
-        let reviewed_hunks = previous_review
-            .reviewed_hunks
-            .iter()
-            .filter(|key| valid_hunks.contains(*key))
-            .cloned()
-            .collect();
+        let mut reviewed_hunks = previous_review.reviewed_hunks.clone();
+        // No marks means nothing to carry, so skip hashing the file's hunks.
+        if !reviewed_hunks.is_empty() {
+            let valid_hunks: HashSet<_> = file.hunk_review_keys().into_iter().collect();
+            reviewed_hunks.retain(|key| valid_hunks.contains(key));
+        }
         let (file_comments, line_comments) = if unchanged_file {
             (
                 previous_review
