@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::comment_panel::{comment_box_content_area, wrap_segments};
 use crate::ui::text_utils::SearchPattern;
 use std::borrow::Cow;
 
@@ -33,6 +34,73 @@ fn find_search_match(
             start_idx.checked_sub(1)
         };
         first.and_then(|line_idx| (0..=line_idx).rev().find(|&line_idx| matches(line_idx)))
+    }
+}
+
+struct CommentBox<'a> {
+    sections: Vec<CommentBoxSection<'a>>,
+    content_area: Option<usize>,
+}
+
+struct CommentBoxSection<'a> {
+    searchable_header: Option<String>,
+    body: &'a str,
+}
+
+impl<'a> CommentBox<'a> {
+    fn wrapped(body: &'a str, viewport_width: usize) -> Self {
+        Self {
+            sections: vec![CommentBoxSection {
+                searchable_header: None,
+                body,
+            }],
+            content_area: Some(comment_box_content_area(viewport_width)),
+        }
+    }
+
+    fn unwrapped(sections: Vec<CommentBoxSection<'a>>) -> Self {
+        Self {
+            sections,
+            content_area: None,
+        }
+    }
+
+    /// Matching rows relative to the top border, and the number of rows the box takes.
+    fn search(&self, needle: &SearchPattern) -> (Vec<usize>, usize) {
+        let mut matches = Vec::new();
+        let mut row = 0;
+        for section in &self.sections {
+            if section
+                .searchable_header
+                .as_ref()
+                .is_some_and(|header| needle.is_match(header))
+            {
+                matches.push(row);
+            }
+            row += 1;
+            for line in section.body.split('\n') {
+                let text = line.strip_suffix('\r').unwrap_or(line);
+                let segments = match self.content_area {
+                    Some(width) => wrap_segments(line, width),
+                    None => vec![line],
+                };
+                let segment_starts: Vec<usize> = segments
+                    .iter()
+                    .scan(0, |next, segment| {
+                        let start = *next;
+                        *next += segment.len();
+                        Some(start)
+                    })
+                    .collect();
+                matches.extend(needle.match_starts(text).into_iter().map(|start| {
+                    row + segment_starts.partition_point(|&segment| segment <= start) - 1
+                }));
+                row += segments.len();
+            }
+        }
+        matches.dedup();
+        let bottom_border = 1;
+        (matches, row + bottom_border)
     }
 }
 
@@ -219,16 +287,24 @@ impl App {
         };
         let mut matches = Vec::new();
         let mut pr_info_lines = None;
-        let mut last_thread_match: Option<(usize, bool)> = None;
-        for line_idx in 0..self.line_annotations.len() {
-            let matched = match self.line_annotations.get(line_idx) {
-                Some(AnnotatedLine::SideBySideLine {
+        let mut next_line = 0;
+        while let Some(annotation) = self.line_annotations.get(next_line) {
+            let line_idx = next_line;
+            if let Some(comment_box) = self.comment_box_for_search(annotation) {
+                let (rows, height) = comment_box.search(needle);
+                matches.extend(rows.into_iter().map(|row| line_idx + row));
+                next_line += height;
+                continue;
+            }
+            next_line += 1;
+            let matched = match annotation {
+                AnnotatedLine::SideBySideLine {
                     file_idx,
                     hunk_idx,
                     del_line_idx,
                     add_line_idx,
                     ..
-                }) => self
+                } => self
                     .diff_files
                     .get(*file_idx)
                     .and_then(|file| file.hunks.get(*hunk_idx))
@@ -238,15 +314,6 @@ impl App {
                             .filter_map(|idx| idx.and_then(|idx| hunk.lines.get(idx)))
                             .any(|line| needle.is_match(&line.content))
                     }),
-                Some(AnnotatedLine::RemoteThreadLine { thread_idx, .. }) => match last_thread_match
-                {
-                    Some((last_idx, last_matched)) if last_idx == *thread_idx => last_matched,
-                    _ => {
-                        let matched = self.thread_matches_search(*thread_idx, needle);
-                        last_thread_match = Some((*thread_idx, matched));
-                        matched
-                    }
-                },
                 _ => self
                     .line_text_for_search(line_idx, &mut pr_info_lines)
                     .is_some_and(|text| needle.is_match(&text)),
@@ -259,18 +326,59 @@ impl App {
         self.search_matches = matches;
     }
 
-    fn thread_matches_search(&self, thread_idx: usize, needle: &SearchPattern) -> bool {
-        let Some(thread) = self.forge_review_threads.get(thread_idx) else {
-            return false;
+    fn comment_box_for_search(&self, annotation: &AnnotatedLine) -> Option<CommentBox<'_>> {
+        let badge = || self.forge_kind().map_or("forge", |kind| kind.badge_label());
+        let body = match annotation {
+            AnnotatedLine::IssueComment { comment_idx } => {
+                let info = self.pr_info.as_ref()?;
+                &info.issue_comments.get(*comment_idx)?.body
+            }
+            AnnotatedLine::ReviewComment { comment_idx } => {
+                &self.session.review_comments.get(*comment_idx)?.content
+            }
+            AnnotatedLine::FileComment {
+                file_idx,
+                comment_idx,
+            } => {
+                let path = self.diff_files.get(*file_idx)?.display_path();
+                let review = self.session.files.get(path)?;
+                &review.file_comments.get(*comment_idx)?.content
+            }
+            AnnotatedLine::LineComment {
+                file_idx,
+                line,
+                comment_idx,
+                ..
+            } => {
+                let path = self.diff_files.get(*file_idx)?.display_path();
+                let review = self.session.files.get(path)?;
+                &review.line_comments.get(line)?.get(*comment_idx)?.content
+            }
+            AnnotatedLine::RemoteReviewSummaryLine { summary_idx } => {
+                let summary = self.forge_review_summaries.get(*summary_idx)?;
+                let author = summary.author.as_deref().unwrap_or("unknown");
+                return Some(CommentBox::unwrapped(vec![CommentBoxSection {
+                    searchable_header: Some(format!("{} @{author}", badge())),
+                    body: &summary.body,
+                }]));
+            }
+            AnnotatedLine::RemoteThreadLine { thread_idx, .. } => {
+                let thread = self.forge_review_threads.get(*thread_idx)?;
+                let sections = thread
+                    .comments
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, comment)| CommentBoxSection {
+                        searchable_header: (idx == 0)
+                            .then(|| format!("{} {}", badge(), thread.path)),
+                        body: &comment.body,
+                    })
+                    .collect();
+                return Some(CommentBox::unwrapped(sections));
+            }
+            _ => return None,
         };
-        needle.is_match(&format!(
-            "{} {}",
-            self.forge_kind().map_or("forge", |kind| kind.badge_label()),
-            thread.path
-        )) || thread
-            .comments
-            .iter()
-            .any(|comment| needle.is_match(&comment.body))
+        Some(CommentBox::wrapped(body, self.diff_state.viewport_width))
     }
 
     pub fn clear_search_highlight(&mut self) {
@@ -330,25 +438,7 @@ impl App {
                 let info = self.pr_info.as_ref()?;
                 Some(Cow::Owned(format!("PR #{} Comments", info.details.number)))
             }
-            AnnotatedLine::IssueComment { comment_idx } => {
-                let info = self.pr_info.as_ref()?;
-                let comment = info.issue_comments.get(*comment_idx)?;
-                Some(Cow::Borrowed(comment.body.as_str()))
-            }
             AnnotatedLine::ReviewCommentsHeader => Some(Cow::Borrowed("Review comments")),
-            AnnotatedLine::ReviewComment { comment_idx } => {
-                let comment = self.session.review_comments.get(*comment_idx)?;
-                Some(Cow::Borrowed(comment.content.as_str()))
-            }
-            AnnotatedLine::RemoteReviewSummaryLine { summary_idx } => {
-                let summary = self.forge_review_summaries.get(*summary_idx)?;
-                let author = summary.author.as_deref().unwrap_or("unknown");
-                Some(Cow::Owned(format!(
-                    "{} @{author} {}",
-                    self.forge_kind().map_or("forge", |kind| kind.badge_label()),
-                    summary.body
-                )))
-            }
             AnnotatedLine::FileHeader { file_idx } => {
                 let file = self.diff_files.get(*file_idx)?;
                 Some(Cow::Owned(format!(
@@ -356,27 +446,6 @@ impl App {
                     file.display_path().display(),
                     file.status.as_char()
                 )))
-            }
-            AnnotatedLine::FileComment {
-                file_idx,
-                comment_idx,
-            } => {
-                let path = self.diff_files.get(*file_idx)?.display_path();
-                let review = self.session.files.get(path)?;
-                let comment = review.file_comments.get(*comment_idx)?;
-                Some(Cow::Borrowed(comment.content.as_str()))
-            }
-            AnnotatedLine::LineComment {
-                file_idx,
-                line,
-                comment_idx,
-                ..
-            } => {
-                let path = self.diff_files.get(*file_idx)?.display_path();
-                let review = self.session.files.get(path)?;
-                let comments = review.line_comments.get(line)?;
-                let comment = comments.get(*comment_idx)?;
-                Some(Cow::Borrowed(comment.content.as_str()))
             }
             AnnotatedLine::Expander { gap_id, direction } => {
                 let arrow = match direction {
@@ -449,7 +518,12 @@ impl App {
                     .unwrap_or("");
                 Some(Cow::Owned(format!("{} {}", del_content, add_content)))
             }
-            AnnotatedLine::RemoteThreadLine { .. }
+            AnnotatedLine::IssueComment { .. }
+            | AnnotatedLine::ReviewComment { .. }
+            | AnnotatedLine::RemoteReviewSummaryLine { .. }
+            | AnnotatedLine::FileComment { .. }
+            | AnnotatedLine::LineComment { .. }
+            | AnnotatedLine::RemoteThreadLine { .. }
             | AnnotatedLine::Spacing
             | AnnotatedLine::ReviewedBanner { .. } => None,
         }

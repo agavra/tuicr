@@ -673,3 +673,21 @@ fn single_file_view_config_sole_pane_header_names_first_file_on_first_frame() {
         "first-frame header still shows the overview:\n{header}"
     );
 }
+
+#[test]
+fn should_match_the_issue_comment_line_containing_the_text_in_diff_search() {
+    let mut app = build_pr_app();
+    let info = app.pr_info.as_mut().expect("PR info");
+    info.issue_comments[0].body = "intro\nneedle\nlast".to_string();
+    app.rebuild_annotations();
+    let top_border = app
+        .line_annotations
+        .iter()
+        .position(|row| matches!(row, crate::app::AnnotatedLine::IssueComment { .. }))
+        .expect("issue comment");
+    app.search_buffer = "needle".to_string();
+
+    assert!(app.search_in_diff_from_cursor());
+
+    assert_eq!(app.search_matches, [top_border + 2]);
+}
