@@ -15,6 +15,10 @@ use crate::model::{DiffLine, LineOrigin};
 /// Changed byte ranges of one line, sorted and non-overlapping.
 pub type ChangedRanges = Vec<Range<usize>>;
 
+/// Cap each line before grapheme segmentation. Even an edit with a tiny
+/// LCS after trimming can be expensive to tokenize across a generated line.
+const MAX_WORD_DIFF_LINE_BYTES: usize = 4 * 1024;
+
 /// Skip pairs whose token-count product exceeds this. The LCS table is
 /// `n * m` cells, and a line that long is unreadable either way.
 const MAX_LCS_CELLS: usize = 250_000;
@@ -60,7 +64,7 @@ pub fn hunk_changed_ranges(lines: &[DiffLine]) -> Vec<Option<ChangedRanges>> {
 /// Changed byte ranges of `old` and `new` when they are similar enough to
 /// be read as an edit of one another.
 pub fn changed_ranges(old: &str, new: &str) -> Option<(ChangedRanges, ChangedRanges)> {
-    if old == new {
+    if old.len().max(new.len()) > MAX_WORD_DIFF_LINE_BYTES || old == new {
         return None;
     }
     let old_tokens = tokenize(old);
@@ -338,6 +342,35 @@ mod tests {
         let huge_old = format!("alpha {huge_mid}omega");
         let huge_new = format!("beta {huge_mid}gamma");
         assert_eq!(changed_ranges(&huge_old, &huge_new), None);
+    }
+
+    #[test]
+    fn should_keep_exact_byte_ranges_after_trimming_common_tokens() {
+        let context = "value + ".repeat(250);
+        let prefix = format!("\t{context}café(");
+        let suffix = format!(");  {context}");
+        let old = format!("{prefix}e\u{0301}, b{suffix}");
+        let new = format!("{prefix}λ;  b{suffix}");
+        let start = prefix.len();
+
+        let (old_ranges, new_ranges) = changed_ranges(&old, &new).expect("small token edit");
+        assert_eq!(old_ranges.len(), 1);
+        assert_eq!(new_ranges.len(), 1);
+        assert_eq!(old_ranges[0], start..start + "e\u{0301}, ".len());
+        assert_eq!(new_ranges[0], start..start + "λ;  ".len());
+    }
+
+    #[test]
+    fn should_skip_oversized_lines_even_with_a_small_edit() {
+        let old = "let x = 17;";
+        let new = format!("let x = 14;{}", " ".repeat(8 * 1024));
+        let padded_old = format!("{old}{}", " ".repeat(8 * 1024));
+
+        assert_eq!(
+            changed_ranges(&padded_old, &new),
+            None,
+            "oversized pairs should omit word emphasis even when trimming would leave one token"
+        );
     }
 
     #[test]

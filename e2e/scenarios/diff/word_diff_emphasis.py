@@ -2,6 +2,7 @@
 # Covers #184: a modified line emphasizes only the changed word, in the unified and side-by-side views. `:set
 # noworddiff` / `:set worddiff!` turn it off and on, and it survives a resize: since the renderers rebuild their
 # annotations when the width changes, the frame drawn for the resize lost the emphasis before #860's fix.
+# The 10WH word-diff budget keeps oversized lines plain even when they have a small edit.
 import re
 
 from e2e import Failure, Scenario, Tui, repos, scenario
@@ -70,17 +71,22 @@ def assert_plain(tui: Tui, text: str, where: str) -> None:
 @scenario
 def main(s: Scenario) -> None:
     r = repos.empty_repo(s.dir / "repo")
-    body = 'fn main() {\n    LINE\n    println!("{}", total);\n}\n'
-    repos.write(r / "totals.txt", body.replace("LINE", OLD))
+    wide_old = "let wide = 17;"
+    wide_new = "let wide = 14;"
+    suffix = " same" * 1600
+    body = 'fn main() {\n    LINE\n    println!("{}", total);\n    WIDE' + suffix + "\n}\n"
+    repos.write(r / "totals.txt", body.replace("LINE", OLD).replace("WIDE", wide_old))
     repos.git(r, "add", "totals.txt")
     repos.git(r, "commit", "-qm", "c1")
-    repos.write(r / "totals.txt", body.replace("LINE", NEW))
+    repos.write(r / "totals.txt", body.replace("LINE", NEW).replace("WIDE", wide_new))
     repos.git(r, "commit", "-qam", "c2")
 
     tui = s.start("-r", "HEAD~1..HEAD", cwd=r)
     tui.wait_for("Files · 0/2").wait_for(re.escape(NEW)).settle()
     assert_emphasized(tui, OLD, "unified, default on")
     assert_emphasized(tui, NEW, "unified, default on")
+    assert_plain(tui, wide_old, "unified, oversized line")
+    assert_plain(tui, wide_new, "unified, oversized line")
 
     tui.cmd("set noworddiff").wait_for("Word diff: off").settle()
     assert_plain(tui, OLD, "unified, :set noworddiff")
