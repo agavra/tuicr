@@ -18,6 +18,7 @@ use ratatui::text::{Line, Span};
 
 use crate::app::{AnnotatedLine, App, DiffViewMode, WrapStyle, sbs_overhead};
 use crate::model::LineSide;
+use crate::ui::line_window::wrap_prefix;
 use crate::ui::text_utils::{wrap_spans, wrap_spans_lead};
 use crate::ui::{comment_panel, diff_view};
 
@@ -116,9 +117,14 @@ pub(crate) fn annotation_row_height(app: &App, idx: usize) -> usize {
             ..
         } if app.diff_view_mode == DiffViewMode::SideBySide => {
             let content_width = sbs_content_width(app, viewport_width);
+            let height = app.diff_state.viewport_height;
             let (left, right) =
                 sbs_row_contents(app, *file_idx, *hunk_idx, *del_line_idx, *add_line_idx);
-            wrap_side_max(&left, &right, content_width)
+            wrap_side_max(
+                wrap_prefix(left, content_width, height),
+                wrap_prefix(right, content_width, height),
+                content_width,
+            )
         }
 
         AnnotatedLine::ExpandedContext {
@@ -127,10 +133,11 @@ pub(crate) fn annotation_row_height(app: &App, idx: usize) -> usize {
         } if app.diff_view_mode == DiffViewMode::SideBySide => {
             let content = app
                 .get_expanded_line(gap_id, *li)
-                .map(|dl| dl.content.clone())
+                .map(|dl| dl.content.as_str())
                 .unwrap_or_default();
             let content_width = sbs_content_width(app, viewport_width);
-            wrap_side_max(&content, &content, content_width)
+            let content = wrap_prefix(content, content_width, app.diff_state.viewport_height);
+            wrap_side_max(content, content, content_width)
         }
 
         AnnotatedLine::DiffLine { .. } | AnnotatedLine::ExpandedContext { .. }
@@ -140,10 +147,11 @@ pub(crate) fn annotation_row_height(app: &App, idx: usize) -> usize {
         {
             let content_width =
                 viewport_width - crate::app::unified_gutter(app.lineno_width()) as usize;
-            wrap_len(
-                app.content_for_side(idx, LineSide::New).unwrap_or_default(),
-                content_width,
-            )
+            let content = app.content_for_side(idx, LineSide::New).unwrap_or_default();
+            // Cut to the same prefix as the renderer, which sizes it by the
+            // full viewport width.
+            let content = wrap_prefix(content, viewport_width, app.diff_state.viewport_height);
+            wrap_len(content, content_width)
         }
 
         AnnotatedLine::DiffLine { .. } | AnnotatedLine::ExpandedContext { .. }
@@ -208,20 +216,20 @@ fn sbs_content_width(app: &App, viewport_width: usize) -> usize {
     viewport_width.saturating_sub(overhead) / 2
 }
 
-fn sbs_row_contents(
-    app: &App,
+fn sbs_row_contents<'a>(
+    app: &'a App,
     file_idx: usize,
     hunk_idx: usize,
     del_line_idx: Option<usize>,
     add_line_idx: Option<usize>,
-) -> (String, String) {
+) -> (&'a str, &'a str) {
     let hunk = app
         .diff_files
         .get(file_idx)
         .and_then(|f| f.hunks.get(hunk_idx));
-    let get = |i: Option<usize>| -> String {
+    let get = |i: Option<usize>| -> &'a str {
         i.and_then(|idx| hunk.and_then(|h| h.lines.get(idx)))
-            .map(|dl| dl.content.clone())
+            .map(|dl| dl.content.as_str())
             .unwrap_or_default()
     };
     (get(del_line_idx), get(add_line_idx))
@@ -320,19 +328,23 @@ fn full_row_text(app: &App, idx: usize, annotation: &AnnotatedLine) -> String {
 
         AnnotatedLine::ExpandedContext { gap_id, line_idx } => {
             // Unified branch; SBS is handled by the outer match.
-            let dl = app.get_expanded_line(gap_id, *line_idx).cloned();
+            let dl = app.get_expanded_line(gap_id, *line_idx);
             let (lineno, content) = match dl {
                 Some(dl) => (
                     diff_view::expanded_context_lineno_field(
-                        &dl,
+                        dl,
                         lw,
                         app.relative_line_numbers,
                         idx,
                         app.diff_state.cursor_line,
                     ),
-                    dl.content,
+                    wrap_prefix(
+                        &dl.content,
+                        app.diff_state.viewport_width,
+                        app.diff_state.viewport_height,
+                    ),
                 ),
-                None => (" ".repeat(lw + 1), String::new()),
+                None => (" ".repeat(lw + 1), ""),
             };
             format!("{indicator}{lineno}  {content}")
         }
@@ -362,7 +374,12 @@ fn full_row_text(app: &App, idx: usize, annotation: &AnnotatedLine) -> String {
                         diff_view::stage_cell(dl),
                     );
                     let prefix = diff_view::unified_line_origin_marker(dl);
-                    format!("{indicator}{lineno}{prefix} {}", dl.content)
+                    let content = wrap_prefix(
+                        &dl.content,
+                        app.diff_state.viewport_width,
+                        app.diff_state.viewport_height,
+                    );
+                    format!("{indicator}{lineno}{prefix} {content}")
                 }
                 None => format!("{indicator}{}", " ".repeat(lw + 1)),
             }

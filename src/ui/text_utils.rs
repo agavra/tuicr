@@ -447,7 +447,7 @@ fn split_pairs_at_ranges(
 /// Cells one grapheme cluster takes when ratatui draws it. Tabs count as one
 /// cell, as they always have in `wrap_spans`; other control characters are
 /// not drawn at all.
-fn grapheme_cells(grapheme: &str) -> usize {
+pub(super) fn grapheme_cells(grapheme: &str) -> usize {
     if grapheme == "\t" {
         1
     } else if grapheme.contains(char::is_control) {
