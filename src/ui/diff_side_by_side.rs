@@ -8,7 +8,7 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, FocusedPanel, InputMode};
+use crate::app::{App, FocusedPanel, InputMode, RemoteThreadIndex};
 use crate::model::{DiffLine, LineOrigin, LineRange, LineSide};
 use crate::theme::Theme;
 use crate::ui::comment_panel;
@@ -375,6 +375,8 @@ struct SideBySideContext<'a> {
     comment_line_range: Option<LineRange>,
     editing_comment_id: Option<&'a str>,
     current_file_idx: usize,
+    // Built once per frame so anchor rows don't scan every remote thread.
+    remote_index: RemoteThreadIndex,
     // RefCell so deeply-nested rendering helpers can push without each
     // intermediate function needing a `&mut Vec` parameter threaded through.
     comment_bars: std::cell::RefCell<Vec<crate::ui::diff_view::CommentBarAnchor>>,
@@ -479,6 +481,7 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         comment_line_range: app.comment_line_range.map(|(r, _)| r),
         editing_comment_id: app.editing_comment_id.as_deref(),
         current_file_idx: app.diff_state.current_file_idx,
+        remote_index: app.build_remote_thread_index(),
         comment_bars: std::cell::RefCell::new(Vec::new()),
         sbs_meta: std::cell::RefCell::new(std::collections::HashMap::new()),
         visible_start,
@@ -1676,32 +1679,16 @@ fn add_remote_threads_to_line(
     mut line_idx: usize,
     lines: &mut Vec<Line>,
 ) -> usize {
-    use crate::forge::remote_comments::{PrCommentsVisibility, RemoteCommentSide};
     let visibility = ctx.app.session.remote_comments_visibility;
-    if matches!(visibility, PrCommentsVisibility::Hide) {
-        return line_idx;
-    }
-    let target_path = file_path.to_string_lossy();
-    for thread in &ctx.app.forge_review_threads {
+    for &thread_idx in ctx
+        .app
+        .remote_threads_at(&ctx.remote_index, file_path, line_num, side)
+        .iter()
+    {
+        let thread = &ctx.app.forge_review_threads[thread_idx];
         let Some(muted) = visibility.render_decision(thread) else {
             continue;
         };
-        if thread.path != *target_path {
-            continue;
-        }
-        let Some(thread_line) = thread.line else {
-            continue;
-        };
-        if thread_line != line_num {
-            continue;
-        }
-        let matches_side = matches!(
-            (thread.side, side),
-            (RemoteCommentSide::Right, LineSide::New) | (RemoteCommentSide::Left, LineSide::Old)
-        );
-        if !matches_side {
-            continue;
-        }
         let thread_lines = comment_panel::format_remote_thread_lines(
             ctx.theme,
             thread,
@@ -1721,7 +1708,7 @@ fn add_remote_threads_to_line(
         crate::ui::diff_view::push_comment_bar(
             &mut ctx.comment_bars.borrow_mut(),
             box_top_row,
-            Some(crate::model::LineRange::single(thread_line)),
+            Some(crate::model::LineRange::single(line_num)),
         );
     }
     line_idx

@@ -9,8 +9,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, FocusedPanel, InputMode, WrapStyle};
-use crate::forge::remote_comments::PrCommentsVisibility;
+use crate::app::{App, FocusedPanel, InputMode, RemoteThreadIndex, WrapStyle};
 use crate::model::{DiffLine, LineOrigin, LineRange, LineSide};
 use crate::theme::Theme;
 use crate::ui::comment_panel;
@@ -130,6 +129,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
     // building, so fall back to a full build there.
     let (visible_start, visible_end) = crate::ui::diff_view::diff_visible_range(app, inner);
     let search_style = styles::search_match_style(&app.theme);
+    let remote_index = app.build_remote_thread_index();
 
     // Records per-comment bar info — populated at each line-level comment
     // call site and consumed by the bar paint pass at the end of render.
@@ -509,6 +509,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             &mut line_idx,
                             current_line_idx,
                             app,
+                            &remote_index,
                             path,
                             old_ln,
                             LineSide::Old,
@@ -695,6 +696,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             &mut line_idx,
                             current_line_idx,
                             app,
+                            &remote_index,
                             path,
                             new_ln,
                             LineSide::New,
@@ -1010,54 +1012,33 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
 }
 
 /// Render remote review threads anchored at `(path, line, side)` into the
-/// growing line buffer. No-op when `:comments hide` is active or when no
-/// threads anchor here. Resolved/outdated threads use muted styling per
-/// the spec; visible-but-resolved threads only render under `:comments all`.
+/// growing line buffer. No-op when no visible threads anchor here (the index
+/// is empty under `:comments hide`). Resolved/outdated threads use muted styling
+/// per the spec; visible-but-resolved threads only render under `:comments all`.
 #[allow(clippy::too_many_arguments)]
 fn render_remote_threads_for_anchor(
     lines: &mut Vec<ratatui::text::Line<'static>>,
     line_idx: &mut usize,
     current_line_idx: usize,
     app: &App,
+    remote_index: &RemoteThreadIndex,
     file_path: &std::path::Path,
     line: u32,
     side: LineSide,
     comment_bars: &mut Vec<crate::ui::diff_view::CommentBarAnchor>,
 ) {
-    let visibility = app.session.remote_comments_visibility;
-    if matches!(visibility, PrCommentsVisibility::Hide) {
-        return;
-    }
     if app.forge_review_threads.is_empty() {
         return;
     }
-    let target_path = file_path.to_string_lossy();
-    for thread in &app.forge_review_threads {
+    let visibility = app.session.remote_comments_visibility;
+    for &thread_idx in app
+        .remote_threads_at(remote_index, file_path, line, side)
+        .iter()
+    {
+        let thread = &app.forge_review_threads[thread_idx];
         let Some(muted) = visibility.render_decision(thread) else {
             continue;
         };
-        if thread.path != *target_path {
-            continue;
-        }
-        let Some(thread_line) = thread.line else {
-            continue;
-        };
-        if thread_line != line {
-            continue;
-        }
-        let matches_side = matches!(
-            (thread.side, side),
-            (
-                crate::forge::remote_comments::RemoteCommentSide::Right,
-                LineSide::New
-            ) | (
-                crate::forge::remote_comments::RemoteCommentSide::Left,
-                LineSide::Old
-            )
-        );
-        if !matches_side {
-            continue;
-        }
 
         // Render the entire thread as one fused box so it reads as a
         // single discussion unit.
@@ -1079,7 +1060,7 @@ fn render_remote_threads_for_anchor(
         push_comment_bar(
             comment_bars,
             box_top_row,
-            Some(crate::model::LineRange::single(thread_line)),
+            Some(crate::model::LineRange::single(line)),
         );
     }
 }

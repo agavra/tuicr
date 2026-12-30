@@ -21,3 +21,6 @@ pub mod text_utils;
 pub mod theme_picker;
 
 pub use app_layout::render;
+
+#[cfg(test)]
+mod remote_thread_parity_tests;
