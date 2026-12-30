@@ -194,13 +194,13 @@ fn summary_from_entry(
     slug: String,
     entry: ManifestEntry,
 ) -> SessionSummary {
-    let path = reviews_dir.join(entry.path);
+    let path = reviews_dir.join(&entry.path);
     let active = active_paths.contains(&storage::normalize_path_for_comparison(&path));
     let kind = match entry.kind {
         ManifestKind::Local => SessionKind::Local,
         ManifestKind::Pr { .. } => SessionKind::Pr,
     };
-    let slug = storage::session_slug_from_manifest(slug, &entry.kind, &path);
+    let slug = storage::session_slug_from_manifest(slug, &entry, &path);
     SessionSummary {
         session_ref: SessionRef::from_path(path),
         slug,

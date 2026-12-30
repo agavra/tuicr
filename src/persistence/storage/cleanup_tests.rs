@@ -796,6 +796,79 @@ fn should_prune_only_sessions_without_comments_or_reviewed_state() {
 }
 
 #[test]
+fn should_match_a_payload_scan_for_empty_prune_after_external_edits() {
+    let temp = tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let reviews_dir = temp.path().join("reviews");
+
+    let with_comment = |branch: &str| {
+        let mut session = test_session(repo.clone());
+        session.branch_name = Some(branch.into());
+        session.review_comments.push(Comment::new(
+            "keep me".into(),
+            CommentType::from_id("note"),
+            None,
+        ));
+        session
+    };
+    let mut cleared = with_comment("cleared-externally");
+    let cleared_path = save_session_in_dir(&cleared, &reviews_dir).unwrap();
+    cleared.review_comments.clear();
+
+    let commented = with_comment("commented-externally");
+    let mut initially_empty = commented.clone();
+    initially_empty.review_comments.clear();
+    let commented_path = save_session_in_dir(&initially_empty, &reviews_dir).unwrap();
+
+    let protected = with_comment("existing-comment");
+    let protected_path = save_session_in_dir(&protected, &reviews_dir).unwrap();
+    let mut marked = test_session(repo.clone());
+    marked.branch_name = Some("marked-hunk".into());
+    marked
+        .get_file_mut(&PathBuf::from("src/main.rs"))
+        .unwrap()
+        .toggle_hunk_reviewed("hunk".into());
+    let marked_path = save_session_in_dir(&marked, &reviews_dir).unwrap();
+
+    // An interrupted manifest write can leave either side of the empty
+    // decision stale. Exercise an external edit in both directions.
+    fs::write(&cleared_path, serde_json::to_vec(&cleared).unwrap()).unwrap();
+    fs::write(&commented_path, serde_json::to_vec(&commented).unwrap()).unwrap();
+
+    // Even a current stamp and cached zero count cannot authorize deletion.
+    let mut indexed = manifest::load_manifest(&reviews_dir).unwrap();
+    for entry in indexed.entries.values_mut().flatten() {
+        if reviews_dir.join(&entry.path) == protected_path {
+            entry.display.comment_count = 0;
+        }
+    }
+    manifest::save_manifest(&reviews_dir, &indexed).unwrap();
+
+    let prune = |dry_run| {
+        prune_review_sessions_in_dir(&reviews_dir, None, PruneCriterion::Empty, dry_run)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![cleared_path.clone()];
+    assert_eq!(prune(true), expected);
+    let mut old_manifest = indexed.clone();
+    for entry in old_manifest.entries.values_mut().flatten() {
+        entry.indexed = None;
+    }
+    manifest::save_manifest(&reviews_dir, &old_manifest).unwrap();
+    assert_eq!(prune(true), expected);
+    manifest::save_manifest(&reviews_dir, &indexed).unwrap();
+    assert_eq!(prune(false), expected);
+    assert!(!cleared_path.exists());
+    for path in [commented_path, protected_path, marked_path] {
+        assert!(path.is_file(), "prune removed {}", path.display());
+    }
+}
+
+#[test]
 fn should_skip_active_sessions_during_prune_and_dry_run() {
     for dry_run in [true, false] {
         let temp = tempdir().unwrap();

@@ -1318,6 +1318,61 @@ fn should_split_unreadable_legacy_file_into_absent_corrupt_and_io_error() {
 }
 
 #[test]
+fn should_cache_legacy_display_slug_without_changing_lookup_or_write_identity() {
+    let g = reviews();
+    let key = key_on(GHE, HEAD);
+    let legacy = write_legacy(&g, &key, "old");
+    let store = crate::review_store::ReviewStore::with_reviews_dir(&g.path);
+    let hostless = "gh:o/r/pr/42";
+    let qualified = "gh:o/r/pr/42@ghe.internal";
+    let assert_identity = || {
+        let summaries = store.list_all_sessions().unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].slug, qualified);
+        assert_eq!(summaries[0].session_ref.path(), legacy);
+        assert!(store.resolve_pr_session(hostless).unwrap().is_none());
+        assert_eq!(
+            store.resolve_pr_session(qualified).unwrap().unwrap().path(),
+            legacy
+        );
+        assert_eq!(hosts_in(&manifest_of(&g), hostless), vec![None]);
+        assert!(!manifest_of(&g).entries.contains_key(qualified));
+    };
+    assert_identity();
+
+    let mut old = manifest_of(&g);
+    old.entries.get_mut(hostless).unwrap()[0].indexed = None;
+    manifest::save_manifest(&g.path, &old).unwrap();
+    assert_identity();
+
+    assert_eq!(save_session(&session_with(&key, "new")).unwrap(), legacy);
+    assert!(!new_file(&g, &key).exists());
+    assert_eq!(
+        manifest_of(&g).entries[hostless][0]
+            .indexed
+            .as_ref()
+            .unwrap()
+            .display_slug
+            .as_deref(),
+        Some(qualified),
+    );
+    assert_identity();
+
+    let key = key_on("other.internal", HEAD);
+    fs::write(
+        &legacy,
+        serde_json::to_vec(&session_with(&key, "changed externally")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        store.list_all_sessions().unwrap()[0].slug,
+        "gh:o/r/pr/42@other.internal"
+    );
+    assert!(store.resolve_pr_session(qualified).unwrap().is_none());
+    assert_eq!(hosts_in(&manifest_of(&g), hostless), vec![None]);
+}
+
+#[test]
 fn should_verify_legacy_host_before_pruning_but_preserve_list_discovery() {
     for io_error in [false, true] {
         let g = reviews();
