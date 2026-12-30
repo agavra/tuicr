@@ -597,6 +597,7 @@ impl App {
             comment_vim_enabled: false,
             q_quits: false,
             advance_on_reviewed: false,
+            complete_file_on_hunks: false,
             copy_on_quit: CopyOnQuit::default(),
             comment_tab_width: crate::vcs::TAB_WIDTH,
             comment_vim_editor: None,

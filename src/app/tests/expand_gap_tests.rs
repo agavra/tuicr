@@ -2870,3 +2870,147 @@ fn zero_new_count_deletion_hunk_goto_new_eof_line_expands_with_old_offset() {
     }
     assert_eq!(app.expanded_top.get(&eof).map(Vec::len), Some(1));
 }
+
+// ---- complete_file_on_hunks (#1115) ----------------------------------------
+
+#[test]
+fn should_complete_file_when_all_hunks_reviewed() {
+    let mut app = advance_app(&["a.rs", "b.rs"], 2);
+    app.advance_on_reviewed = false;
+    app.complete_file_on_hunks = true;
+
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk 0");
+    app.toggle_hunk_reviewed();
+    assert!(!app.session.is_diff_reviewed(&app.diff_files[0]));
+
+    app.diff_state.cursor_line = app.hunk_header_line(0, 1).expect("missing hunk 1");
+    app.toggle_hunk_reviewed();
+    assert!(app.session.is_diff_reviewed(&app.diff_files[0]));
+    assert!(app.should_collapse_file(0));
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.calculate_file_scroll_offset(0)
+    );
+}
+
+#[test]
+fn should_not_complete_file_when_complete_file_on_hunks_is_false() {
+    let mut app = advance_app(&["a.rs"], 1);
+    app.advance_on_reviewed = false;
+    assert!(!app.complete_file_on_hunks);
+
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk 0");
+    app.toggle_hunk_reviewed();
+    assert!(!app.session.is_diff_reviewed(&app.diff_files[0]));
+}
+
+#[test]
+fn should_complete_file_and_advance_to_next_hunk_when_both_enabled() {
+    let mut app = advance_app(&["a.rs", "b.rs"], 2);
+    app.complete_file_on_hunks = true;
+
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk 0");
+    app.toggle_hunk_reviewed();
+    assert!(!app.session.is_diff_reviewed(&app.diff_files[0]));
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.hunk_header_line(0, 1).expect("missing hunk 1")
+    );
+
+    app.toggle_hunk_reviewed();
+    assert!(app.session.is_diff_reviewed(&app.diff_files[0]));
+    assert_eq!(app.diff_state.current_file_idx, 1);
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.hunk_header_line(1, 0).expect("missing b.rs hunk 0")
+    );
+}
+
+#[test]
+fn should_not_unmark_already_reviewed_file_when_complete_file_on_hunks() {
+    let mut app = advance_app(&["a.rs"], 1);
+    app.advance_on_reviewed = false;
+    app.complete_file_on_hunks = true;
+
+    app.toggle_reviewed_for_file_idx(0, true);
+    assert!(app.session.is_diff_reviewed(&app.diff_files[0]));
+    // Expand the reviewed file so its hunk is visible
+    app.toggle_file_collapse();
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk 0");
+    app.toggle_hunk_reviewed();
+
+    assert!(app.session.is_diff_reviewed(&app.diff_files[0]));
+}
+
+#[test]
+fn should_complete_file_and_advance_when_reviewed_files_hidden() {
+    let mut app = advance_app(&["a.rs", "b.rs"], 1);
+    app.advance_on_reviewed = false;
+    app.complete_file_on_hunks = true;
+    app.set_show_reviewed(false);
+
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk 0");
+    app.toggle_hunk_reviewed();
+
+    assert!(app.session.is_diff_reviewed(&app.diff_files[0]));
+    assert_eq!(app.diff_state.current_file_idx, 1);
+}
+
+#[test]
+fn should_advance_to_next_hunk_past_binary_file_when_reviewed_files_hidden() {
+    let mut app = advance_app(&["a.rs", "b.png", "c.rs"], 1);
+    app.diff_files[1].hunks.clear();
+    app.diff_files[1].is_binary = true;
+    app.complete_file_on_hunks = true;
+    app.set_show_reviewed(false);
+
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing a.rs hunk");
+    app.toggle_hunk_reviewed();
+
+    assert!(app.session.is_diff_reviewed(&app.diff_files[0]));
+    assert_eq!(
+        app.diff_state.current_file_idx, 2,
+        "`R` must land on the next unreviewed hunk, not on the binary file"
+    );
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.hunk_header_line(2, 0).expect("missing c.rs hunk")
+    );
+}
+
+#[test]
+fn should_wrap_to_pending_file_when_no_later_hunk_and_reviewed_files_hidden() {
+    let mut app = advance_app(&["a.rs", "b.rs"], 1);
+    app.complete_file_on_hunks = true;
+    app.set_show_reviewed(false);
+
+    app.diff_state.cursor_line = app.hunk_header_line(1, 0).expect("missing b.rs hunk");
+    app.toggle_hunk_reviewed();
+
+    assert!(app.session.is_diff_reviewed(&app.diff_files[1]));
+    assert_eq!(app.diff_state.current_file_idx, 0);
+    assert!(cursor_in_file(&app, 0));
+}
+
+#[test]
+fn should_sync_tree_selection_when_advancing_to_hunk_in_collapsed_dir() {
+    let mut app = advance_app(&["a.rs", "b.png", "sub/c.rs"], 1);
+    app.diff_files[1].hunks.clear();
+    app.diff_files[1].is_binary = true;
+    app.expanded_dirs.remove("sub");
+    app.complete_file_on_hunks = true;
+    app.set_show_reviewed(false);
+    app.file_list_state.select(0);
+
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing a.rs hunk");
+    app.toggle_hunk_reviewed();
+
+    assert!(app.session.is_diff_reviewed(&app.diff_files[0]));
+    assert_eq!(app.diff_state.current_file_idx, 2);
+    let visible = app.build_visible_items();
+    let selected_item = &visible[app.file_list_state.selected()];
+    assert!(
+        matches!(selected_item, FileTreeItem::File { file_idx: 2, .. }),
+        "tree selection must point to sub/c.rs, not whatever shifted into index 0 (got {selected_item:?})"
+    );
+}

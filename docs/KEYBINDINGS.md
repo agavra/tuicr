@@ -144,7 +144,9 @@ Two things stay deliberately unaffected. The tree title keeps counting reviewed
 files in its `reviewed/total` fraction, since scoping it to the visible rows would
 collapse it to `0/n` exactly when progress matters most; the bottom border carries
 a `reviewed hidden` cue instead. And a file whose hunks are individually marked
-with `R` is not hidden — only the file-level `r` flag counts.
+with `R` is not hidden — only the file-level `r` flag counts (unless
+`complete_file_on_hunks = true`, in which case the last `R` adds a file-level
+mark so the filter hides the file).
 
 While hiding, `r` becomes a burn-down loop: marking the file you are reading moves
 you to the next unreviewed file, wrapping at the end. A hidden file cannot be

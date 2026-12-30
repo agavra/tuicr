@@ -1348,6 +1348,9 @@ pub struct App {
     /// Config `advance_on_reviewed`: after `r`/`R` marks a file or hunk
     /// reviewed, move to the next one still unreviewed.
     pub advance_on_reviewed: bool,
+    /// Config `complete_file_on_hunks`: automatically mark a file reviewed
+    /// once all of its hunks are marked reviewed via `R`.
+    pub complete_file_on_hunks: bool,
     /// Config `copy_on_quit`: clipboard behavior of `:wq` / `:x` / `ZZ`.
     pub copy_on_quit: CopyOnQuit,
     /// Spaces inserted by Tab while typing in the vim comment box (config

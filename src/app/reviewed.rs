@@ -685,6 +685,20 @@ impl App {
         }
     }
 
+    fn all_hunks_reviewed(&self, file_idx: usize) -> bool {
+        let Some(file) = self.diff_files.get(file_idx) else {
+            return false;
+        };
+        let Some(review) = self.session.files.get(file.display_path()) else {
+            return false;
+        };
+        !file.hunks.is_empty()
+            && file
+                .hunk_review_keys()
+                .iter()
+                .all(|key| review.reviewed_hunks.contains(key))
+    }
+
     pub fn toggle_hunk_reviewed(&mut self) {
         let Some((file_idx, hunk_idx)) = self.hunk_at_cursor() else {
             self.set_warning("Move cursor to a hunk to toggle reviewed");
@@ -703,28 +717,67 @@ impl App {
 
         let reviewed = review.toggle_hunk_reviewed(key);
         self.dirty = true;
+
+        let mut completed_file = false;
+        if reviewed
+            && self.complete_file_on_hunks
+            && self.all_hunks_reviewed(file_idx)
+            && !self.session.is_diff_reviewed(&self.diff_files[file_idx])
+        {
+            let content_hash = self.diff_files[file_idx].content_hash;
+            self.revealed_reviewed_file = None;
+            self.collapse_override.remove(&path);
+            if let Some(review) = self.session.get_file_mut(&path) {
+                review.toggle_diff_reviewed(content_hash);
+            }
+            completed_file = true;
+        }
+
         self.rebuild_annotations();
-        let (file_idx, hunk_idx) = if reviewed && self.advance_on_reviewed {
+
+        let next_hunk = if reviewed && self.advance_on_reviewed {
             self.next_unreviewed_hunk(file_idx, hunk_idx)
-                .unwrap_or((file_idx, hunk_idx))
         } else {
-            (file_idx, hunk_idx)
+            None
         };
+
+        // Completing the file can hide it, leaving no row to stay on when
+        // there is no next hunk to move to.
+        if next_hunk.is_none() && completed_file && !self.file_idx_passes_filter(file_idx) {
+            self.advance_past_hidden_file(file_idx);
+            self.autosave_marks();
+            return;
+        }
+
+        let (file_idx, hunk_idx) = next_hunk.unwrap_or((file_idx, hunk_idx));
         let switched_file = file_idx != self.diff_state.current_file_idx;
         self.diff_state.current_file_idx = file_idx;
         if switched_file && self.is_single_file_view {
             // Single-file view only annotates the current file.
             self.rebuild_annotations();
         }
-        if let Some(tree_idx) = self.file_idx_to_tree_idx(file_idx) {
-            self.file_list_state.select(tree_idx);
+        if switched_file {
+            let file_path = self.diff_files[file_idx].display_path().clone();
+            let mut current = file_path.parent();
+            while let Some(parent) = current {
+                if parent != std::path::Path::new("") {
+                    self.expanded_dirs
+                        .insert(parent.to_string_lossy().to_string());
+                }
+                current = parent.parent();
+            }
         }
+        self.ensure_valid_tree_selection();
         if let Some(header_line) = self.hunk_header_line(file_idx, hunk_idx) {
             self.diff_state.cursor_line = header_line;
+        } else if completed_file {
+            self.diff_state.cursor_line = self.calculate_file_scroll_offset(file_idx);
         }
         self.ensure_cursor_visible();
 
-        if reviewed {
+        if completed_file {
+            self.set_message("File marked reviewed (all hunks reviewed)");
+        } else if reviewed {
             self.set_message("Hunk marked reviewed");
         } else {
             self.set_message("Hunk marked unreviewed");
