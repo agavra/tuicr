@@ -19,7 +19,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -35,7 +35,8 @@ use crate::hash::Fnv1aHasher;
 use crate::model::ReviewSession;
 use crate::model::review::SessionDiffSource;
 use crate::persistence::manifest::{
-    self, MANIFEST_FILENAME, ManifestEntry, ManifestKind, SESSIONS_DIRNAME,
+    self, IndexedMetadata, MANIFEST_FILENAME, ManifestEntry, ManifestKind, RevisionMetadata,
+    SESSIONS_DIRNAME, SessionFileStamp,
 };
 use crate::slug::{
     self, PrSlug, RepoCoordinate, Slug, default_host, forge_code, normalized_host, same_pr_identity,
@@ -113,10 +114,11 @@ pub(crate) fn reindex_session(session: &ReviewSession, path: &Path) -> Result<()
                 format!("session file not found: {}", full_path.display()),
             )));
         }
+        let (persisted, stamp) = load_stamped_session(&full_path)?;
         if let Some(key) = session.pr_session_key.as_ref() {
-            verify_occupant(&full_path, key)?;
+            verify_occupant(&full_path, key, &persisted)?;
         }
-        upsert_session_manifest(session, &reviews_dir, &target)
+        upsert_session_manifest(&persisted, &reviews_dir, &target, stamp)
     })
 }
 
@@ -198,12 +200,22 @@ pub(crate) fn session_marker_slug(session: &ReviewSession) -> Result<String> {
 
 /// Return the usable slug for a manifest entry. Legacy PR keys omit the
 /// host, so the file's session key supplies the qualifier when needed.
-pub(crate) fn session_slug_from_manifest(slug: String, kind: &ManifestKind, path: &Path) -> String {
-    if !matches!(kind, ManifestKind::Pr { host: None, .. }) {
+pub(crate) fn session_slug_from_manifest(
+    slug: String,
+    entry: &ManifestEntry,
+    path: &Path,
+) -> String {
+    if !matches!(entry.kind, ManifestKind::Pr { host: None, .. }) {
         return slug;
     }
+    if let Some(indexed) = &entry.indexed
+        && let Some(display_slug) = &indexed.display_slug
+        && indexed.is_current(path)
+    {
+        return display_slug.clone();
+    }
     let session = load_session(path).ok();
-    session_slug_from_loaded(slug, kind, session.as_ref())
+    session_slug_from_loaded(slug, &entry.kind, session.as_ref())
 }
 
 fn session_slug_from_loaded(
@@ -673,6 +685,17 @@ pub(crate) fn prune_review_sessions_in_dir(
             {
                 continue;
             }
+            // The index may only rule out deletion. Every remaining candidate
+            // still goes through path, activity and payload validation below.
+            if matches!(criterion, PruneCriterion::Empty)
+                && (entry.display.comment_count > 0 || entry.display.has_review_marks)
+                && entry
+                    .indexed
+                    .as_ref()
+                    .is_some_and(|index| index.is_current(&path))
+            {
+                continue;
+            }
             let target = SessionDeletionTarget::resolve_cached(&path, &mut deletion_targets)?;
             let active = active_paths.contains(target.identity());
             if active {
@@ -941,7 +964,7 @@ fn load_active_sessions_unlocked(reviews_dir: &Path) -> Result<ActiveSessionsFil
 
 fn save_active_sessions_unlocked(reviews_dir: &Path, active: &ActiveSessionsFile) -> Result<()> {
     let json = serde_json::to_string_pretty(active)?;
-    write_atomic(&active_sessions_path(reviews_dir), json.as_bytes())
+    write_atomic(&active_sessions_path(reviews_dir), json.as_bytes()).map(drop)
 }
 
 fn normalize_active_path(path: &Path) -> PathBuf {
@@ -969,7 +992,7 @@ fn save_session_at_unlocked(
         // Never overwrite a file that holds anything but this very session
         // (a hash collision or a corrupt file fails closed).
         if path_exists(&full_path)? {
-            verify_occupant(&full_path, key)?;
+            verify_occupant(&full_path, key, &load_session(&full_path)?)?;
         }
     }
 
@@ -977,9 +1000,9 @@ fn save_session_at_unlocked(
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(session)?;
-    write_atomic(&full_path, json.as_bytes())?;
+    let file = write_atomic(&full_path, json.as_bytes())?;
 
-    upsert_session_manifest(session, reviews_dir, &target)?;
+    upsert_session_manifest(session, reviews_dir, &target, file_stamp(&file))?;
 
     Ok(full_path)
 }
@@ -996,7 +1019,8 @@ fn write_back_local_unlocked(
 ) -> Result<()> {
     let canonical = fs::canonicalize(path)?;
     let json = serde_json::to_string_pretty(session)?;
-    write_atomic(&canonical, json.as_bytes())?;
+    let file = write_atomic(&canonical, json.as_bytes())?;
+    let stamp = file_stamp(&file);
 
     let Ok(root) = fs::canonicalize(reviews_dir) else {
         return Ok(());
@@ -1013,8 +1037,7 @@ fn write_back_local_unlocked(
         // The session's current identity already names a live file (the TUI
         // saved it after `origin` changed). Keep that entry and refresh this
         // file's own entries in place, so neither file leaves the index.
-        let fresh =
-            manifest::entry_from_session(session, target.relative.clone(), target.anchor.clone());
+        let fresh = session_manifest_entry(session, &target, stamp);
         for entry in manifest.entries.values_mut().flatten() {
             if entry.path == target.relative {
                 let kind = entry.kind.clone();
@@ -1024,7 +1047,10 @@ fn write_back_local_unlocked(
         }
     } else {
         remove_path_entries(&mut manifest, &target.relative);
-        insert_session_entry(&mut manifest, session, &target);
+        manifest.upsert(
+            target.manifest_slug.clone(),
+            session_manifest_entry(session, &target, stamp),
+        );
     }
     manifest::save_manifest(reviews_dir, &manifest)
 }
@@ -1059,26 +1085,41 @@ fn remove_path_entries(manifest: &mut manifest::Manifest, relative: &Path) {
     manifest.entries.retain(|_, bucket| !bucket.is_empty());
 }
 
-fn insert_session_entry(
-    manifest: &mut manifest::Manifest,
+fn session_manifest_entry(
     session: &ReviewSession,
     target: &SessionTarget,
-) {
+    stamp: Option<SessionFileStamp>,
+) -> ManifestEntry {
     let mut entry =
         manifest::entry_from_session(session, target.relative.clone(), target.anchor.clone());
     if let ManifestKind::Pr { host, .. } = &mut entry.kind {
         host.clone_from(&target.host);
     }
-    manifest.upsert(target.manifest_slug.clone(), entry);
+    entry.indexed = stamp.map(|stamp| IndexedMetadata {
+        stamp: Some(stamp),
+        revision: (entry.kind == ManifestKind::Local).then(|| RevisionMetadata {
+            spec: session.revision_spec.clone(),
+            branch: session.branch_name.clone(),
+            source: session.diff_source,
+        }),
+        display_slug: matches!(entry.kind, ManifestKind::Pr { host: None, .. }).then(|| {
+            session_slug_from_loaded(target.manifest_slug.clone(), &entry.kind, Some(session))
+        }),
+    });
+    entry
 }
 
 fn upsert_session_manifest(
     session: &ReviewSession,
     reviews_dir: &Path,
     target: &SessionTarget,
+    stamp: Option<SessionFileStamp>,
 ) -> Result<()> {
     let mut manifest = manifest_for_update(reviews_dir)?;
-    insert_session_entry(&mut manifest, session, target);
+    manifest.upsert(
+        target.manifest_slug.clone(),
+        session_manifest_entry(session, target, stamp),
+    );
     manifest::save_manifest(reviews_dir, &manifest)
 }
 
@@ -1142,24 +1183,19 @@ fn index_missing_with_sessions(reviews_dir: &Path) -> bool {
 /// Re-index every readable session file under `sessions/`.
 fn rebuild_manifest(reviews_dir: &Path) -> Result<manifest::Manifest> {
     manifest::rebuild_from_files(&reviews_dir.join(SESSIONS_DIRNAME), |path| {
-        let session = load_session(path).ok()?;
+        let (session, stamp) = load_stamped_session(path).ok()?;
         let relative = manifest_relative_path(path, reviews_dir);
         let mut target = match session.pr_session_key.as_ref() {
             Some(key) => pr_target_for_path(reviews_dir, key, path)?,
             None => target_for_session(&session, reviews_dir).ok()?,
         };
         target.relative = relative;
-        let mut manifest = manifest::Manifest::new();
-        insert_session_entry(&mut manifest, &session, &target);
-        manifest
-            .entries
-            .remove(&target.manifest_slug)?
-            .pop()
-            .map(|entry| (target.manifest_slug, entry))
+        let entry = session_manifest_entry(&session, &target, stamp);
+        Some((target.manifest_slug, entry))
     })
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<fs::File> {
     let parent = path.parent().ok_or_else(|| {
         TuicrError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1172,13 +1208,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     // NAME_MAX for a valid long target.
     let tmp_path = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
 
-    {
-        let mut tmp = fs::File::create(&tmp_path)?;
-        tmp.write_all(bytes)?;
-        tmp.sync_all().ok();
-    }
+    let mut tmp = fs::File::create(&tmp_path)?;
+    tmp.write_all(bytes)?;
+    tmp.sync_all().ok();
     fs::rename(&tmp_path, path)?;
-    Ok(())
+    Ok(tmp)
 }
 
 struct ReviewsDirLock {
@@ -1269,8 +1303,28 @@ fn read_lock_owner_pid(path: &Path) -> Option<u32> {
 
 /// Load a session JSON file from an absolute path.
 pub fn load_session(path: &Path) -> Result<ReviewSession> {
-    let contents = fs::read_to_string(path)?;
-    serde_json::from_str(&contents).map_err(|e| TuicrError::CorruptedSession(e.to_string()))
+    parse_session(&fs::read_to_string(path)?)
+}
+
+fn parse_session(contents: &str) -> Result<ReviewSession> {
+    serde_json::from_str(contents).map_err(|e| TuicrError::CorruptedSession(e.to_string()))
+}
+
+fn file_stamp(file: &fs::File) -> Option<SessionFileStamp> {
+    file.metadata()
+        .ok()
+        .and_then(SessionFileStamp::from_metadata)
+}
+
+/// Bind the stamp to the bytes read from this file, even if the path is
+/// replaced while reading. An in-place change during the read drops the stamp.
+fn load_stamped_session(path: &Path) -> Result<(ReviewSession, Option<SessionFileStamp>)> {
+    let mut file = fs::File::open(path)?;
+    let before = file_stamp(&file);
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)?;
+    let stamp = before.filter(|stamp| Some(*stamp) == file_stamp(&file));
+    Ok((parse_session(&contents)?, stamp))
 }
 
 /// Look up the persisted local session that matches the requested context.
@@ -1339,14 +1393,28 @@ pub fn load_latest_session_for_revision_spec(
         })
         .collect();
     entries.sort_by_key(|entry| Reverse(entry.updated_at));
+    let context = (Some(revision_spec), branch_name, diff_source);
     for entry in entries {
         let full_path = reviews_dir.join(&entry.path);
+        if let Some(indexed) = &entry.indexed
+            && let Some(revision) = &indexed.revision
+            && (
+                revision.spec.as_deref(),
+                revision.branch.as_deref(),
+                revision.source,
+            ) != context
+            && indexed.is_current(&full_path)
+        {
+            continue;
+        }
         let Ok(session) = load_session(&full_path) else {
             continue;
         };
-        if session.revision_spec.as_deref() == Some(revision_spec)
-            && session.diff_source == diff_source
-            && session.branch_name.as_deref() == branch_name
+        if (
+            session.revision_spec.as_deref(),
+            session.branch_name.as_deref(),
+            session.diff_source,
+        ) == context
         {
             return Ok(Some((full_path, session)));
         }
@@ -1754,7 +1822,7 @@ pub fn load_pr_session(key: &PrSessionKey) -> Result<Option<(PathBuf, ReviewSess
         if !path_exists(&full_path)? {
             return Ok(None);
         }
-        let session = load_session(&full_path).map_err(|e| {
+        let (session, stamp) = load_stamped_session(&full_path).map_err(|e| {
             TuicrError::CorruptedSession(format!(
                 "failed to load PR session {}: {e}",
                 full_path.display()
@@ -1763,7 +1831,7 @@ pub fn load_pr_session(key: &PrSessionKey) -> Result<Option<(PathBuf, ReviewSess
         if !same_full_key(session.pr_session_key.as_ref(), key) {
             return Ok(None);
         }
-        upsert_session_manifest(&session, &reviews_dir, &target)?;
+        upsert_session_manifest(&session, &reviews_dir, &target, stamp)?;
         Ok(Some((full_path, session)))
     })
 }
@@ -2130,8 +2198,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// The existing file at `path` must hold exactly this session.
-fn verify_occupant(path: &Path, key: &PrSessionKey) -> Result<()> {
-    let occupant = load_session(path)?;
+fn verify_occupant(path: &Path, key: &PrSessionKey, occupant: &ReviewSession) -> Result<()> {
     if same_full_key(occupant.pr_session_key.as_ref(), key) {
         Ok(())
     } else {
@@ -2463,47 +2530,151 @@ mod tests {
     }
 
     #[test]
+    fn should_index_saved_revision_search_metadata() {
+        let g = with_test_reviews_dir();
+        let repo = tempfile::tempdir().unwrap();
+        let mut session = make_local_session(
+            repo.path().to_path_buf(),
+            "b1",
+            Some("topic/one"),
+            SessionDiffSource::CommitRange,
+            Some(vec!["a1".to_string(), "b1".to_string()]),
+        );
+        session.revision_spec = Some("base..HEAD".to_string());
+        save_session(&session).unwrap();
+
+        let index: serde_json::Value =
+            serde_json::from_slice(&fs::read(manifest_path_for(&g.path)).unwrap()).unwrap();
+        let entries = index["entries"].as_object().unwrap();
+        let entry = &entries.values().next().unwrap()[0];
+        assert_eq!(
+            entry["indexed"]["revision"],
+            serde_json::json!({
+                "spec": "base..HEAD",
+                "branch": "topic/one",
+                "source": "commit_range",
+            }),
+            "a saved range should be searchable from the manifest"
+        );
+    }
+
+    #[test]
     fn should_find_the_latest_session_opened_with_a_revision_spec() {
-        let _g = with_test_reviews_dir();
-        let repo = make_repo();
-        let range = |ids: &[&str]| Some(ids.iter().map(|id| id.to_string()).collect());
-        let session = |ids: &[&str], branch: &str, spec: &str| {
+        let g = with_test_reviews_dir();
+        let repo = tempfile::tempdir().unwrap();
+        let session = |head: &str, branch: Option<&str>, source, spec: Option<&str>| {
             let mut session = make_local_session(
-                repo.clone(),
-                ids[ids.len() - 1],
-                Some(branch),
-                SessionDiffSource::CommitRange,
-                range(ids),
+                repo.path().to_path_buf(),
+                head,
+                branch,
+                source,
+                Some(vec!["a1".into(), head.into()]),
             );
-            session.revision_spec = Some(spec.to_string());
+            session.revision_spec = spec.map(str::to_string);
             session
         };
-        save_session(&session(&["a1", "b1"], "main", "base..HEAD")).unwrap();
-        let latest = session(&["a1", "b2"], "main", "base..HEAD");
-        save_session(&latest).unwrap();
-        save_session(&session(&["a1", "b3"], "main", "other..HEAD")).unwrap();
-        save_session(&session(&["a1", "b4"], "topic", "base..HEAD")).unwrap();
-
-        let (_, found) = load_latest_session_for_revision_spec(
-            &repo,
+        let latest = session(
+            "b2",
             Some("main"),
             SessionDiffSource::CommitRange,
-            "base..HEAD",
-        )
-        .unwrap()
-        .expect("a session was opened with this expression");
+            Some("base..HEAD"),
+        );
+        let other_spec = session(
+            "b3",
+            Some("main"),
+            SessionDiffSource::CommitRange,
+            Some("other..HEAD"),
+        );
+        let detached = session(
+            "b4",
+            None,
+            SessionDiffSource::CommitRange,
+            Some("base..HEAD"),
+        );
+        let other_source = session(
+            "b5",
+            Some("main"),
+            SessionDiffSource::WorkingTreeAndCommits,
+            Some("base..HEAD"),
+        );
+        let no_spec = session("b6", Some("main"), SessionDiffSource::CommitRange, None);
+        let mut older = session(
+            "b1",
+            Some("main"),
+            SessionDiffSource::CommitRange,
+            Some("base..HEAD"),
+        );
+        older.updated_at = latest.updated_at - chrono::Duration::seconds(1);
+        for review in [
+            &older,
+            &latest,
+            &other_spec,
+            &detached,
+            &other_source,
+            &no_spec,
+        ] {
+            save_session(review).unwrap();
+        }
+        let lookup = |branch, source, spec| {
+            load_latest_session_for_revision_spec(repo.path(), branch, source, spec)
+                .unwrap()
+                .map(|(_, session)| session.id)
+        };
+        for indexed in [true, false] {
+            if !indexed {
+                let mut index = manifest::load_manifest(&g.path).unwrap();
+                for entry in index.entries.values_mut().flatten() {
+                    entry.indexed = None;
+                }
+                manifest::save_manifest(&g.path, &index).unwrap();
+            }
+            assert_eq!(
+                lookup(Some("main"), SessionDiffSource::CommitRange, "base..HEAD"),
+                Some(latest.id.clone()),
+            );
+            assert_eq!(
+                lookup(None, SessionDiffSource::CommitRange, "base..HEAD"),
+                Some(detached.id.clone()),
+            );
+            assert_eq!(
+                lookup(
+                    Some("main"),
+                    SessionDiffSource::CommitRange,
+                    "unknown..HEAD"
+                ),
+                None,
+            );
+        }
+    }
 
-        assert_eq!(found.id, latest.id);
-        assert!(
+    #[test]
+    fn should_recheck_revision_search_after_an_external_edit() {
+        let _g = with_test_reviews_dir();
+        let repo = tempfile::tempdir().unwrap();
+        let mut session = make_local_session(
+            repo.path().to_path_buf(),
+            "b1",
+            Some("main"),
+            SessionDiffSource::CommitRange,
+            Some(vec!["a1".into(), "b1".into()]),
+        );
+        session.revision_spec = Some("base..HEAD".into());
+        let path = save_session(&session).unwrap();
+        session.revision_spec = Some("another-base..HEAD".into());
+        fs::write(&path, serde_json::to_vec(&session).unwrap()).unwrap();
+
+        let lookup = |spec| {
             load_latest_session_for_revision_spec(
-                &repo,
+                repo.path(),
                 Some("main"),
                 SessionDiffSource::CommitRange,
-                "unknown..HEAD",
+                spec,
             )
             .unwrap()
-            .is_none()
-        );
+            .map(|(path, session)| (path, session.id))
+        };
+        assert_eq!(lookup("base..HEAD"), None);
+        assert_eq!(lookup("another-base..HEAD"), Some((path, session.id)));
     }
 
     #[test]

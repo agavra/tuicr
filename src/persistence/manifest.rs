@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -48,6 +49,83 @@ pub struct ManifestEntry {
     #[serde(default)]
     pub canonical_repo_path: Option<PathBuf>,
     pub display: DisplayMetadata,
+    /// Payload-derived hints. Older entries have no stamp and use the session JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) indexed: Option<IndexedMetadata>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct IndexedMetadata {
+    #[serde(default)]
+    pub(crate) stamp: Option<SessionFileStamp>,
+    /// Local revision lookup context, including a known absence of a spec or branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) revision: Option<RevisionMetadata>,
+    /// Only used for display. A legacy PR keeps its hostless bucket and path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) display_slug: Option<String>,
+}
+
+impl IndexedMetadata {
+    pub(crate) fn is_current(&self, path: &Path) -> bool {
+        self.stamp.is_some_and(|stamp| stamp.matches_path(path))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RevisionMetadata {
+    pub(crate) spec: Option<String>,
+    pub(crate) branch: Option<String>,
+    pub(crate) source: SessionDiffSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SessionFileStamp {
+    modified: Duration,
+    len: u64,
+    #[cfg(unix)]
+    #[serde(default)]
+    unix: Option<UnixFileStamp>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct UnixFileStamp {
+    device: u64,
+    inode: u64,
+    changed_seconds: i64,
+    changed_nanos: i64,
+}
+
+impl SessionFileStamp {
+    pub(crate) fn from_metadata(metadata: fs::Metadata) -> Option<Self> {
+        if !metadata.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        Some(Self {
+            modified: metadata
+                .modified()
+                .ok()?
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .ok()?,
+            len: metadata.len(),
+            // Detect replaced files and edits with a preserved mtime and size.
+            #[cfg(unix)]
+            unix: Some(UnixFileStamp {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                changed_seconds: metadata.ctime(),
+                changed_nanos: metadata.ctime_nsec(),
+            }),
+        })
+    }
+
+    pub(crate) fn matches_path(self, path: &Path) -> bool {
+        fs::metadata(path).ok().and_then(Self::from_metadata) == Some(self)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +320,7 @@ pub fn entry_from_session(
         kind,
         updated_at: session.updated_at,
         canonical_repo_path,
+        indexed: None,
         display: DisplayMetadata {
             comment_count,
             reviewed_count,
@@ -330,6 +409,7 @@ mod tests {
             kind: ManifestKind::Local,
             updated_at,
             canonical_repo_path: Some(PathBuf::from("/Users/agavra/dev/tuicr")),
+            indexed: None,
             display: DisplayMetadata {
                 comment_count: 3,
                 reviewed_count: 1,
@@ -350,6 +430,7 @@ mod tests {
             },
             updated_at,
             canonical_repo_path: None,
+            indexed: None,
             display: DisplayMetadata {
                 comment_count: 0,
                 reviewed_count: 0,
