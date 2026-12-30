@@ -1278,6 +1278,8 @@ pub struct App {
     /// and a snapshot left behind without its channel blocks every future
     /// tick from ever spawning again.
     pub diff_watch_reload: Option<DiffWatchReload>,
+    /// The theme changed while the diff-watch worker was using its captured highlighter.
+    diff_watch_highlights_stale: bool,
     /// Options for opening the local backend and loading working-tree diffs.
     /// The diff-watch worker opens its own backend because
     /// `git2::Repository` is `Send` but not `Sync` and so cannot share
