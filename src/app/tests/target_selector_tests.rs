@@ -368,7 +368,6 @@ struct FakeForgeBackend {
     range_patch: Option<String>,
     file_lines_requests:
         std::sync::Arc<std::sync::Mutex<Vec<crate::forge::traits::ForgeFileLinesRequest>>>,
-    line_count_requests: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
 }
 
 impl FakeForgeBackend {
@@ -380,7 +379,6 @@ impl FakeForgeBackend {
             review_metadata: PullRequestReviewMetadata::default(),
             range_patch: None,
             file_lines_requests: Default::default(),
-            line_count_requests: Default::default(),
         }
     }
 }
@@ -419,10 +417,6 @@ impl crate::forge::traits::ForgeBackend for FakeForgeBackend {
             highlighted_spans: None,
             stage: None,
         }])
-    }
-    fn file_line_count(&self, request: crate::forge::traits::ForgeFileLinesRequest) -> Result<u32> {
-        self.line_count_requests.lock().unwrap().push(request.path);
-        Ok(0)
     }
     fn list_review_threads(
         &self,
@@ -1258,40 +1252,6 @@ fn should_refresh_the_cumulative_cache_on_an_unchanged_identity_reload() {
         .find(|f| !f.is_commit_message)
         .unwrap();
     assert_eq!(file.content_hash, new_hash);
-}
-
-#[test]
-fn should_not_ask_the_forge_for_a_commit_message_line_count() {
-    // given a single-commit PR, whose diff opens with the commit's message
-    let _reviews = TestReviewsDir::new();
-    let mut app = build_app();
-    let details = test_pr_details(424314, "line counts");
-    let patch = crate::forge::github::gh::tests_fixture::SIMPLE_PATCH;
-    let backend = FakeForgeBackend::open_pr_details(details.clone(), patch.to_string());
-    let requests = backend.line_count_requests.clone();
-    let opened = crate::forge::pr_open::prepare_open_pr(
-        details.clone(),
-        structured_patch(patch),
-        vec![sample_pr_commit_with_body(
-            &details.head_sha,
-            "only",
-            "body",
-        )],
-        PullRequestReviewMetadata::default(),
-        crate::forge::traits::PullRequestInfo::from_details(details),
-        None,
-    )
-    .unwrap();
-
-    // when the diff is laid out
-    app.enter_pr_diff_mode(Box::new(backend), opened).unwrap();
-
-    // then line counts are looked up for the real files only
-    let message_path = app.diff_files[0].display_path().clone();
-    assert!(app.diff_files[0].is_commit_message);
-    let requests = requests.lock().unwrap();
-    assert!(!requests.is_empty());
-    assert!(!requests.contains(&message_path));
 }
 
 #[test]

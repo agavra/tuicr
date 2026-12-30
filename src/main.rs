@@ -562,6 +562,7 @@ fn main() -> anyhow::Result<()> {
         app.poll_pr_open_events();
         app.poll_pr_reload_events();
         app.poll_pr_range_reload_events();
+        needs_redraw |= app.poll_pr_line_counts();
         app.poll_pr_threads_events();
         app.poll_pr_submit_events();
         app.poll_pr_draft_delete_events();

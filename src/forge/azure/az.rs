@@ -746,6 +746,10 @@ impl ForgeBackend for AzureDevOpsBackend {
         }
     }
 
+    fn line_count_batch_size(&self) -> usize {
+        1
+    }
+
     fn file_line_count(&self, request: ForgeFileLinesRequest) -> Result<u32> {
         let content = self.fetch_file_content(request)?;
         Ok(content.lines().count() as u32)

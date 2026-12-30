@@ -6,6 +6,7 @@ struct MockVcs {
     info: VcsInfo,
     /// Total lines available in the "file" (1-indexed)
     total_lines: u32,
+    reads: Option<std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>>,
 }
 
 impl VcsBackend for MockVcs {
@@ -42,15 +43,21 @@ impl VcsBackend for MockVcs {
 
     fn file_line_count(
         &self,
-        _file_path: &Path,
+        path: &Path,
         _file_status: FileStatus,
         _ref_commit: Option<&str>,
     ) -> Result<u32> {
+        if let Some(reads) = &self.reads {
+            reads.lock().unwrap().push(path.to_owned());
+        }
+        if path == Path::new("unavailable.rs") {
+            return Err(TuicrError::NoChanges);
+        }
         Ok(self.total_lines)
     }
 }
 
-fn make_hunk(new_start: u32, new_count: u32) -> DiffHunk {
+pub(in crate::app) fn make_hunk(new_start: u32, new_count: u32) -> DiffHunk {
     let mut lines = Vec::new();
     for i in 0..new_count {
         lines.push(DiffLine {
@@ -73,7 +80,7 @@ fn make_hunk(new_start: u32, new_count: u32) -> DiffHunk {
     }
 }
 
-fn build_app_with_files(files: Vec<DiffFile>, total_lines: u32) -> App {
+pub(in crate::app) fn build_app_with_files(files: Vec<DiffFile>, total_lines: u32) -> App {
     let vcs_info = VcsInfo {
         root_path: PathBuf::from("/tmp"),
         head_commit: "abc123".to_string(),
@@ -91,6 +98,7 @@ fn build_app_with_files(files: Vec<DiffFile>, total_lines: u32) -> App {
         Box::new(MockVcs {
             info: vcs_info.clone(),
             total_lines,
+            reads: None,
         }),
         vcs_info,
         Theme::dark(),
@@ -107,7 +115,7 @@ fn build_app_with_files(files: Vec<DiffFile>, total_lines: u32) -> App {
     .expect("failed to build test app")
 }
 
-fn make_file_with_hunks(path: &str, hunks: Vec<DiffHunk>) -> DiffFile {
+pub(in crate::app) fn make_file_with_hunks(path: &str, hunks: Vec<DiffHunk>) -> DiffFile {
     let content_hash = DiffFile::compute_content_hash(&hunks);
     DiffFile {
         old_path: None,
@@ -3013,4 +3021,68 @@ fn should_sync_tree_selection_when_advancing_to_hunk_in_collapsed_dir() {
         matches!(selected_item, FileTreeItem::File { file_idx: 2, .. }),
         "tree selection must point to sub/c.rs, not whatever shifted into index 0 (got {selected_item:?})"
     );
+}
+
+#[test]
+fn line_counts_survive_sort_and_revision_cycles_and_memoize_failures() {
+    let mut app = build_app_with_files(Vec::new(), 0);
+    let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    app.vcs = Box::new(MockVcs {
+        info: app.vcs_info.clone(),
+        total_lines: 20,
+        reads: Some(reads.clone()),
+    });
+    let mut added = make_file_with_hunks("added.rs", vec![make_hunk(1, 4)]);
+    added.status = FileStatus::Added;
+    let mut commit_message = make_file_with_hunks("Commit Message (onesha)", vec![make_hunk(1, 4)]);
+    commit_message.is_commit_message = true;
+    app.diff_files = vec![
+        make_file_with_hunks("unavailable.rs", vec![make_hunk(1, 4)]),
+        added,
+        commit_message,
+        make_file_with_hunks("modified.rs", vec![make_hunk(1, 4)]),
+    ];
+    app.diff_source = DiffSource::CommitRange(vec!["all".into()]);
+
+    for revision in ["all", "subset", "all"] {
+        app.diff_source = DiffSource::CommitRange(vec![revision.into()]);
+        app.diff_files.reverse();
+        app.sort_files_by_directory(true);
+        app.rebuild_annotations();
+        app.toggle_diff_view_mode();
+        let idx = app
+            .diff_files
+            .iter()
+            .position(|file| file.display_path() == Path::new("modified.rs"))
+            .unwrap();
+        assert_eq!(app.file_line_count_cache.get(&idx), Some(&20));
+        assert_eq!(app.file_line_count_cache.len(), 1);
+    }
+    let mut calls = reads.lock().unwrap().clone();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            "modified.rs",
+            "modified.rs",
+            "unavailable.rs",
+            "unavailable.rs"
+        ]
+        .map(PathBuf::from)
+    );
+}
+
+#[test]
+fn line_counts_refresh_with_the_worktree() {
+    let file = make_file_with_hunks("modified.rs", vec![make_hunk(1, 4)]);
+    let mut app = build_app_with_files(vec![file], 20);
+    assert_eq!(app.file_line_count_cache.get(&0), Some(&20));
+    app.vcs = Box::new(MockVcs {
+        info: app.vcs_info.clone(),
+        total_lines: 30,
+        reads: None,
+    });
+    app.clear_expanded_gaps();
+    app.rebuild_annotations();
+    assert_eq!(app.file_line_count_cache.get(&0), Some(&30));
 }

@@ -1279,6 +1279,8 @@ impl App {
 
         self.diff_files = diff_files;
         self.clear_expanded_gaps();
+        // A reload can resolve the same change ID to a rewritten commit.
+        self.invalidate_local_line_counts();
         self.insert_commit_message_if_single();
 
         // Reload is the point where an edited `.gitattributes` should take
@@ -1478,6 +1480,7 @@ impl App {
 
         self.diff_files = diff_files;
         self.diff_source = DiffSource::StagedUnstagedAndCommits(selected_ids);
+        self.invalidate_worktree_line_counts();
         self.revision_review = None;
         self.input_mode = InputMode::Normal;
         self.reset_diff_state();

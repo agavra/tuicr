@@ -1,81 +1,200 @@
 use super::*;
 
+use crate::forge::traits::{ForgeFileLinesRequest, PrSessionKey};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+
+#[derive(Default)]
+pub(super) struct LineCounts {
+    root: PathBuf,
+    pr: Option<PrSessionKey>,
+    // None is the live working copy. The inner Option records failed reads.
+    revisions: HashMap<Option<String>, HashMap<PathBuf, Option<u32>>>,
+    pending: Option<PrLineCountBatch>,
+    worker: Option<PrLineCountWorker>,
+}
+
+struct PrLineCountBatch {
+    revision: String,
+    paths: Vec<PathBuf>,
+    rx: Receiver<Vec<Option<u32>>>,
+}
+
 impl App {
-    /// Ensure the file line count cache is populated for a given file.
-    pub(in crate::app) fn ensure_file_line_count_cached(&mut self, file_idx: usize) {
-        if !self.eof_gap_enabled() || self.file_line_count_cache.contains_key(&file_idx) {
-            return;
-        }
-        if let Some(file) = self.diff_files.get(file_idx) {
-            let old_path = file.old_path.clone();
-            let new_path = file.new_path.clone();
-            let status = file.status;
-
-            let count = if let (DiffSource::PullRequest(pr), Some(backend)) =
-                (&self.diff_source, self.forge_backend.as_ref())
-            {
-                let provider =
-                    ForgeContextProvider::for_pr(backend.as_ref(), &pr.key, pr.base_sha.clone());
-                provider
-                    .file_line_count(old_path.as_ref(), new_path.as_ref(), status)
-                    .ok()
-            } else {
-                let path = new_path.or(old_path).unwrap_or_default();
-                let ref_commit = self.ref_commit().map(|s| s.to_string());
-                self.vcs
-                    .file_line_count(&path, status, ref_commit.as_deref())
-                    .ok()
-            };
-
-            if let Some(c) = count {
-                self.file_line_count_cache.insert(file_idx, c);
-            }
-        }
+    pub(super) fn invalidate_local_line_counts(&mut self) {
+        self.line_counts.revisions.clear();
+        self.file_line_count_cache.clear();
     }
 
-    /// Populate the file line count cache for all eligible files.
-    /// Only enabled for diff sources where the worktree/index is the correct snapshot.
-    pub(in crate::app) fn populate_file_line_count_cache(&mut self) {
+    pub(super) fn invalidate_worktree_line_counts(&mut self) {
+        self.line_counts.revisions.remove(&None);
         self.file_line_count_cache.clear();
+    }
+
+    /// Fill the current view's index lookup from the revision/path cache.
+    /// PR misses are handed to a worker in bounded batches. Only one batch
+    /// for the current PR can be in flight, and each new batch uses the diff
+    /// now on screen so a commit switch can move ahead of old pending work.
+    pub(super) fn populate_file_line_count_cache(&mut self) {
+        let pr = match &self.diff_source {
+            DiffSource::PullRequest(pr) => Some(pr.as_ref()),
+            _ => None,
+        };
+        let same_pr = match (self.line_counts.pr.as_ref(), pr) {
+            (Some(old), Some(pr)) => {
+                crate::slug::same_pr_identity(old, &pr.key) && old.head_sha == pr.key.head_sha
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if self.line_counts.root != self.vcs_info.root_path || !same_pr {
+            self.line_counts = LineCounts {
+                root: self.vcs_info.root_path.clone(),
+                pr: pr.map(|pr| pr.key.clone()),
+                ..LineCounts::default()
+            };
+            self.file_line_count_cache.clear();
+        }
         if !self.eof_gap_enabled() {
             return;
         }
-        let eligible: Vec<usize> = (0..self.diff_files.len())
-            .filter(|&file_idx| {
-                let file = &self.diff_files[file_idx];
-                // A commit message is synthetic: no revision holds a file by
-                // its name, so counting its lines would only cost the forge a
-                // request in PR mode.
-                !file.is_commit_message
-                    && !file.hunks.is_empty()
-                    && file.status != FileStatus::Deleted
-            })
-            .collect();
-        if let (DiffSource::PullRequest(pr), Some(backend)) =
-            (&self.diff_source, self.forge_backend.as_ref())
-        {
-            // One batched read: a PR can touch hundreds of files, and reading
-            // them one at a time held up the first frame.
-            let provider =
-                ForgeContextProvider::for_pr(backend.as_ref(), &pr.key, pr.base_sha.clone());
-            let files: Vec<_> = eligible
-                .iter()
-                .map(|&file_idx| {
-                    let file = &self.diff_files[file_idx];
-                    (file.old_path.as_ref(), file.new_path.as_ref(), file.status)
-                })
-                .collect();
-            let counts = provider.file_line_counts(&files);
-            for (file_idx, count) in eligible.into_iter().zip(counts) {
+
+        let pr_range =
+            pr.map(|pr| Self::pr_context_revisions(pr, self.applied_pr_context.as_ref()));
+        let revision = pr_range
+            .map(|(_, head)| head)
+            .or_else(|| self.ref_commit())
+            .map(str::to_owned);
+        let batch_size = self
+            .forge_backend
+            .as_ref()
+            .map_or(0, |b| b.line_count_batch_size());
+        let mut requests = Vec::new();
+        for (idx, file) in self.diff_files.iter().enumerate() {
+            // An added file's patch starts at line one and contains the entire
+            // file, so it cannot have an EOF gap.
+            if file.is_commit_message
+                || file.hunks.is_empty()
+                || matches!(file.status, FileStatus::Added | FileStatus::Deleted)
+                || self.file_line_count_cache.contains_key(&idx)
+                || !self.file_passes_filter(file)
+            {
+                continue;
+            }
+            let path = file.display_path();
+            if let Some(count) = self
+                .line_counts
+                .revisions
+                .get(&revision)
+                .and_then(|counts| counts.get(path))
+            {
                 if let Some(count) = count {
-                    self.file_line_count_cache.insert(file_idx, count);
+                    self.file_line_count_cache.insert(idx, *count);
+                }
+                continue;
+            }
+            if let (Some(pr), Some((base, head))) = (pr, pr_range) {
+                if self.line_counts.pending.is_none()
+                    && requests.len() < batch_size
+                    && let Some(request) = ForgeFileLinesRequest::for_file(
+                        pr.key.repository.clone(),
+                        base.to_owned(),
+                        head.to_owned(),
+                        file.status,
+                        file.old_path.as_ref(),
+                        file.new_path.as_ref(),
+                        (0, 0),
+                    )
+                {
+                    requests.push(request);
+                }
+            } else {
+                let count = self
+                    .vcs
+                    .file_line_count(path, file.status, revision.as_deref())
+                    .ok();
+                self.line_counts
+                    .revisions
+                    .entry(revision.clone())
+                    .or_default()
+                    .insert(path.clone(), count);
+                if let Some(count) = count {
+                    self.file_line_count_cache.insert(idx, count);
                 }
             }
-        } else {
-            for file_idx in eligible {
-                self.ensure_file_line_count_cached(file_idx);
-            }
         }
+        if !requests.is_empty() {
+            let worker = self.line_counts.worker.get_or_insert_with(|| {
+                let repository = requests[0].repository.clone();
+                let checkout = self
+                    .forge_backend
+                    .as_ref()
+                    .and_then(|b| b.local_checkout_path());
+                let options = self.forge_backend_options;
+                PrLineCountWorker::spawn(move || {
+                    let backend =
+                        crate::forge::create_forge_backend(&repository, checkout, options);
+                    move |requests| backend.file_line_counts(requests)
+                })
+            });
+            self.line_counts.pending =
+                Some(worker.request(revision.expect("PR line-count revision"), requests));
+        }
+    }
+
+    /// Apply a completed PR batch on the main thread. EOF rows can shift the
+    /// cursor even if the user's file did not change.
+    pub fn poll_pr_line_counts(&mut self) -> bool {
+        // Visual selections hold annotation indices. Leave the diff stable
+        // until the user finishes the selection.
+        if self.visual_selection.is_some() {
+            return false;
+        }
+        let Some(batch) = self.line_counts.pending.as_ref() else {
+            return false;
+        };
+        let results = match batch.rx.try_recv() {
+            Ok(results) => results,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Vec::new(),
+        };
+        let batch = self
+            .line_counts
+            .pending
+            .take()
+            .expect("pending line counts");
+        let counts = self
+            .line_counts
+            .revisions
+            .entry(Some(batch.revision))
+            .or_default();
+        let mut results = results.into_iter();
+        for path in batch.paths {
+            counts.insert(path, results.next().flatten());
+        }
+
+        let before = self.file_line_count_cache.len();
+        self.populate_file_line_count_cache();
+        if before == self.file_line_count_cache.len() {
+            return false;
+        }
+        let previous = std::mem::take(&mut self.line_annotations);
+        let cursor = self.diff_state.cursor_line;
+        self.rebuild_annotations();
+        // Existing rows are a subsequence of the rebuilt annotations. Walk
+        // the prefix in order so duplicate spacing and comment rows keep
+        // their original position relative to the cursor.
+        let mut current = self.line_annotations.iter().enumerate();
+        let mut target = cursor;
+        for row in previous.iter().take(cursor + 1) {
+            let Some((idx, _)) = current.find(|(_, candidate)| *candidate == row) else {
+                break;
+            };
+            target = idx;
+        }
+        if target != cursor {
+            self.move_cursor_to_annotation(target);
+        }
+        true
     }
 
     /// Rebuild the line annotations cache. Call this when:
@@ -84,9 +203,7 @@ impl App {
     /// - Comments are added/removed
     /// - Diff view mode changes
     pub fn rebuild_annotations(&mut self) {
-        if self.file_line_count_cache.is_empty() {
-            self.populate_file_line_count_cache();
-        }
+        self.populate_file_line_count_cache();
         // Which files are code-generated has to be known before the walk
         // below decides whose body to emit. Detection is hooked here rather
         // than at each of the fifteen `self.diff_files = ...` assignments
@@ -773,5 +890,154 @@ impl App {
                 }
             }
         }
+    }
+}
+
+struct PrLineCountJob {
+    requests: Vec<ForgeFileLinesRequest>,
+    reply: Sender<Vec<Option<u32>>>,
+}
+
+struct PrLineCountWorker {
+    jobs: Sender<PrLineCountJob>,
+}
+
+impl PrLineCountWorker {
+    fn spawn<Fetch>(make_fetcher: impl FnOnce() -> Fetch + Send + 'static) -> Self
+    where
+        Fetch: FnMut(Vec<ForgeFileLinesRequest>) -> Vec<Option<u32>>,
+    {
+        let (jobs, incoming) = mpsc::channel::<PrLineCountJob>();
+        std::thread::spawn(move || {
+            let mut fetch = make_fetcher();
+            while let Ok(job) = incoming.recv() {
+                if job.reply.send(fetch(job.requests)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { jobs }
+    }
+
+    fn request(&self, revision: String, requests: Vec<ForgeFileLinesRequest>) -> PrLineCountBatch {
+        let paths = requests
+            .iter()
+            .map(|request| request.path.clone())
+            .collect();
+        let (reply, rx) = mpsc::channel();
+        let _ = self.jobs.send(PrLineCountJob { requests, reply });
+        PrLineCountBatch {
+            revision,
+            paths,
+            rx,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::expand_gap_tests::{
+        build_app_with_files, make_file_with_hunks, make_hunk,
+    };
+
+    fn pr_source(head: &str) -> PullRequestDiffSource {
+        PullRequestDiffSource {
+            key: PrSessionKey::new(
+                ForgeRepository::github("github.com", "octo", "demo"),
+                1,
+                head,
+            ),
+            base_sha: "base".into(),
+            title: "line counts".into(),
+            url: String::new(),
+            head_ref_name: String::new(),
+            base_ref_name: String::new(),
+            state: "OPEN".into(),
+            closed: false,
+            merged: false,
+        }
+    }
+
+    #[test]
+    fn pr_line_counts_add_eof_rows_when_worker_finishes() {
+        let file = make_file_with_hunks("modified.rs", vec![make_hunk(1, 4)]);
+        let path = file.display_path().clone();
+        let mut app = build_app_with_files(vec![file], 4);
+        let pr = pr_source("head");
+        let request = ForgeFileLinesRequest::for_file(
+            pr.key.repository.clone(),
+            pr.base_sha.clone(),
+            pr.key.head_sha.clone(),
+            FileStatus::Modified,
+            None,
+            Some(&path),
+            (0, 0),
+        )
+        .unwrap();
+        app.diff_source = DiffSource::PullRequest(Box::new(pr));
+        app.rebuild_annotations();
+
+        let (release, gate) = mpsc::channel();
+        let worker = PrLineCountWorker::spawn(move || {
+            move |requests| {
+                gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(requests[0].sha(), "head");
+                vec![Some(10)]
+            }
+        });
+        app.line_counts.pending = Some(worker.request("head".into(), vec![request]));
+        app.line_counts.worker = Some(worker);
+        let eof = GapId {
+            file_idx: 0,
+            hunk_idx: 1,
+        };
+        assert!(!app.poll_pr_line_counts());
+        assert!(app.file_line_count_cache.is_empty());
+
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.poll_pr_line_counts() {
+            assert!(
+                Instant::now() < deadline,
+                "worker result never reached the diff"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(app.file_line_count_cache.get(&0), Some(&10));
+        assert!(app.line_annotations.contains(&AnnotatedLine::Expander {
+            gap_id: eof,
+            direction: ExpandDirection::Down,
+        }));
+    }
+
+    #[test]
+    fn pr_line_counts_reuse_same_head_and_drop_work_on_head_change() {
+        let file = make_file_with_hunks("modified.rs", vec![make_hunk(1, 4)]);
+        let path = file.display_path().clone();
+        let mut app = build_app_with_files(vec![file], 4);
+        app.diff_source = DiffSource::PullRequest(Box::new(pr_source("old-head")));
+        app.rebuild_annotations();
+        app.line_counts.revisions.insert(
+            Some("old-head".into()),
+            HashMap::from([(path.clone(), Some(10))]),
+        );
+        let (tx, rx) = mpsc::channel();
+        app.line_counts.pending = Some(PrLineCountBatch {
+            revision: "old-head".into(),
+            paths: vec![path],
+            rx,
+        });
+
+        app.clear_expanded_gaps();
+        app.sort_files_by_directory(true);
+        app.rebuild_annotations();
+        assert_eq!(app.file_line_count_cache.get(&0), Some(&10));
+
+        app.diff_source = DiffSource::PullRequest(Box::new(pr_source("new-head")));
+        app.rebuild_annotations();
+        assert!(tx.send(vec![Some(99)]).is_err());
+        assert!(!app.poll_pr_line_counts());
+        assert!(app.file_line_count_cache.is_empty());
     }
 }
