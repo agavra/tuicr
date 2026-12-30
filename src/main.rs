@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use crossterm::{
-    event::{self, Event, KeyEventKind},
+    event::{self, Event, KeyEventKind, MouseEventKind},
     execute, queue,
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
@@ -613,10 +613,10 @@ fn main() -> anyhow::Result<()> {
             && event::poll(timeout)?
         {
             drained += 1;
-            // Set before reading so every event schedules a redraw,
-            // including a key that `handle_key` returns early on.
-            needs_redraw = true;
             let event = event::read()?;
+            // Set before dispatching so every such event schedules a redraw,
+            // including a key that `handle_key` returns early on.
+            needs_redraw |= event_needs_redraw(&event);
             if let Event::Key(key) = &event
                 && key.kind == KeyEventKind::Release
             {
@@ -705,6 +705,13 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether an event can change what is on screen. A pointer moving with no
+/// button held changes nothing; tuicr does not ask for those reports, but a
+/// terminal or the Windows console may send them anyway.
+fn event_needs_redraw(event: &Event) -> bool {
+    !matches!(event, Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved)
+}
+
 /// How the editor handoff ended, so the caller knows whether the file could
 /// already have been edited.
 enum EditorOutcome {
@@ -744,6 +751,35 @@ fn run_editor_from_tui<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_bare_mouse_motion_skips_the_redraw() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent};
+
+        let mouse = |kind| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 1,
+                row: 1,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        assert!(!event_needs_redraw(&mouse(MouseEventKind::Moved)));
+        for event in [
+            mouse(MouseEventKind::Down(MouseButton::Left)),
+            mouse(MouseEventKind::Drag(MouseButton::Left)),
+            mouse(MouseEventKind::Up(MouseButton::Left)),
+            mouse(MouseEventKind::ScrollUp),
+            mouse(MouseEventKind::ScrollDown),
+            mouse(MouseEventKind::ScrollLeft),
+            mouse(MouseEventKind::ScrollRight),
+            Event::Key(KeyEvent::from(KeyCode::Char('j'))),
+            Event::Paste(String::new()),
+            Event::Resize(80, 24),
+        ] {
+            assert!(event_needs_redraw(&event), "{event:?}");
+        }
+    }
 
     #[test]
     fn startup_warning_prefers_syntax_theme_fallback() {

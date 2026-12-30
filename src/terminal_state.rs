@@ -1,10 +1,13 @@
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU8, Ordering};
 
+#[cfg(any(windows, test))]
+use crossterm::event::EnableMouseCapture;
 use crossterm::{
+    Command,
     event::{
-        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, KeyboardEnhancementFlags,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
@@ -322,6 +325,28 @@ fn restore_target_best_effort<S, T>(
     }
 }
 
+/// `EnableMouseCapture` without any-motion tracking (`?1003h`). Nothing reacts
+/// to a pointer that moves with no button held, and asking for those reports
+/// floods slow links with input. Clicks, drags and the wheel are still reported.
+/// `DisableMouseCapture` turns these modes off.
+struct EnableButtonMouseCapture;
+
+impl Command for EnableButtonMouseCapture {
+    fn write_ansi(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
+        f.write_str("\x1b[?1000h\x1b[?1002h\x1b[?1015h\x1b[?1006h")
+    }
+
+    #[cfg(windows)]
+    fn execute_winapi(&self) -> io::Result<()> {
+        EnableMouseCapture.execute_winapi()
+    }
+
+    #[cfg(windows)]
+    fn is_ansi_code_supported(&self) -> bool {
+        false
+    }
+}
+
 /// xterm modifyOtherKeys level 1: report Shift-Enter and Ctrl-Enter as CSI-u.
 const ENABLE_MODIFY_OTHER_KEYS: &[u8] = b"\x1b[>4;1m";
 /// Back to the terminal's default modifyOtherKeys level.
@@ -333,7 +358,7 @@ fn activate_writer<W: Write>(writer: &mut W, features: TerminalFeatures) -> anyh
     enable_raw_mode()?;
     execute!(writer, EnterAlternateScreen)?;
     if features.mouse_enabled {
-        execute!(writer, EnableMouseCapture)?;
+        execute!(writer, EnableButtonMouseCapture)?;
     }
 
     // Bracketed paste makes multi-line and control-character pastes arrive as
@@ -489,6 +514,20 @@ mod tests {
             "expected LeaveAlternateScreen on stdout; got: {:?}",
             String::from_utf8_lossy(&stdout)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mouse_capture_reports_buttons_but_not_bare_motion() {
+        let mut crossterm_modes = String::new();
+        EnableMouseCapture.write_ansi(&mut crossterm_modes).unwrap();
+        let mut ours = String::new();
+        EnableButtonMouseCapture.write_ansi(&mut ours).unwrap();
+
+        // Exactly crossterm's modes minus any-motion, so a crossterm upgrade
+        // that changes its set is noticed here.
+        assert_eq!(ours, crossterm_modes.replace("\x1b[?1003h", ""));
+        assert!(!ours.contains("?1003h"));
     }
 
     #[test]
