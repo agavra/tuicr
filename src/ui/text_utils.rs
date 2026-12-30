@@ -398,13 +398,36 @@ pub(super) fn apply_search_highlight_spans<P: SearchMatcher + ?Sized>(
         .collect()
 }
 
+/// Widen byte `ranges` over the pairs' joined text to whole graphemes. A
+/// cluster split across spans (`#` out of a keycap) is measured and drawn as
+/// its parts, which take different cells than the whole.
+fn align_to_graphemes(
+    pairs: &[(Style, String)],
+    ranges: Vec<(usize, usize)>,
+) -> Vec<(usize, usize)> {
+    if pairs.iter().all(|(_, text)| text.is_ascii()) {
+        return ranges;
+    }
+    let text: String = pairs.iter().map(|(_, t)| t.as_str()).collect();
+    let bounds: Vec<usize> = text
+        .grapheme_indices(true)
+        .map(|(byte, _)| byte)
+        .chain([text.len()])
+        .collect();
+    merge_touching_ranges(ranges.into_iter().map(|(start, end)| {
+        let start = bounds[bounds.partition_point(|&b| b <= start) - 1];
+        let end = bounds[bounds.partition_point(|&b| b < end).min(bounds.len() - 1)];
+        (start, end)
+    }))
+}
+
 fn split_pairs_at_ranges(
     pairs: &[(Style, String)],
     ranges: Vec<(usize, usize)>,
     highlight: Style,
 ) -> Vec<(Style, String)> {
     let mut out: Vec<(Style, String)> = Vec::new();
-    let mut ranges = ranges.into_iter().peekable();
+    let mut ranges = align_to_graphemes(pairs, ranges).into_iter().peekable();
     let mut span_start = 0;
     for (style, text) in pairs {
         if text.is_empty() {

@@ -281,6 +281,27 @@ fn should_draw_the_same_search_highlights_on_long_lines() {
 }
 
 #[test]
+fn should_keep_graphemes_whole_when_search_matches_part_of_one() {
+    // `#` is only the first char of the two-cell keycap `#\u{fe0f}\u{20e3}`.
+    let content = "#\u{fe0f}\u{20e3}".repeat(MAX_HIGHLIGHT_LINE_BYTES / 7 + 100);
+    for mode in [DiffViewMode::Unified, DiffViewMode::SideBySide] {
+        let mut app = app_with(&content);
+        app.diff_view_mode = mode;
+        app.rebuild_annotations();
+        app.search_buffer = "#".to_string();
+        app.search_in_diff_from_cursor();
+        let cols = content.width();
+        app.set_diff_wrap(false);
+        assert_same_frames(&mut app, &format!("keycap {mode:?}"), &scrolls(cols));
+        app.set_diff_wrap(true);
+        for style in [WrapStyle::Gutter, WrapStyle::Flow] {
+            app.wrap_style = style;
+            assert_same_frames(&mut app, &format!("keycap {mode:?} {style:?}"), &[0]);
+        }
+    }
+}
+
+#[test]
 fn should_measure_a_long_wrapped_line_as_taller_than_the_viewport() {
     each_case(|app, label| {
         app.set_diff_wrap(true);
