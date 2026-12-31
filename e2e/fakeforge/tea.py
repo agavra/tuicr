@@ -30,6 +30,13 @@ def handle(f: Fake) -> None:
     argv = f.argv
     f.start(read_stdin="@-" in argv)
     if argv[:2] == ["logins", "list"]:
+        if os.environ.get("E2E_GT_PORT_LOGINS"):
+            f.out(
+                [
+                    {"name": "default", "url": "https://gitea.example.com", "default": True},
+                    {"name": "alternate", "url": "https://gitea.example.com:3000", "default": False},
+                ]
+            )
         f.out("[]")
     if argv[:2] != ["api", "-i"]:
         f.unexpected("unsupported tea command")
@@ -54,8 +61,20 @@ def handle(f: Fake) -> None:
     if base == PULL + "/reviews":
         if method == "POST":
             return post_review(f, reviews)
+        if os.environ.get("E2E_GT_SHORT_REVIEW_PAGE"):
+            page_reviews = {
+                "1": [
+                    {"id": 1, "state": "COMMENT", "body": "review from page one", "user": {"login": "alice"}},
+                    {"id": 2, "state": "COMMENT"},
+                ],
+                "2": [{"id": 3, "state": "COMMENT"}],
+                "3": [{"id": 4, "state": "COMMENT", "body": "review from page three", "user": {"login": "alice"}}],
+            }
+            reply(f, page_reviews.get(page, []), total=4)
         reply(f, reviews if first_page else [], total=len(reviews))
-    if re.fullmatch(PULL + r"/reviews/(\d+)/comments", base) or base == "/repos/octo/demo/issues/1/comments":
+    if match := re.fullmatch(PULL + r"/reviews/(\d+)/comments", base):
+        reply(f, f.state_json(f"review-{match[1]}-comments.json", []))
+    if base == "/repos/octo/demo/issues/1/comments":
         reply(f, "[]")
     if base.startswith("/repos/octo/demo/raw/"):
         p = os.path.join(os.environ["E2E_DATA"], "github", "contents", base[len("/repos/octo/demo/raw/") :])
@@ -101,4 +120,18 @@ def post_review(f: Fake, reviews: list[Any]) -> None:
     }
     reviews.append(r)
     f.save_state(REVIEWS, reviews)
+    f.save_state(
+        f"review-{n}-comments.json",
+        [
+            {
+                "id": n * 100 + i,
+                "body": comment["body"],
+                "path": comment["path"],
+                "position": comment.get("new_position", 0),
+                "original_position": comment.get("old_position", 0),
+                "user": {"login": "me"},
+            }
+            for i, comment in enumerate(p.get("comments", []), 1)
+        ],
+    )
     reply(f, r)

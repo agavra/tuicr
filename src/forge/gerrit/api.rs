@@ -32,7 +32,7 @@ use crate::forge::remote_comments::{RemoteReviewSummary, RemoteReviewThread};
 use crate::forge::remote_url::{parse_scp_like_remote, strip_scheme, trim_detail};
 use crate::forge::submit::{GhSide, InlineComment, SubmitEvent};
 use crate::forge::traits::{
-    CreateReviewRequest, ForgeBackend, ForgeFileLinesRequest, ForgeRepository,
+    CreateReviewRequest, ForgeBackend, ForgeFileLinesRequest, ForgeKind, ForgeRepository,
     GhCreateReviewResponse, PagedPullRequests, PullRequestCommit, PullRequestDetails,
     PullRequestListQuery, PullRequestListScope, PullRequestTarget, single_branch_match,
 };
@@ -321,6 +321,23 @@ fn web_base(repo: &ForgeRepository) -> String {
     configured_base_url().unwrap_or_else(|| format!("https://{}", repo.host))
 }
 
+/// A project-less legacy target can use a configured checkout only when its
+/// web authority matches the server in the link.
+pub(crate) fn matches_legacy_change_repository(
+    instance: &ForgeRepository,
+    repo: &ForgeRepository,
+) -> bool {
+    if repo.kind != ForgeKind::Gerrit || repo.name.is_empty() {
+        return false;
+    }
+    let base = web_base(repo);
+    let authority = strip_scheme_and_userinfo(&base)
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    crate::slug::normalized_host(authority) == crate::slug::normalized_host(&instance.host)
+}
+
 // ---------- Backend ----------
 
 pub struct GerritBackend {
@@ -361,6 +378,19 @@ impl GerritBackend {
     }
 
     fn resolve_repository(&self, target: &PullRequestTarget) -> Result<ForgeRepository> {
+        if let Some(instance) = target
+            .repository
+            .as_ref()
+            .filter(|repo| repo.name.is_empty())
+        {
+            return self.default_repository.as_ref()
+                .filter(|repo| matches_legacy_change_repository(instance, repo))
+                .cloned()
+                .ok_or_else(|| TuicrError::Forge(
+                    "This legacy Gerrit link needs a matching Gerrit checkout or a full change URL that includes the project."
+                        .to_string(),
+                ));
+        }
         target
             .repository
             .clone()
@@ -426,15 +456,20 @@ impl GerritBackend {
         let Some(ref_name) = patch_set_ref(pr) else {
             return false;
         };
-        // A bare `git fetch <remote> <ref>` writes FETCH_HEAD only — it creates
-        // no branch and moves no existing ref in the user's repo. That holds
-        // only because [`patch_set_ref`] rebuilt `ref_name` out of digits: a
-        // server-controlled value in this position is both an option and a
-        // refspec, and would otherwise be free to move a local ref.
+        // Bypass the remote's tracking refspecs and tag policy. The rebuilt
+        // patch-set ref has no destination, so this only writes FETCH_HEAD.
         let _ = run_command_output(
             "git",
             Some(root),
-            ["fetch", "--quiet", remote.as_str(), ref_name.as_str()],
+            [
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--refmap=",
+                "--",
+                remote.as_str(),
+                ref_name.as_str(),
+            ],
         );
         revision_present(root, pr)
     }
@@ -472,13 +507,17 @@ impl GerritBackend {
             .as_deref()
             .ok_or_else(missing_checkout)?;
         if !self.ensure_revision_local(root, pr) {
-            let patch_set = patch_set_ref(pr).unwrap_or_else(|| pr.head_ref_name.clone());
-            return Err(TuicrError::Forge(format!(
-                "Could not find {}..{} in the local checkout. Fetch the change's patch set \
-                 (`git fetch origin {patch_set}`) and retry.",
+            let mut message = format!(
+                "Could not find {}..{} in the local checkout.",
                 short(a),
-                short(b),
-            )));
+                short(b)
+            );
+            if let Some(patch_set) = patch_set_ref(pr) {
+                message.push_str(&format!(
+                    " Fetch the change's patch set (`git fetch --no-tags --refmap= origin {patch_set}`) and retry."
+                ));
+            }
+            return Err(TuicrError::Forge(message));
         }
         run_git_diff(root, &[format!("{a}..{b}").as_str()])
     }
@@ -631,6 +670,17 @@ impl ForgeBackend for GerritBackend {
     fn get_pull_request(&self, target: PullRequestTarget) -> Result<PullRequestDetails> {
         let repository = self.resolve_repository(&target)?;
         let change = self.fetch_change(&repository, target.number)?;
+        if target
+            .repository
+            .as_ref()
+            .is_some_and(|repo| repo.name.is_empty())
+            && change.project != gerrit_project(&repository)
+        {
+            return Err(TuicrError::Forge(
+                "This legacy Gerrit link names a change in a different project. Use a full change URL that includes the project."
+                    .to_string(),
+            ));
+        }
         let base = web_base(&repository);
         Ok(change.into_details(&repository, &base))
     }
@@ -886,17 +936,20 @@ fn partial_draft_error(error: TuicrError, stored: usize, total: usize) -> TuicrE
 /// `GerritChange::head_ref` produces when revisions were not requested, which
 /// is not fetchable anyway.
 fn patch_set_ref(pr: &PullRequestDetails) -> Option<String> {
-    let mut parts = pr.head_ref_name.strip_prefix("refs/changes/")?.split('/');
+    let (change, patch_set) = parse_patch_set_ref(&pr.head_ref_name)?;
+    (change == pr.number).then(|| format!("refs/changes/{:02}/{change}/{patch_set}", change % 100))
+}
+
+fn parse_patch_set_ref(head_ref: &str) -> Option<(u64, u64)> {
+    let mut parts = head_ref.strip_prefix("refs/changes/")?.split('/');
     let shard = parts.next()?;
-    let change: u64 = parts.next()?.parse().ok()?;
-    let patch_set: u64 = parts.next()?.parse().ok()?;
+    let change = positive_number(parts.next()?)?;
+    let patch_set = positive_number(parts.next()?)?;
     let expected_shard = format!("{:02}", change % 100);
-    if parts.next().is_some() || change != pr.number || shard != expected_shard {
+    if parts.next().is_some() || shard != expected_shard {
         return None;
     }
-    Some(format!(
-        "refs/changes/{expected_shard}/{change}/{patch_set}"
-    ))
+    Some((change, patch_set))
 }
 
 /// Patch-set number carried by a change ref (`refs/changes/65/3965/2` → 2).
@@ -905,10 +958,8 @@ fn patch_set_ref(pr: &PullRequestDetails) -> Option<String> {
 /// current; `0` (no patch set) when the ref has an unexpected shape, which
 /// leaves every thread marked current rather than falsely outdated.
 fn patch_set_from_ref(head_ref: &str) -> u32 {
-    head_ref
-        .rsplit('/')
-        .next()
-        .and_then(|segment| segment.parse().ok())
+    parse_patch_set_ref(head_ref)
+        .and_then(|(_, patch_set)| u32::try_from(patch_set).ok())
         .unwrap_or(0)
 }
 
@@ -1116,10 +1167,11 @@ pub fn parse_gerrit_remote_url(remote_url: &str) -> Option<ForgeRepository> {
         return None;
     }
     // The prefix is an HTTP(S) concept; an SSH path is the bare project name.
-    let path = if trimmed.starts_with("ssh://") {
-        path
+    let path = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let path = strip_configured_path_prefix(path);
+        path.strip_prefix("a/").unwrap_or(path)
     } else {
-        strip_configured_path_prefix(path)
+        path
     };
     repository_from_path(host, path)
 }
@@ -1139,9 +1191,6 @@ fn strip_configured_path_prefix(path: &str) -> &str {
 }
 
 fn repository_from_path(host: &str, path: &str) -> Option<ForgeRepository> {
-    // Gerrit serves authenticated git over `/a/<project>`; the prefix is
-    // transport, not part of the project name.
-    let path = path.strip_prefix("a/").unwrap_or(path);
     let project = strip_git_suffix(path.trim_matches('/'));
     if project.is_empty() {
         return None;
@@ -1202,7 +1251,11 @@ fn parse_gerrit_url_target(target: &str) -> Option<PullRequestTarget> {
     };
 
     if project.is_empty() {
-        Some(PullRequestTarget::number(number, target))
+        Some(PullRequestTarget::with_repository(
+            ForgeRepository::gerrit(host_port.to_ascii_lowercase(), ""),
+            number,
+            target,
+        ))
     } else {
         Some(PullRequestTarget::with_repository(
             ForgeRepository::gerrit(host.to_ascii_lowercase(), project),
@@ -1602,7 +1655,10 @@ mod tests {
             .expect("parse");
         // then
         assert_eq!(target.number, 3965);
-        assert_eq!(target.repository, None);
+        assert_eq!(
+            target.repository,
+            Some(ForgeRepository::gerrit("gerrit.example.com", ""))
+        );
     }
 
     #[test]
@@ -2394,7 +2450,8 @@ mod tests {
     #[test]
     fn should_read_patch_set_numbers_off_the_change_ref() {
         assert_eq!(patch_set_from_ref("refs/changes/65/3965/2"), 2);
-        assert_eq!(patch_set_from_ref("refs/changes/65/3965"), 3965);
+        assert_eq!(patch_set_from_ref("refs/changes/65/3965"), 0);
+        assert_eq!(patch_set_from_ref("refs/changes/01/3965/2"), 0);
         assert_eq!(patch_set_from_ref("main"), 0);
     }
 

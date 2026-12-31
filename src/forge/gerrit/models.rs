@@ -386,7 +386,8 @@ pub fn threads_from_comment_map(
                         line: comment.line,
                         side: comment.side(),
                         is_resolved: !comment.unresolved,
-                        is_outdated: comment.patch_set != 0
+                        is_outdated: current_patch_set != 0
+                            && comment.patch_set != 0
                             && comment.patch_set != current_patch_set,
                         // Moves `comment`, so it comes last.
                         comments: vec![comment.into_remote(change_url)],

@@ -123,6 +123,8 @@ def pr_view(f: Fake) -> None:
     }
     if oids:
         f.out(json.dumps(f.load_json("pr_view.json") | oids) + "\n")
+    if os.environ.get("E2E_GH_RETARGET") and data_calls_so_far(f):
+        f.out(f.load_json("pr_view.json") | {"baseRefName": "release", "baseRefOid": "5" * 40})
     if not mode:
         f.serve("pr_view.json")
     # once: head A (2222..) until the first data call, then 4444..;
@@ -164,6 +166,18 @@ def graphql(f: Fake, fields: dict[str, str]) -> None:
                 repo[f"f{m.group(1)}"] = {"text": open(p).read(), "isTruncated": False} if os.path.exists(p) else None
         f.out(json.dumps({"data": {"repository": repo}}) + "\n")
     if "reviewThreads" in q:
+        if os.environ.get("E2E_GH_UNFINISHED_THREADS"):
+            f.out(
+                {
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "reviewThreads": {"pageInfo": {"hasNextPage": True, "endCursor": "next"}, "nodes": []},
+                            }
+                        }
+                    }
+                }
+            )
         f.serve("threads.json", json.dumps(EMPTY_THREADS))
     if "viewer { login }" in q:
         f.serve("review_metadata.json", json.dumps(EMPTY_METADATA))
@@ -189,6 +203,10 @@ def rest(f: Fake, endpoint: str) -> None:
     if re.fullmatch(r"pulls/\d+/files", base):
         f.serve("files.json") if first_page else f.out("[]\n")
     if re.fullmatch(r"pulls/\d+/commits", base):
+        if os.environ.get("E2E_GH_CAPPED_COMMITS"):
+            start = (int(f.page(query)) - 1) * 100
+            row = f.load_json("commits.json")[0]
+            f.out([row | {"sha": f"{n:040x}"} for n in range(start, min(start + 100, 250))])
         f.serve("commits.json") if first_page else f.out("[]\n")
     if base.startswith("compare/"):
         # Range-specific answers: <variant>/compare_end_<end-sha>.{json,patch}; fallback to the PR-wide files.

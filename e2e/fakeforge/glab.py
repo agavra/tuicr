@@ -65,12 +65,20 @@ def handle(f: Fake) -> None:
         f.unexpected("endpoint " + ep)
     rest = m.group(1)
     if rest == "merge_requests/1":
+        if (flag := os.environ.get("E2E_GL_HEAD_FLAG")) and os.path.exists(flag):
+            mr = f.load_json("mr.json")
+            mr["sha"] = mr["diff_refs"]["head_sha"] = "3" * 40
+            mr["diff_refs"]["base_sha"] = "4" * 40
+            mr["diff_refs"]["start_sha"] = "5" * 40
+            f.out(mr)
         f.serve("mr.json")
     if rest == "merge_requests/1/diffs":
         return mr_diffs(f, query)
     if rest == "merge_requests/1/commits":
         f.serve("mr_commits.json") if first_page else f.out("[]")
     if rest == "merge_requests/1/versions":
+        if os.environ.get("E2E_GL_HEAD_FLAG") and first_page:
+            f.out([{"head_commit_sha": "2" * 40, "base_commit_sha": "1" * 40, "start_commit_sha": "6" * 40}])
         f.out("[]")
     if rest == "merge_requests/1/approvals":
         f.serve("mr_approvals.json")
@@ -79,7 +87,7 @@ def handle(f: Fake) -> None:
         f.out(open(disc).read() if disc and first_page else "[]")
     if method == "POST" and rest in ("merge_requests/1/notes", "merge_requests/1/discussions"):
         # published review pieces: logged, not served back
-        f.out({"id": "9f" * 10 if rest.endswith("discussions") else 7})
+        f.out({"id": "9f" * 20, "notes": [{"id": 73}]} if rest.endswith("discussions") else {"id": 7})
     if method == "POST" and rest == "merge_requests/1/approve":
         f.out({})
     if rest == "merge_requests/1/draft_notes":

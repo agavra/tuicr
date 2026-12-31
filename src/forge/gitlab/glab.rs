@@ -24,8 +24,8 @@ use crate::process::{
 
 use super::instance::{self, SubfolderCache};
 use super::models::{
-    GlabApprovalState, GlabCommit, GlabDiff, GlabDiscussion, GlabDraftNote, GlabMrDetails,
-    GlabMrSummary, GlabMrVersion, GlabUser, draft_notes_to_review,
+    GlabApprovalState, GlabCommit, GlabDiff, GlabDiffRefs, GlabDiscussion, GlabDraftNote,
+    GlabMrDetails, GlabMrSummary, GlabMrVersion, GlabUser, draft_notes_to_review,
 };
 use crate::forge::submit::{DiffAnchor, GhSide, SubmitEvent};
 use crate::forge::traits::{CreateReviewRequest, SubmitReceipts};
@@ -328,6 +328,46 @@ where
             }
         }
         Ok(versions)
+    }
+
+    fn review_diff_refs(
+        &self,
+        pr: &PullRequestDetails,
+        request: &CreateReviewRequest<'_>,
+    ) -> Result<GlabDiffRefs> {
+        if request.comments.is_empty() {
+            return Ok(GlabDiffRefs::default());
+        }
+        let matches_base = |base: &str| {
+            !base.is_empty()
+                && request
+                    .base_commit_id
+                    .is_none_or(|selected_base| selected_base == base)
+        };
+        if request.commit_id == pr.head_sha && matches_base(&pr.base_sha) {
+            return Ok(GlabDiffRefs {
+                base_sha: pr.base_sha.clone(),
+                start_sha: pr
+                    .diff_start_sha
+                    .clone()
+                    .unwrap_or_else(|| pr.base_sha.clone()),
+                head_sha: pr.head_sha.clone(),
+            });
+        }
+        let version = self.list_mr_versions(pr)?.into_iter().find(|version| {
+            version.head_commit_sha == request.commit_id
+                && matches_base(&version.base_commit_sha)
+                && !version.start_commit_sha.is_empty()
+        });
+        let version = version.ok_or_else(|| TuicrError::Forge(
+            "GitLab has no merge request diff version matching the reviewed revisions. Reload the merge request or move the inline comments to the summary."
+                .to_string(),
+        ))?;
+        Ok(GlabDiffRefs {
+            base_sha: version.base_commit_sha,
+            start_sha: version.start_commit_sha,
+            head_sha: version.head_commit_sha,
+        })
     }
 
     fn list_mr_approval_records(
@@ -663,26 +703,16 @@ where
     ) -> Result<GhCreateReviewResponse> {
         let mut receipts = SubmitReceipts::default();
         let result = (|| -> Result<GhCreateReviewResponse> {
-            match request.event {
-                SubmitEvent::Comment
-                | SubmitEvent::Approve
-                | SubmitEvent::RequestChanges
-                | SubmitEvent::Draft => {}
-            }
-
             // Draft submissions create GitLab draft notes (the pending-review
             // primitive) and stop short of publishing, mirroring GitHub's pending
             // review. The author publishes from the GitLab "Submit review" UI.
             let is_draft = request.event == SubmitEvent::Draft;
 
             let project = self.api_project(&pr.repository);
-            let start_sha = pr
-                .diff_start_sha
-                .as_deref()
-                .unwrap_or(&pr.base_sha)
-                .to_string();
-
-            let mut first_discussion_id: Option<String> = None;
+            // Resolve the inline coordinates before the first mutation.
+            let refs = self.review_diff_refs(pr, &request)?;
+            let mut body_note_id = None;
+            let mut inline_note_id = None;
 
             // Post the overall review body as a general MR note (if non-empty).
             if !request.body.is_empty() {
@@ -710,10 +740,12 @@ where
                     "-".to_string(),
                 ];
                 args.extend(Self::api_hostname_args(&pr.repository));
-                self.runner
+                let output = self
+                    .runner
                     .run_with_stdin(&args, &body_json)
                     .map_err(|err| map_create_notes_error(err, &pr.repository.host))?;
                 receipts.body_posted = true;
+                body_note_id = posted_note_id(&output);
             }
 
             for comment in request.comments {
@@ -734,9 +766,9 @@ where
                 // "other side" line number populated by the diff mapper for context lines.
                 let mut position = serde_json::json!({
                     "position_type": "text",
-                    "base_sha": pr.base_sha,
-                    "start_sha": start_sha,
-                    "head_sha": pr.head_sha,
+                    "base_sha": refs.base_sha,
+                    "start_sha": refs.start_sha,
+                    "head_sha": refs.head_sha,
                     "old_path": old_path,
                     "new_path": new_path,
                 });
@@ -833,17 +865,8 @@ where
 
                 receipts.comment_ids.push(comment.comment_id.clone());
 
-                // Discussions return a string `id`; draft_notes return a numeric
-                // one. Capture either so the success message reports a real id.
-                if first_discussion_id.is_none()
-                    && let Ok(value) = serde_json::from_str::<serde_json::Value>(&output)
-                    && let Some(id) = value.get("id").and_then(|v| {
-                        v.as_str()
-                            .map(str::to_string)
-                            .or_else(|| v.as_u64().map(|n| n.to_string()))
-                    })
-                {
-                    first_discussion_id = Some(id);
+                if inline_note_id.is_none() {
+                    inline_note_id = posted_note_id(&output);
                 }
             }
 
@@ -883,11 +906,6 @@ where
                 check_graphql_errors(&output, "mergeRequestRequestChanges")?;
             }
 
-            let id = first_discussion_id
-                .as_deref()
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
-
             let state = if request.event == SubmitEvent::RequestChanges {
                 "CHANGES_REQUESTED"
             } else if is_draft {
@@ -897,7 +915,7 @@ where
             };
 
             Ok(GhCreateReviewResponse {
-                id,
+                id: inline_note_id.or(body_note_id).unwrap_or_default(),
                 html_url: pr.url.clone(),
                 state: state.to_string(),
             })
@@ -1302,6 +1320,15 @@ fn map_glab_error(error: GlabCommandError, host: &str, suggest_subfolder: bool) 
             TuicrError::Forge(format!("GitLab command failed: {detail}{hint}"))
         }
     }
+}
+
+/// The discussion id is opaque. Its root note, regular notes, and draft notes
+/// all have numeric ids.
+fn posted_note_id(output: &str) -> Option<u64> {
+    let value: serde_json::Value = serde_json::from_str(output).ok()?;
+    value["id"]
+        .as_u64()
+        .or_else(|| value["notes"][0]["id"].as_u64())
 }
 
 /// Compute the GitLab `line_code` for a diff note.
@@ -2107,7 +2134,8 @@ mod tests {
             body: "nice work".to_string(),
             comment_id: "c1".to_string(),
         };
-        let response = r#"{"id":"disc-abc","individual_note":false}"#.to_string();
+        let response =
+            r#"{"id":"disc-abc","individual_note":false,"notes":[{"id":73}]}"#.to_string();
         let runner = RecordingRunner::new_with_responses(vec![response]);
         let backend = GitLabGlabBackend::with_runner(Some(repo), runner);
         let request = CreateReviewRequest {
@@ -2117,7 +2145,7 @@ mod tests {
             body: "",
             comments: &[inline],
         };
-        backend.create_review(&pr, request).unwrap();
+        assert_eq!(backend.create_review(&pr, request).unwrap().id, 73);
         let calls = backend.runner.calls.borrow();
         // Should be one call (the inline comment)
         assert_eq!(calls.len(), 1);
@@ -2152,6 +2180,48 @@ mod tests {
         assert_eq!(position["new_path"], "src/lib.rs");
         assert_eq!(position["old_path"], "src/lib.rs");
         assert_eq!(body["body"], "nice work");
+    }
+
+    #[test]
+    fn should_reject_an_unavailable_subset_before_posting_a_review_body() {
+        let repo = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
+        let pr = make_pr_details(repo.clone());
+        let runner = RecordingRunner::new_with_responses(vec![
+            r#"[{"head_commit_sha":"subset-head","base_commit_sha":"different-base","start_commit_sha":"start"}]"#
+                .to_string(),
+        ]);
+        let backend = GitLabGlabBackend::with_runner(Some(repo), runner);
+        let inline = InlineComment {
+            path: "src/lib.rs".into(),
+            line: 3,
+            side: GhSide::Left,
+            counterpart_line: None,
+            start_line: None,
+            start_side: None,
+            range_anchors: None,
+            old_path: None,
+            body: "subset inline".to_string(),
+            comment_id: "c1".to_string(),
+        };
+        let request = CreateReviewRequest {
+            event: SubmitEvent::Draft,
+            commit_id: "subset-head",
+            base_commit_id: Some("selected-base"),
+            body: "summary",
+            comments: &[inline],
+        };
+        let error = backend.create_review(&pr, request).unwrap_err();
+        assert!(
+            error.to_string().contains("no merge request diff version"),
+            "{error}"
+        );
+        let calls = backend.runner.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.iter().any(|arg| arg.contains("/versions?")));
+        assert!(
+            calls[0].1.is_none(),
+            "a failed position lookup must precede every POST"
+        );
     }
 
     #[test]

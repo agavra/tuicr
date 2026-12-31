@@ -64,6 +64,7 @@ const MAX_PAGES: usize = 200;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TeaCommandError {
     MissingTea,
+    NoMatchingLogin,
     Spawn(String),
     /// A completed request whose HTTP status was not 2xx. `body` is whatever
     /// the server sent, usually Gitea's `{"message": ..., "url": ...}`.
@@ -163,6 +164,9 @@ fn map_tea_error(error: TeaCommandError, host: &str) -> TuicrError {
              `tea logins add` for your instance."
                 .to_string(),
         ),
+        TeaCommandError::NoMatchingLogin => TuicrError::Forge(format!(
+            "No tea login matches Gitea/Forgejo instance {host}. Run `tea logins add` for this instance."
+        )),
         TeaCommandError::Spawn(detail) => TuicrError::Forge(format!(
             "tea failed for Gitea/Forgejo host {host}: {}",
             detail.trim()
@@ -257,8 +261,20 @@ struct TeaLoginHost {
 
 fn host_of_url(url: &str) -> Option<String> {
     let without_scheme = strip_scheme(url).unwrap_or(url);
-    let host = without_scheme.split('/').next()?.trim();
-    (!host.is_empty()).then(|| strip_port(host).trim_end_matches('.').to_ascii_lowercase())
+    let authority = without_scheme.split('/').next()?.trim();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = if url.starts_with("ssh://") {
+        strip_port(host)
+    } else if url.starts_with("https://") {
+        host.strip_suffix(":443").unwrap_or(host)
+    } else if url.starts_with("http://") {
+        host.strip_suffix(":80").unwrap_or(host)
+    } else {
+        host
+    };
+    (!host.is_empty()).then(|| crate::slug::normalized_host(host))
 }
 
 /// The `tea` login name configured for `host`, if any.
@@ -298,7 +314,7 @@ fn select_login<'a>(logins: &'a [TeaLoginHost], host: &str) -> Option<&'a str> {
 /// `gitea` name rule. A self-hosted Forgejo under an unrelated name still
 /// routes here through a configured `tea` login, like self-hosted Gitea.
 pub fn is_gitea_host(host: &str) -> bool {
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    let lower = crate::slug::normalized_host(strip_port(host));
     if lower.contains("gitea") || lower.contains("forgejo") || lower == "codeberg.org" {
         return true;
     }
@@ -338,16 +354,12 @@ fn parse_gitea_remote_url_with(
     }
 
     let without_scheme = strip_scheme(trimmed).unwrap_or(trimmed);
-    let without_user = without_scheme
-        .rsplit_once('@')
-        .map(|(_, rest)| rest)
-        .unwrap_or(without_scheme);
-    let (host, path) = without_user.split_once('/')?;
-    let host = strip_port(host);
-    if !is_gitea_host(host) {
+    let (_, path) = without_scheme.split_once('/')?;
+    let host = host_of_url(trimmed)?;
+    if !is_gitea_host(&host) {
         return None;
     }
-    gitea_repository_from_path(host, path)
+    gitea_repository_from_path(&host, path)
 }
 
 /// Pick the host for an SCP-style remote. The resolved `HostName` wins when it
@@ -404,7 +416,8 @@ fn parse_gitea_url_target(target: &str) -> Option<PullRequestTarget> {
     let trimmed = trim_url_suffix(target);
     let without_scheme = strip_scheme(trimmed)?;
     let mut parts = without_scheme.split('/').filter(|part| !part.is_empty());
-    let host = strip_port(parts.next()?);
+    parts.next()?; // authority
+    let host = host_of_url(trimmed)?;
     let owner = parts.next()?;
     let repo = parts.next()?;
     if parts.next()? != "pulls" {
@@ -414,7 +427,7 @@ fn parse_gitea_url_target(target: &str) -> Option<PullRequestTarget> {
     if number == 0 {
         return None;
     }
-    if !is_gitea_host(host) {
+    if !is_gitea_host(&host) {
         return None;
     }
     Some(PullRequestTarget::with_repository(
@@ -439,12 +452,11 @@ fn parse_gitea_repo_hash_target(target: &str) -> Option<PullRequestTarget> {
     let [host, owner, repo] = parts.as_slice() else {
         return None;
     };
-    let host = strip_port(host);
     if !is_gitea_host(host) {
         return None;
     }
     Some(PullRequestTarget::with_repository(
-        ForgeRepository::gitea(host, *owner, strip_git_suffix(repo)),
+        ForgeRepository::gitea(*host, *owner, strip_git_suffix(repo)),
         number,
         target,
     ))
@@ -553,8 +565,11 @@ where
         body: Option<&str>,
     ) -> TeaCommandResult<TeaResponse> {
         let mut args = vec!["api".to_string(), "-i".to_string()];
-        if let Some(login) = tea_login_for_host(&repo.host) {
+        let logins = tea_logins();
+        if let Some(login) = select_login(logins, &repo.host) {
             args.extend(["--login".to_string(), login.to_string()]);
+        } else if !logins.is_empty() {
+            return Err(TeaCommandError::NoMatchingLogin);
         }
         if method != "GET" {
             args.extend(["--method".to_string(), method.to_string()]);
@@ -598,6 +613,7 @@ where
         let separator = if endpoint.contains('?') { '&' } else { '?' };
         let mut collected: Vec<T> = Vec::new();
         let mut page_size: Option<usize> = None;
+        let mut total_count = None;
 
         for page in 1..=MAX_PAGES {
             let paged = format!("{endpoint}{separator}page={page}&limit={API_PAGE_SIZE}");
@@ -606,19 +622,26 @@ where
             let received = rows.len();
             collected.extend(rows);
 
-            if received == 0 || collected.len() >= want {
+            if collected.len() >= want {
                 break;
             }
-            if let Some(total) = response.total_count
-                && collected.len() >= total
-            {
-                break;
-            }
-            // Without a total, infer the server's real page size from the
-            // first full page and stop once a page comes up short.
-            let effective = *page_size.get_or_insert(received);
-            if received < effective {
-                break;
+            total_count = response.total_count.or(total_count);
+            if let Some(total) = total_count {
+                if collected.len() >= total {
+                    break;
+                }
+                if received == 0 {
+                    return Err(TuicrError::ForgeLimit(format!(
+                        "Gitea/Forgejo reported {total} items but pagination stopped after {}",
+                        collected.len()
+                    )));
+                }
+            } else {
+                // The first page reveals the server's effective page size.
+                let effective = *page_size.get_or_insert(received);
+                if received == 0 || received < effective {
+                    break;
+                }
             }
             if page == MAX_PAGES {
                 // No stop condition fired: more rows may remain, so a prefix
@@ -1033,15 +1056,20 @@ where
     }
 
     fn list_review_threads(&self, pr: &PullRequestDetails) -> Result<Vec<RemoteReviewThread>> {
-        let mut comments: Vec<GiteaPullReviewComment> = Vec::new();
+        let mut comments = Vec::new();
         for review in self.reviews(pr)? {
             if review.comments_count == 0 {
                 continue;
             }
-            comments.extend(self.review_comments(pr, review.id)?);
+            let is_draft = parse_review_state(&review.state) == RemoteReviewState::Pending;
+            comments.extend(
+                self.review_comments(pr, review.id)?
+                    .into_iter()
+                    .map(|comment| (comment, is_draft)),
+            );
         }
         // Posted order across reviews; ties keep the id order the server used.
-        comments.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        comments.sort_by(|(a, _), (b, _)| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
         Ok(group_comments_into_threads(comments))
     }
 
@@ -1405,11 +1433,13 @@ fn gitea_review_event(event: SubmitEvent) -> Option<&'static str> {
 /// Gitea has no thread object: replies are ordinary comments sharing a file
 /// and line, which is exactly how its own UI groups them. Anchor identity is
 /// therefore `(path, side, line)`.
-fn group_comments_into_threads(comments: Vec<GiteaPullReviewComment>) -> Vec<RemoteReviewThread> {
+fn group_comments_into_threads(
+    comments: Vec<(GiteaPullReviewComment, bool)>,
+) -> Vec<RemoteReviewThread> {
     let mut threads: Vec<RemoteReviewThread> = Vec::new();
     let mut index: BTreeMap<(String, bool, u32), usize> = BTreeMap::new();
 
-    for comment in comments {
+    for (comment, is_draft) in comments {
         let (side, line) = if comment.position > 0 {
             (RemoteCommentSide::Right, Some(comment.position))
         } else if comment.original_position > 0 {
@@ -1425,6 +1455,7 @@ fn group_comments_into_threads(comments: Vec<GiteaPullReviewComment>) -> Vec<Rem
             body: comment.body,
             created_at: comment.created_at,
             url: comment.html_url,
+            is_draft,
             ..Default::default()
         };
 
@@ -1802,9 +1833,24 @@ mod tests {
     fn should_read_host_out_of_a_tea_login_url() {
         assert_eq!(
             host_of_url("https://gitea.example.com:3000/"),
-            Some("gitea.example.com".to_string())
+            Some("gitea.example.com:3000".to_string())
         );
         assert_eq!(host_of_url(""), None);
+    }
+
+    #[test]
+    fn should_select_the_login_for_the_requested_http_port() {
+        let logins = [
+            login("gitea.example.com", "default", true),
+            login("gitea.example.com:3000", "instance-3000", false),
+        ];
+        let repo = parse_gitea_remote_url("https://gitea.example.com:3000/team/service").unwrap();
+        assert_eq!(select_login(&logins, &repo.host), Some("instance-3000"));
+        assert_eq!(select_login(&logins, "gitea.example.com:3001"), None);
+        let target =
+            parse_pull_request_target_gitea("https://gitea.example.com:3000/team/service/pulls/42")
+                .unwrap();
+        assert_eq!(target.repository.unwrap(), repo);
     }
 
     // ----- PR target parsing -----
@@ -2400,8 +2446,8 @@ mod tests {
     #[test]
     fn should_group_comments_on_the_same_line_into_one_thread() {
         let threads = group_comments_into_threads(vec![
-            comment(1, "src/lib.rs", 10, 0, false),
-            comment(2, "src/lib.rs", 10, 0, false),
+            (comment(1, "src/lib.rs", 10, 0, false), false),
+            (comment(2, "src/lib.rs", 10, 0, false), true),
         ]);
 
         assert_eq!(threads.len(), 1);
@@ -2409,13 +2455,15 @@ mod tests {
         assert_eq!(threads[0].line, Some(10));
         assert_eq!(threads[0].side, RemoteCommentSide::Right);
         assert_eq!(threads[0].comments[1].in_reply_to.as_deref(), Some("1"));
+        assert!(!threads[0].comments[0].is_draft);
+        assert!(threads[0].comments[1].is_draft);
     }
 
     #[test]
     fn should_separate_threads_by_side_even_on_the_same_line_number() {
         let threads = group_comments_into_threads(vec![
-            comment(1, "src/lib.rs", 10, 0, false),
-            comment(2, "src/lib.rs", 0, 10, false),
+            (comment(1, "src/lib.rs", 10, 0, false), false),
+            (comment(2, "src/lib.rs", 0, 10, false), false),
         ]);
         assert_eq!(threads.len(), 2);
         assert_eq!(threads[1].side, RemoteCommentSide::Left);
@@ -2425,8 +2473,8 @@ mod tests {
     #[test]
     fn should_mark_a_thread_resolved_when_any_comment_carries_a_resolver() {
         let threads = group_comments_into_threads(vec![
-            comment(1, "src/lib.rs", 10, 0, false),
-            comment(2, "src/lib.rs", 10, 0, true),
+            (comment(1, "src/lib.rs", 10, 0, false), false),
+            (comment(2, "src/lib.rs", 10, 0, true), false),
         ]);
         assert_eq!(threads.len(), 1);
         assert!(threads[0].is_resolved);

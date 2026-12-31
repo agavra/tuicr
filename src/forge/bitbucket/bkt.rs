@@ -571,6 +571,7 @@ where
                 first_comment_id = first_comment_id.or(id);
             }
 
+            let comments_posted = receipts.body_posted || !receipts.comment_ids.is_empty();
             let state = match request.event {
                 SubmitEvent::Approve => {
                     let mut args = vec![
@@ -579,7 +580,9 @@ where
                         pr.number.to_string(),
                     ];
                     args.extend(Self::repo_args(&pr.repository));
-                    self.runner.run(&args).map_err(map_approve_error)?;
+                    self.runner
+                        .run(&args)
+                        .map_err(|err| map_vote_error(err, "approval", comments_posted))?;
                     "APPROVED"
                 }
                 SubmitEvent::RequestChanges => {
@@ -595,7 +598,9 @@ where
                         "--method".to_string(),
                         "POST".to_string(),
                     ];
-                    self.runner.run(&args).map_err(map_request_changes_error)?;
+                    self.runner
+                        .run(&args)
+                        .map_err(|err| map_vote_error(err, "change request", comments_posted))?;
                     "CHANGES_REQUESTED"
                 }
                 SubmitEvent::Draft => "PENDING",
@@ -815,27 +820,17 @@ fn map_create_comment_error(error: BktCommandError) -> TuicrError {
     }
 }
 
-fn map_approve_error(error: BktCommandError) -> TuicrError {
+fn map_vote_error(error: BktCommandError, vote: &str, comments_posted: bool) -> TuicrError {
     match &error {
         BktCommandError::Failed { stderr, .. } if looks_like_permission_failure(stderr) => {
-            TuicrError::Forge(
-                "Comments were posted, but Bitbucket rejected the approval: \
-                 you may not be a reviewer on this pull request."
-                    .to_string(),
-            )
-        }
-        _ => map_bkt_error(error),
-    }
-}
-
-fn map_request_changes_error(error: BktCommandError) -> TuicrError {
-    match &error {
-        BktCommandError::Failed { stderr, .. } if looks_like_permission_failure(stderr) => {
-            TuicrError::Forge(
-                "Comments were posted, but Bitbucket rejected the change request: \
-                 you may not be a reviewer on this pull request."
-                    .to_string(),
-            )
+            let prefix = if comments_posted {
+                "Comments were posted, but "
+            } else {
+                ""
+            };
+            TuicrError::Forge(format!(
+                "{prefix}Bitbucket rejected the {vote}: you may not be a reviewer on this pull request."
+            ))
         }
         _ => map_bkt_error(error),
     }
@@ -2156,6 +2151,20 @@ mod tests {
             }
             other => panic!("expected PartialSubmit, got {other:?}"),
         }
+        let bare_vote = backend
+            .create_review(
+                &details(),
+                CreateReviewRequest {
+                    event: SubmitEvent::Approve,
+                    commit_id: &"a".repeat(40),
+                    base_commit_id: None,
+                    body: "",
+                    comments: &[],
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(bare_vote, TuicrError::Forge(_)));
+        assert!(!bare_vote.to_string().contains("Comments were posted"));
     }
 
     // set_draft_state tests

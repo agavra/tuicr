@@ -186,6 +186,10 @@ pub struct GlabMrVersion {
     #[serde(default)]
     pub head_commit_sha: String,
     #[serde(default)]
+    pub base_commit_sha: String,
+    #[serde(default)]
+    pub start_commit_sha: String,
+    #[serde(default)]
     pub created_at: Option<DateTime<Utc>>,
 }
 
@@ -248,57 +252,28 @@ pub struct GlabDiscussion {
 impl GlabDiscussion {
     pub fn into_review_thread(self, head_sha: &str) -> Option<RemoteReviewThread> {
         let root = self.notes.first()?;
-
-        if self.individual_note || root.position.is_none() {
-            // General MR note (review summary), no diff position. Replying to
-            // an individual note turns it into a positionless discussion with
-            // `individual_note == false`, so key off the missing position.
-            // Skip system events (e.g. "requested review from @X") and empty bodies.
-            if root.system || root.body.is_empty() {
-                return None;
+        let (path, line, side, is_outdated) = match root.position.as_ref() {
+            Some(position) if !self.individual_note => {
+                let (path, line, side) = position.anchor()?;
+                // GitLab keeps outdated positions on their original revision.
+                let outdated = !head_sha.is_empty()
+                    && position
+                        .head_sha
+                        .as_deref()
+                        .is_some_and(|h| !h.is_empty() && h != head_sha);
+                (path, line, side, outdated)
             }
-            let is_resolved = root.resolved;
-            let comments = self
-                .notes
-                .into_iter()
-                .filter(|n| !n.system && !n.body.is_empty())
-                .map(|note| RemoteReviewComment {
-                    id: note.id.to_string(),
-                    author: Some(note.author.username),
-                    body: note.body,
-                    created_at: note.created_at,
-                    ..Default::default()
-                })
-                .collect::<Vec<_>>();
-            if comments.is_empty() {
-                return None;
+            // A reply turns a general note into a positionless discussion.
+            _ if !root.system && !root.body.is_empty() => {
+                (String::new(), None, RemoteCommentSide::Right, false)
             }
-            return Some(RemoteReviewThread {
-                id: self.id,
-                path: String::new(),
-                line: None,
-                side: RemoteCommentSide::Right,
-                is_resolved,
-                is_outdated: false,
-                comments,
-            });
-        }
-
-        // Only inline (positional) discussions have a position on the root note.
-        let position = root.position.as_ref()?;
-
-        let (path, line, side) = position.anchor()?;
-
+            _ => return None,
+        };
         let is_resolved = root.resolved;
-        // GitLab leaves an outdated position at the revision it was made on.
-        let is_outdated = !head_sha.is_empty()
-            && position
-                .head_sha
-                .as_deref()
-                .is_some_and(|h| !h.is_empty() && h != head_sha);
-        let comments = self
+        let comments: Vec<_> = self
             .notes
             .into_iter()
+            .filter(|note| !note.system && !note.body.is_empty())
             .map(|note| RemoteReviewComment {
                 id: note.id.to_string(),
                 author: Some(note.author.username),
@@ -308,7 +283,7 @@ impl GlabDiscussion {
             })
             .collect();
 
-        Some(RemoteReviewThread {
+        (!comments.is_empty()).then_some(RemoteReviewThread {
             id: self.id,
             path,
             line,
