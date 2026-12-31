@@ -25,6 +25,8 @@ def handle(f: Fake) -> None:
     if argv == ["pr", "diff", "1", *REPO_ARGS]:
         f.out(open(os.path.join(github, "pr_diff.patch")).read())
     if argv == ["pr", "approve", "1", *REPO_ARGS]:  # participant state change: logged only
+        if os.environ.get("E2E_BKT_FORBIDDEN_VOTE"):
+            f.fail("HTTP 403 Forbidden")
         f.out("")
     if argv[:1] != ["api"]:
         f.unexpected(" ".join(argv))
@@ -34,6 +36,8 @@ def handle(f: Fake) -> None:
         if ep == pr + "/comments":
             f.out({"id": 4000 + sum(1 for _ in open(f.log or ""))})
         if ep == pr + "/request-changes":
+            if os.environ.get("E2E_BKT_FORBIDDEN_VOTE"):
+                f.fail("HTTP 403 Forbidden")
             f.out({})
     if ep == "/2.0/user":
         f.serve("user.json")

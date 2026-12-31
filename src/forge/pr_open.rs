@@ -85,18 +85,27 @@ pub fn open_pull_request(
 /// pinned `details`, so they run concurrently: startup waits for the slowest
 /// of them, not their sum. Each one still paginates sequentially.
 ///
-/// The head can advance while those calls are in flight, which would pair
-/// head A's metadata (and session key) with head B's diff. After the fan-out
-/// the head is read again; on a mismatch the whole fetch is retried once,
-/// then the open fails.
+/// The head or target can change while those calls are in flight. Read the
+/// forge's diff coordinates again after the fan-out and retry once on a
+/// mismatch.
 pub fn fetch_pr_data(
     backend: &(dyn ForgeBackend + Sync),
     target: PullRequestTarget,
 ) -> Result<PrFetchData> {
     for _ in 0..2 {
-        let data = fetch_pr_data_once(backend, target.clone())?;
-        let current = backend.get_pull_request_info(target.clone())?;
-        if current.details.head_sha == data.0.head_sha {
+        let info = backend.get_pull_request_info(target.clone())?;
+        let reported_base = info.details.base_sha.clone();
+        let data = fetch_pr_data_once(backend, info)?;
+        let current = backend.get_pull_request_info(target.clone())?.details;
+        let before = &data.0;
+        if current.head_sha == before.head_sha
+            && current.base_ref_name == before.base_ref_name
+            && (current.base_sha == reported_base
+                || backend
+                    .resolve_diff_base_sha(&current)
+                    .unwrap_or(current.base_sha)
+                    == before.base_sha)
+        {
             return Ok(data);
         }
     }
@@ -108,9 +117,8 @@ pub fn fetch_pr_data(
 
 fn fetch_pr_data_once(
     backend: &(dyn ForgeBackend + Sync),
-    target: PullRequestTarget,
+    mut pr_info: PullRequestInfo,
 ) -> Result<PrFetchData> {
-    let mut pr_info = backend.get_pull_request_info(target)?;
     // Pin `base_sha` to the commit the displayed patch is actually taken
     // from before anything downstream reads it. Everything that resolves the
     // old side of the diff — editor snapshots, context expansion, the
@@ -276,6 +284,7 @@ mod tests {
         diff_base_sha: Option<String>,
         /// Head SHAs returned by successive metadata reads (last one repeats).
         heads: Mutex<Vec<String>>,
+        bases: Mutex<Vec<String>>,
     }
 
     impl StaticBackend {
@@ -286,6 +295,7 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 diff_base_sha: None,
                 heads: Mutex::new(Vec::new()),
+                bases: Mutex::new(Vec::new()),
             }
         }
 
@@ -296,6 +306,11 @@ mod tests {
 
         fn with_diff_base_sha(mut self, sha: &str) -> Self {
             self.diff_base_sha = Some(sha.to_string());
+            self
+        }
+
+        fn with_reported_bases(self, bases: &[&str]) -> Self {
+            *self.bases.lock().unwrap() = bases.iter().rev().map(|base| base.to_string()).collect();
             self
         }
     }
@@ -315,6 +330,9 @@ mod tests {
             let mut heads = self.heads.lock().unwrap();
             if let Some(head) = heads.pop() {
                 details.head_sha = head;
+            }
+            if let Some(base) = self.bases.lock().unwrap().pop() {
+                details.base_sha = base;
             }
             Ok(details)
         }
@@ -429,6 +447,39 @@ index 1111111..2222222 100644
         let error = fetch_pr_data(&backend, target()).unwrap_err();
         // then
         assert!(error.to_string().contains("changed while"), "{error}");
+    }
+
+    #[test]
+    fn should_retry_when_the_merge_base_moves_at_a_stable_head() {
+        let backend = StaticBackend::new(details(), SIMPLE_PATCH)
+            .with_reported_bases(&["original", "new-base", "new-base", "new-base"]);
+        let (opened, ..) = fetch_pr_data(&backend, target()).unwrap();
+        assert_eq!(opened.base_sha, "new-base");
+        let calls = backend.calls.lock().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| **c == "get_pull_request_diff")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn should_keep_the_first_patch_when_only_the_base_tip_moves() {
+        let backend = StaticBackend::new(details(), SIMPLE_PATCH)
+            .with_reported_bases(&["old-tip", "new-tip"])
+            .with_diff_base_sha("merge-base");
+        let (opened, ..) = fetch_pr_data(&backend, target()).unwrap();
+        assert_eq!(opened.base_sha, "merge-base");
+        let calls = backend.calls.lock().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| **c == "get_pull_request_diff")
+                .count(),
+            1
+        );
     }
 
     /// Patch fixture covering add/modify/delete/rename in a single PR diff.

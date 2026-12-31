@@ -3,8 +3,8 @@
 //! Transport is pluggable ([`AzHttp`]):
 //! - [`PatHttp`] calls the REST API directly over HTTPS with a Personal Access
 //!   Token (HTTP Basic auth). Used automatically when a PAT env var is set.
-//! - [`AzCliHttp`] shells out to the Azure CLI's `az rest` (reusing `az login`
-//!   AAD auth). Used when no PAT is configured.
+//! - [`AzCliHttp`] uses `az login` credentials. It uses `az rest` for ordinary
+//!   requests and sends paginated requests directly to read response headers.
 //!
 //! PAT is preferred because many enterprise tenants don't provision the Azure
 //! DevOps AAD app, so `az rest` can't mint a token there.
@@ -115,13 +115,17 @@ pub struct PatHttp {
 impl PatHttp {
     pub fn new(pat: &str) -> Self {
         let token = BASE64.encode(format!(":{pat}"));
+        Self::with_auth_header(format!("Basic {token}"))
+    }
+
+    fn with_auth_header(auth_header: String) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
             .http_status_as_error(false)
             .tls_config(crate::forge::platform_tls_config())
             .build();
         Self {
-            auth_header: format!("Basic {token}"),
+            auth_header,
             agent: config.into(),
         }
     }
@@ -209,7 +213,7 @@ impl AzHttp for PatHttp {
     }
 }
 
-/// Azure CLI transport: shells out to `az rest` (AAD auth from `az login`).
+/// Azure CLI transport (AAD auth from `az login`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AzCliHttp;
 
@@ -233,6 +237,36 @@ impl AzHttp for AzCliHttp {
             args.push(body.to_string());
         }
         run_az_program(&args).map_err(AzHttpError::from)
+    }
+
+    fn request_with_continuation(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+    ) -> AzHttpResult<AzHttpResponse> {
+        // `az rest` prints the body without the response headers. Get the
+        // same Azure DevOps token and use the header-aware transport.
+        let args = [
+            "account",
+            "get-access-token",
+            "--resource",
+            AZ_RESOURCE,
+            "--query",
+            "accessToken",
+            "--output",
+            "tsv",
+        ]
+        .map(str::to_owned);
+        let output = run_az_program(&args).map_err(AzHttpError::from)?;
+        let token = output.trim();
+        if token.is_empty() {
+            return Err(AzHttpError::Auth(
+                "Azure CLI returned an empty access token".to_string(),
+            ));
+        }
+        PatHttp::with_auth_header(format!("Bearer {token}"))
+            .request_with_continuation(method, url, body)
     }
 }
 
@@ -1112,7 +1146,16 @@ fn parse_azure_remote_url_with(
     if !is_cloud_host(host) && !is_server(host) {
         return None;
     }
-    azure_from_https_path(host, path)
+    if trimmed.starts_with("ssh://")
+        && is_cloud_host(host)
+        && path
+            .split_once('/')
+            .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case("v3"))
+    {
+        azure_from_ssh_path(path)
+    } else {
+        azure_from_https_path(host, path)
+    }
 }
 
 /// Build the repository from an HTTPS path (everything after the host).
@@ -1177,17 +1220,20 @@ fn azure_from_https_path(host: &str, path: &str) -> Option<ForgeRepository> {
 
 /// Build the repository from an SSH path (`v3/{org}/{project}/{repo}`).
 fn azure_from_ssh_path(path: &str) -> Option<ForgeRepository> {
-    let segments: Vec<&str> = path
+    let mut segments = path
         .split('/')
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("v3"))
-        .collect();
-    if segments.len() < 3 {
-        return None;
+        .filter(|segment| !segment.is_empty())
+        .peekable();
+    if segments
+        .peek()
+        .is_some_and(|segment| segment.eq_ignore_ascii_case("v3"))
+    {
+        segments.next();
     }
-    let org = segments[0];
-    let project = segments[1];
-    let repo = strip_git_suffix(segments[2]);
-    if org.is_empty() || project.is_empty() || repo.is_empty() {
+    let org = segments.next()?;
+    let project = segments.next()?;
+    let repo = strip_git_suffix(segments.next()?);
+    if repo.is_empty() {
         return None;
     }
     Some(ForgeRepository::azure(
@@ -1236,11 +1282,14 @@ fn parse_azure_url_target(target: &str) -> Option<PullRequestTarget> {
     // keep the original text for display.
     let url = trim_url_suffix(target);
     let repository = parse_azure_remote_url(url)?;
-    let lower = url.to_ascii_lowercase();
-    let marker = lower.find("/pullrequest/")?;
-    let after = &url[marker + "/pullrequest/".len()..];
-    let id_str = after.split('/').next()?;
-    let number = id_str.parse::<u64>().ok()?;
+    let (_, path) = strip_scheme(url)?.split_once('/')?;
+    let mut route = path.split('/').filter(|segment| !segment.is_empty());
+    route.find(|segment| segment.eq_ignore_ascii_case("_git"))?;
+    route.next()?; // repository
+    if !route.next()?.eq_ignore_ascii_case("pullrequest") {
+        return None;
+    }
+    let number = route.next()?.parse::<u64>().ok()?;
     if number == 0 {
         return None;
     }
@@ -1386,6 +1435,103 @@ mod tests {
         let repo =
             parse_azure_remote_url("git@ssh.dev.azure.com:v3/myorg/myproject/myrepo").unwrap();
         assert_eq!(repo, azure_repo());
+    }
+
+    #[test]
+    fn preserves_azure_ssh_coordinates_named_v3() {
+        for url in [
+            "git@ssh.dev.azure.com:v3/myorg/v3/v3",
+            "ssh://git@ssh.dev.azure.com/v3/myorg/v3/v3",
+        ] {
+            let repo = parse_azure_remote_url(url).expect(url);
+            assert_eq!(repo.owner, "myorg/v3", "{url}");
+            assert_eq!(repo.name, "v3", "{url}");
+        }
+    }
+
+    #[test]
+    fn parses_the_legacy_visual_studio_ssh_path() {
+        let repo =
+            parse_azure_remote_url("ssh://myorg@myorg.visualstudio.com:22/myproject/_git/myrepo")
+                .unwrap();
+        assert_eq!(repo, azure_repo());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn azure_cli_auth_transport_reads_continuation_headers() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        const TEST_URL: &str = "TUICR_TEST_AZURE_CLI_PAGE_URL";
+        if let Ok(url) = std::env::var(TEST_URL) {
+            let response = AzCliHttp
+                .request_with_continuation("GET", &url, None)
+                .unwrap();
+            assert_eq!(response.body.trim(), r#"{"value":[]}"#);
+            assert_eq!(response.continuation_token.as_deref(), Some("page-two"));
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let az = temp.path().join(crate::forge::forge_cli("az"));
+        std::fs::write(
+            &az,
+            r#"#!/bin/sh
+case "$1 $2" in
+  'account get-access-token') printf '%s\n' fake-cli-token ;;
+  'rest --resource') printf '%s\n' '{"value":[]}' ;;
+  *) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(az, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut authenticated = false;
+            for line in BufReader::new(&mut stream).lines() {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                authenticated |= line.eq_ignore_ascii_case("Authorization: Bearer fake-cli-token");
+            }
+            if authenticated {
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nx-ms-continuationtoken: page-two\r\n\r\n{\"value\":[]}").unwrap();
+            }
+            authenticated
+        });
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "forge::azure::az::tests::azure_cli_auth_transport_reads_continuation_headers",
+            ])
+            .env("PATH", temp.path())
+            .env("NO_PROXY", "127.0.0.1")
+            .env(TEST_URL, format!("http://{addr}/commits"))
+            .output()
+            .unwrap();
+        // Unblock accept when the child used the old CLI transport.
+        drop(TcpStream::connect(addr));
+        let authenticated = server.join().unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        assert!(
+            authenticated,
+            "Azure REST request should use the CLI's bearer token"
+        );
     }
 
     #[test]
@@ -1863,7 +2009,8 @@ mod tests {
     const CHANGES_PAGE_1: &str = r#"{"nextSkip":1,"changeEntries":[
         {"changeTrackingId":7,"item":{"path":"/src/lib.rs"}}]}"#;
     const CHANGES_PAGE_2: &str = r#"{"nextSkip":1,"changeEntries":[
-        {"changeTrackingId":8,"item":{"path":"/src/a\\b.rs"}}]}"#;
+        {"changeTrackingId":8,"item":{"path":"/src/later.rs"}},
+        {"changeTrackingId":9,"item":{"path":"/src/a\\b.rs"}}]}"#;
 
     #[test]
     fn create_review_anchors_threads_to_the_reviewed_iteration() {
@@ -1894,7 +2041,7 @@ mod tests {
         let backend =
             AzureDevOpsBackend::with_transport(Some(azure_repo()), Box::new(shared.clone()));
         let mut comment = inline(1, GhSide::Right);
-        comment.path = PathBuf::from("src/a\\b.rs");
+        comment.path = PathBuf::from("src/later.rs");
         let comments = [comment];
         let request = CreateReviewRequest {
             event: SubmitEvent::Comment,
@@ -2359,6 +2506,10 @@ mod tests {
         assert_eq!(
             body_json(&calls[1])["threadContext"]["filePath"],
             "/src/a\\b.rs"
+        );
+        assert_eq!(
+            body_json(&calls[1])["pullRequestThreadContext"]["changeTrackingId"],
+            9
         );
     }
 

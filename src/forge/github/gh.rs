@@ -364,14 +364,14 @@ where
     }
 
     fn list_pull_request_commits(&self, pr: &PullRequestDetails) -> Result<Vec<PullRequestCommit>> {
-        // GitHub paginates `pulls/<num>/commits` at 250 commits per page (max
-        // per_page=100; PRs are capped at 250 commits via the API). Paginate
-        // explicitly so multi-page PRs work; bound the loop defensively.
+        // The REST endpoint exposes at most 250 commits, oldest first.
+        const COMMIT_LIMIT: usize = 250;
+        const PAGE_SIZE: usize = 100;
         let mut commits: Vec<PullRequestCommit> = Vec::new();
-        for page in 1..=10 {
+        for page in 1..=COMMIT_LIMIT.div_ceil(PAGE_SIZE) {
             let endpoint = format!(
-                "repos/{}/{}/pulls/{}/commits?per_page=100&page={}",
-                pr.repository.owner, pr.repository.name, pr.number, page,
+                "repos/{}/{}/pulls/{}/commits?per_page={PAGE_SIZE}&page={page}",
+                pr.repository.owner, pr.repository.name, pr.number,
             );
             let mut args = vec!["api".to_string()];
             push_hostname(&mut args, &pr.repository.host);
@@ -380,11 +380,19 @@ where
             let rows: Vec<GhPrCommit> = serde_json::from_str(&output)?;
             let received = rows.len();
             commits.extend(rows.into_iter().map(GhPrCommit::into_pull_request_commit));
-            if received < 100 {
+            if commits.len() >= COMMIT_LIMIT {
+                if commits.iter().any(|commit| commit.oid == pr.head_sha) {
+                    return Ok(commits);
+                }
                 break;
             }
+            if received < PAGE_SIZE {
+                return Ok(commits);
+            }
         }
-        Ok(commits)
+        Err(TuicrError::ForgeLimit(format!(
+            "GitHub's REST API returned {COMMIT_LIMIT} commits without reaching the pull request head"
+        )))
     }
 
     fn get_pull_request_commit_range_diff(
@@ -472,12 +480,12 @@ where
             let output = self.run_gh(args, &pr.repository.host)?;
             let parsed = parse_graphql_page(&output)?;
             all.extend(parsed.threads);
-            cursor = next_cursor(parsed.page_info);
+            cursor = next_cursor(parsed.page_info)?;
             if cursor.is_none() {
-                break;
+                return Ok(all);
             }
         }
-        Ok(all)
+        Err(review_page_limit("review threads"))
     }
 
     fn list_review_summaries(&self, pr: &PullRequestDetails) -> Result<Vec<RemoteReviewSummary>> {
@@ -488,12 +496,12 @@ where
             let output = self.run_gh(args, &pr.repository.host)?;
             let parsed = parse_reviews_page(&output)?;
             all.extend(parsed.summaries);
-            cursor = next_cursor(parsed.page_info);
+            cursor = next_cursor(parsed.page_info)?;
             if cursor.is_none() {
-                break;
+                return Ok(all);
             }
         }
-        Ok(all)
+        Err(review_page_limit("review summaries"))
     }
 
     fn list_pull_request_review_metadata(
@@ -510,12 +518,12 @@ where
                 all.viewer_login = parsed.metadata.viewer_login;
             }
             all.reviews.extend(parsed.metadata.reviews);
-            cursor = next_cursor(parsed.page_info);
+            cursor = next_cursor(parsed.page_info)?;
             if cursor.is_none() {
-                break;
+                return Ok(all);
             }
         }
-        Ok(all)
+        Err(review_page_limit("review metadata"))
     }
 
     /// Local blob when the checkout has the PR's SHA, REST otherwise. The PR's
@@ -848,8 +856,32 @@ pub fn parse_pull_request_target(input: &str) -> Result<PullRequestTarget> {
 
 pub fn parse_github_remote_url(remote_url: &str) -> Option<ForgeRepository> {
     let trimmed = trim_url_suffix(remote_url.trim());
-    if trimmed.is_empty() {
+    // A Windows drive letter can look like an SCP host.
+    if trimmed.as_bytes().get(1) == Some(&b':') && trimmed.as_bytes()[0].is_ascii_alphabetic() {
         return None;
+    }
+
+    if let Some(without_scheme) = strip_scheme(trimmed) {
+        let (authority, path) = without_scheme.split_once('/')?;
+        let host = strip_port(strip_userinfo(authority));
+        return repository_from_path(normalize_ssh_transport_host(host), path);
+    }
+
+    // The scheme-less form has a DNS name and exactly an owner and repo.
+    // This keeps ordinary relative paths out of the GitHub catch-all.
+    if let Some((authority, path)) = trimmed.split_once('/') {
+        let host = strip_port(authority);
+        if host.trim_end_matches('.').contains('.')
+            && !host.starts_with('.')
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            && path.split_once('/').is_some_and(|(owner, repo)| {
+                !owner.is_empty() && !repo.is_empty() && !repo.contains(['/', '\\'])
+            })
+        {
+            return repository_from_path(host, path);
+        }
     }
 
     if let Some((host, path)) = parse_scp_like_remote(trimmed) {
@@ -857,13 +889,7 @@ pub fn parse_github_remote_url(remote_url: &str) -> Option<ForgeRepository> {
         return repository_from_path(&resolved, path);
     }
 
-    let without_scheme = strip_scheme(trimmed).unwrap_or(trimmed);
-    let without_user = without_scheme
-        .rsplit_once('@')
-        .map(|(_, rest)| rest)
-        .unwrap_or(without_scheme);
-    let (host, path) = without_user.split_once('/')?;
-    repository_from_path(normalize_ssh_transport_host(strip_port(host)), path)
+    None
 }
 
 fn parse_numeric_target(target: &str) -> Option<PullRequestTarget> {
@@ -979,6 +1005,9 @@ fn normalize_ssh_transport_host(host: &str) -> &str {
 }
 
 fn repository_from_path(host: &str, path: &str) -> Option<ForgeRepository> {
+    if matches!(host, "" | "." | "..") || host.contains(['/', '\\']) {
+        return None;
+    }
     let mut parts = path.split('/').filter(|part| !part.is_empty());
     let owner = parts.next()?;
     let repo = parts.next()?;
@@ -994,10 +1023,22 @@ fn strip_git_suffix(value: &str) -> &str {
 }
 
 /// Cursor of the next GraphQL page, or `None` when pagination is over.
-fn next_cursor(page_info: Option<GhPageInfo>) -> Option<String> {
-    page_info
-        .filter(|info| info.has_next_page)
-        .and_then(|info| info.end_cursor)
+fn next_cursor(page_info: Option<GhPageInfo>) -> Result<Option<String>> {
+    let Some(info) = page_info.filter(|info| info.has_next_page) else {
+        return Ok(None);
+    };
+    info.end_cursor
+        .filter(|cursor| !cursor.is_empty())
+        .map(Some)
+        .ok_or_else(|| {
+            TuicrError::ForgeLimit(
+                "GitHub reported another review page without a cursor".to_string(),
+            )
+        })
+}
+
+fn review_page_limit(collection: &str) -> TuicrError {
+    TuicrError::ForgeLimit(format!("GitHub {collection} exceed 100 pages"))
 }
 
 /// Route a `gh api` call to a GitHub Enterprise host; github.com is the default.
@@ -1561,6 +1602,28 @@ index 1111111..2222222 100644
     fn parses_scp_like_ssh_remote_url() {
         let repository = parse_github_remote_url("git@github.com:agavra/tuicr.git").unwrap();
         assert_eq!(repository, repo());
+    }
+
+    #[test]
+    fn does_not_claim_filesystem_remotes() {
+        for remote in [
+            "/srv/git/owner/repo.git",
+            "file:///srv/git/owner/repo.git",
+            "./ghe.example.com/owner/repo.git",
+            "../mirrors/owner/repo.git",
+            "mirrors/owner/repo.git",
+            "C:/mirrors/owner/repo.git",
+        ] {
+            assert_eq!(parse_github_remote_url(remote), None, "{remote}");
+        }
+    }
+
+    #[test]
+    fn parses_schemeless_github_and_enterprise_repo_urls() {
+        for host in ["github.com", "ghe.example.com"] {
+            let repository = parse_github_remote_url(&format!("{host}/owner/repo.git")).unwrap();
+            assert_eq!(repository, ForgeRepository::github(host, "owner", "repo"));
+        }
     }
 
     #[test]
@@ -2959,10 +3022,16 @@ Match host github-work
                 end_cursor: end_cursor.map(str::to_string),
             })
         };
-        assert_eq!(next_cursor(page(true, Some("c1"))), Some("c1".to_string()));
-        assert_eq!(next_cursor(page(false, Some("c1"))), None);
-        assert_eq!(next_cursor(page(true, None)), None);
-        assert_eq!(next_cursor(None), None);
+        assert_eq!(
+            next_cursor(page(true, Some("c1"))).unwrap(),
+            Some("c1".to_string())
+        );
+        assert_eq!(next_cursor(page(false, Some("c1"))).unwrap(), None);
+        assert!(matches!(
+            next_cursor(page(true, None)),
+            Err(TuicrError::ForgeLimit(_))
+        ));
+        assert_eq!(next_cursor(None).unwrap(), None);
     }
 
     /// Serves a first GraphQL page that advertises a next page, then the
@@ -3021,6 +3090,37 @@ Match host github-work
                 "{name}"
             );
             assert!(graphql[1].iter().any(|a| a == "after=c1"), "{name}");
+        }
+    }
+
+    #[test]
+    fn review_listings_refuse_an_unfinished_connection_at_the_page_limit() {
+        #[derive(Default)]
+        struct UnfinishedRunner(FakeGhRunner);
+
+        impl GhCommandRunner for UnfinishedRunner {
+            fn run(&self, args: &[String]) -> GhCommandResult<String> {
+                let output = self.0.run(args)?;
+                let page = self.0.calls.lock().unwrap().len();
+                Ok(output.replace(
+                    r#""hasNextPage": false, "endCursor": null"#,
+                    &format!(r#""hasNextPage": true, "endCursor": "page-{page}""#),
+                ))
+            }
+        }
+
+        let backend = GitHubGhBackend::with_runner(Some(repo()), UnfinishedRunner::default());
+        let details = backend
+            .get_pull_request(parse_pull_request_target("125").unwrap())
+            .unwrap();
+        for error in [
+            backend.list_review_threads(&details).unwrap_err(),
+            backend.list_review_summaries(&details).unwrap_err(),
+            backend
+                .list_pull_request_review_metadata(&details)
+                .unwrap_err(),
+        ] {
+            assert!(matches!(error, TuicrError::ForgeLimit(_)), "{error}");
         }
     }
 

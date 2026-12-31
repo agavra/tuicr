@@ -88,3 +88,5 @@ fetching PR conversation comments, and `show_pr_checks = true` to show CI check 
   and head commits (for example, after `git fetch origin pull/<N>/head`). tuicr then reads the diff from git.
 - **`the selected commit is not part of this PR`**: the PR was force-pushed since you opened it.
   Reload with `:e` and submit again.
+- **`GitHub's REST API returned 250 commits without reaching the pull request head`**:
+  GitHub caps the PR commit list at 250. Open a smaller PR or review a local commit range.

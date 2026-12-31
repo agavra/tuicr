@@ -42,6 +42,16 @@ pub fn pr_target_repository(
     origin: Option<&ForgeRepository>,
     runner: &dyn GhCommandRunner,
 ) -> Option<ForgeRepository> {
+    if let Some(instance) =
+        target_repo.filter(|repo| repo.kind == ForgeKind::Gerrit && repo.name.is_empty())
+    {
+        return [override_repo, origin]
+            .into_iter()
+            .flatten()
+            .find(|repo| super::gerrit::api::matches_legacy_change_repository(instance, repo))
+            .or(Some(instance))
+            .cloned();
+    }
     target_repo.or(override_repo).cloned().or_else(|| {
         origin.map(|origin| match origin.kind {
             // Canonical resolution (fork parent lookup) only works for GitHub.
