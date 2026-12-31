@@ -363,12 +363,12 @@ fn parse_git_int(value: &str) -> Option<i32> {
 
 /// Whether a config entry turns a boolean on. A key without a value does.
 fn git_bool_config_enabled(value: Option<&str>) -> bool {
-    value.is_none_or(|value| parse_git_bool(value.trim()) == Some(true))
+    value.is_none_or(|value| parse_git_bool(value) == Some(true))
 }
 
 /// `core.fsmonitor` is a boolean or the path of a hook.
 fn git_fsmonitor_config_enabled(value: Option<&str>) -> bool {
-    value.is_none_or(|value| parse_git_bool(value.trim()) != Some(false))
+    value.is_none_or(|value| parse_git_bool(value) != Some(false))
 }
 
 fn uses_sha256(cwd: &Path) -> bool {
