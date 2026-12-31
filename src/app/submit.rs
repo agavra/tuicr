@@ -301,16 +301,16 @@ impl App {
         }
     }
 
-    /// True iff the original review head and the latest known PR head
-    /// disagree.
+    /// The PR head can move independently of the commit selected for submit.
     pub fn submit_head_is_stale(&self) -> bool {
-        let Some(state) = self.submit_state.as_ref() else {
+        let DiffSource::PullRequest(pr) = &self.diff_source else {
             return false;
         };
-        match self.current_pr_head.as_deref() {
-            Some(latest) => latest != state.commit_id,
-            None => false,
-        }
+        self.submit_state.is_some()
+            && self
+                .current_pr_head
+                .as_deref()
+                .is_some_and(|latest| latest != pr.key.head_sha)
     }
 
     fn current_submit_basis(&self) -> Option<SubmitBasis> {

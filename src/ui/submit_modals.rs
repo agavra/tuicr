@@ -13,6 +13,7 @@ use ratatui::{
 use crate::app::{App, SUBMIT_PICKER_EVENTS};
 use crate::forge::submit::{ResolverAction, SubmitEvent, UnmappableItem};
 use crate::input::{Action, KeyContext};
+use crate::ui::comment_panel::{confirm_controls, render_confirmation};
 use crate::ui::status_bar::hint_list;
 use crate::ui::styles;
 use crate::ui::text_utils::wrap_spans;
@@ -149,22 +150,28 @@ pub fn render_submit_resolver(frame: &mut Frame, app: &App) {
     frame.render_widget(footer, footer_area);
 }
 
-/// Render the final confirmation modal before submit. Shows the counts and
-/// surface the stale-head warning when the open-time head and the latest
-/// known PR head disagree.
+/// Show the submit details and any warnings before posting.
 pub fn render_submit_confirm(frame: &mut Frame, app: &App) {
     let theme = &app.theme;
     let Some(state) = app.submit_state.as_ref() else {
         return;
     };
-    let area = centered_rect(60, 70, modal_anchor(app, frame.area()));
-
-    frame.render_widget(Clear, area);
+    let anchor = modal_anchor(app, frame.area());
+    let width = anchor
+        .centered_horizontally(Constraint::Percentage(60))
+        .width;
+    let area = anchor.centered_horizontally(Constraint::Length(width.max(54).min(anchor.width)));
 
     let forge = app.forge_display_name();
-    let title = match state.event {
-        SubmitEvent::Draft => format!(" Push pending {forge} review? "),
-        _ => format!(" Submit review to {forge}? "),
+    let draft = state.event == SubmitEvent::Draft;
+    let pending_draft = draft
+        && app
+            .forge_kind()
+            .is_some_and(|kind| kind.supports_pending_reviews());
+    let (title, primary) = match (draft, pending_draft) {
+        (true, true) => (format!(" Push pending {forge} review? "), "push draft"),
+        (true, false) => (format!(" Publish comments to {forge}? "), "publish"),
+        (false, _) => (format!(" Submit review to {forge}? "), "submit"),
     };
 
     let block = Block::default()
@@ -174,9 +181,6 @@ pub fn render_submit_confirm(frame: &mut Frame, app: &App) {
         .style(styles::popup_style(theme))
         .border_style(styles::border_style(theme, true));
 
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
     let moved_count = state
         .resolver_choices
         .iter()
@@ -185,9 +189,47 @@ pub fn render_submit_confirm(frame: &mut Frame, app: &App) {
     let omit_count = state.resolver_choices.len() - moved_count;
     let body_summary = body_summary_label(app, moved_count);
 
-    let mut lines: Vec<Line> = Vec::new();
-    lines.push(Line::from(""));
-    if !matches!(state.event, SubmitEvent::Draft) {
+    // Put notices above the details so short terminals show the warnings first.
+    let mut lines = Vec::new();
+    if pending_draft {
+        lines.extend([
+            Line::styled(
+                format!("This will create a pending {forge} review."),
+                Style::default().fg(theme.fg_secondary),
+            ),
+            Line::styled(
+                format!("It will not publish until you finish it in {forge}."),
+                Style::default().fg(theme.fg_secondary),
+            ),
+        ]);
+    } else if draft {
+        lines.push(Line::styled(
+            "This will publish your comments immediately.",
+            Style::default().fg(theme.pending),
+        ));
+    }
+
+    let stale = app.submit_head_is_stale();
+    if stale {
+        let style = Style::default().fg(theme.pending);
+        let current = app
+            .current_pr_head
+            .as_deref()
+            .map(short_sha)
+            .unwrap_or_default();
+        lines.extend([
+            Line::styled("Warning: this review targets an older PR revision.", style),
+            Line::styled(format!("Current PR head: {current}"), style),
+            Line::styled(
+                format!("Some comments may appear outdated on {forge}."),
+                style,
+            ),
+        ]);
+    }
+    if !lines.is_empty() {
+        lines.push(Line::default());
+    }
+    if !draft {
         lines.push(Line::from(format!(
             "Event: {label}",
             label = state.event.human_label()
@@ -202,47 +244,13 @@ pub fn render_submit_confirm(frame: &mut Frame, app: &App) {
         sha = short_sha(&state.commit_id)
     )));
 
-    let stale = app.submit_head_is_stale();
+    let mut choices = vec![(Action::ConfirmYes, primary), (Action::ConfirmNo, "cancel")];
     if stale {
-        lines.push(Line::from(""));
-        let current = app
-            .current_pr_head
-            .as_deref()
-            .map(short_sha)
-            .unwrap_or_else(|| "?".to_string());
-        lines.push(Line::from(Span::styled(
-            format!("Current PR head: {current}"),
-            Style::default().fg(theme.pending),
-        )));
-        lines.push(Line::from(Span::styled(
-            "Warning: this review targets an older PR revision.",
-            Style::default().fg(theme.pending),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!("Some comments may appear outdated on {forge}."),
-            Style::default().fg(theme.pending),
-        )));
+        choices.push((Action::SubmitReloadPr, "reload"));
     }
-
-    if matches!(state.event, SubmitEvent::Draft) {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            format!("This will create a pending {forge} review."),
-            Style::default().fg(theme.fg_secondary),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!("It will not publish until you finish it in {forge}."),
-            Style::default().fg(theme.fg_secondary),
-        )));
-    }
-
-    lines.push(Line::from(""));
-    lines.push(Line::from(prompt_spans(app, stale, state.event)));
-
-    let paragraph = Paragraph::new(lines)
-        .style(styles::popup_style(theme))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, inner);
+    let controls = confirm_controls(app, KeyContext::SubmitConfirm, &choices);
+    let body = Paragraph::new(lines).wrap(Wrap { trim: true });
+    render_confirmation(frame, area, block, body, controls);
 }
 
 /// The type tag here must match what submit actually sends, so it goes
@@ -287,37 +295,6 @@ fn plural(n: usize) -> &'static str {
 
 fn short_sha(sha: &str) -> String {
     sha.chars().take(7).collect()
-}
-
-/// The confirm prompt: `[y] submit    [n] cancel`, and `[r] reload` when the head moved.
-/// Each choice shows the first key bound to it, and a choice with no key is left out.
-fn prompt_spans(app: &App, stale: bool, event: SubmitEvent) -> Vec<Span<'static>> {
-    let primary = match event {
-        SubmitEvent::Draft => "push draft",
-        _ => "submit",
-    };
-    let mut choices = vec![(Action::ConfirmYes, primary), (Action::ConfirmNo, "cancel")];
-    if stale {
-        choices.push((Action::SubmitReloadPr, "reload"));
-    }
-    let mut spans = Vec::new();
-    for (action, text) in choices {
-        let Some(key) = app
-            .keymap
-            .first_key(KeyContext::SubmitConfirm, &action, app.leader_key)
-        else {
-            continue;
-        };
-        if !spans.is_empty() {
-            spans.push(Span::raw("    "));
-        }
-        spans.push(Span::styled(
-            format!("[{key}] "),
-            Style::default().add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::raw(text));
-    }
-    spans
 }
 
 /// The submit modals should center over the diff pane when one is visible
@@ -752,6 +729,7 @@ mod tests {
     #[test]
     fn confirm_shows_stale_head_warning_with_reload_option() {
         let mut app = make_pr_app();
+        app.diff_area = Some(Rect::new(16, 9, 64, 14));
         app.current_pr_head = Some("ffff5678".to_string());
         app.submit_state = Some(SubmitState {
             event: SubmitEvent::RequestChanges,
@@ -766,9 +744,41 @@ mod tests {
         let buffer = draw_confirm(&app);
         let text = buffer_text(&buffer);
         assert!(text.contains("Event: Request changes"));
-        assert!(text.contains("Current PR head: ffff567"));
-        assert!(text.contains("Warning: this review targets"));
-        assert!(text.contains("[r]"));
+        assert!(
+            text.contains("Current PR head: ffff567"),
+            "latest head clipped:\n{text}"
+        );
+        assert!(
+            text.contains("older PR revision"),
+            "stale warning clipped:\n{text}"
+        );
+        assert!(
+            text.contains("[y] submit    [n] cancel    [r] reload"),
+            "choices clipped:\n{text}"
+        );
+    }
+
+    #[test]
+    fn azure_draft_confirmation_warns_that_comments_publish_immediately() {
+        let mut app = make_pr_app_for(ForgeRepository::azure(
+            "dev.azure.com",
+            "org/project",
+            "repo",
+        ));
+        app.submit_state = Some(SubmitState {
+            event: SubmitEvent::Draft,
+            mappable: vec![inline(11)],
+            unmappable: Vec::new(),
+            resolver_choices: Vec::new(),
+            resolver_cursor: 0,
+            commit_id: "abcdef0123".to_string(),
+            base_commit_id: None,
+            skip_confirm: false,
+        });
+        let text = buffer_text(&draw_confirm(&app));
+        assert!(text.contains("Publish comments to Azure DevOps?"), "{text}");
+        assert!(text.contains("publish your comments immediately"), "{text}");
+        assert!(text.contains("[y] publish"), "{text}");
     }
 
     #[test]

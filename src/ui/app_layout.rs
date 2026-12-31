@@ -239,9 +239,7 @@ fn render_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
             FileListPosition::Top => unreachable!("handled above"),
         };
 
-        if !comment_items.is_empty()
-            && sidebar_area.height >= FILE_LIST_MIN_HEIGHT + COMMENT_NAVIGATOR_MIN_HEIGHT
-        {
+        if !comment_items.is_empty() && side_comment_navigator_fits(sidebar_area.height) {
             let available_comment_height = sidebar_area.height.saturating_sub(FILE_LIST_MIN_HEIGHT);
             let max_comment_height = COMMENT_NAVIGATOR_MAX_HEIGHT.min(available_comment_height);
             let desired_comment_height = comment_items.len() as u16 + 2;
@@ -264,6 +262,9 @@ fn render_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
             app.file_list_area = Some(sidebar_area);
             app.comment_navigator_area = None;
             app.comment_navigator_inner_area = None;
+            if app.focused_panel == FocusedPanel::Comments {
+                app.focused_panel = FocusedPanel::FileList;
+            }
             render_file_list(frame, app, sidebar_area, &visible_items, tree_lines);
         }
         render_content_view(frame, app, diff_area);
@@ -274,6 +275,10 @@ fn render_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
         app.comment_navigator_inner_area = None;
         render_content_view(frame, app, content_area);
     }
+}
+
+pub(crate) fn side_comment_navigator_fits(content_height: u16) -> bool {
+    content_height >= FILE_LIST_MIN_HEIGHT + COMMENT_NAVIGATOR_MIN_HEIGHT
 }
 
 /// Height of the top file-list strip: what its rows (and the comment navigator
@@ -870,5 +875,30 @@ mod tests {
             crossterm::event::KeyEvent::from(crossterm::event::KeyCode::BackTab),
         );
         assert_eq!(app.focused_panel, FocusedPanel::Diff);
+    }
+
+    #[test]
+    fn side_comment_navigator_focus_and_resize_respect_min_height() {
+        for position in [FileListPosition::Left, FileListPosition::Right] {
+            let mut app = app_with(position);
+            app.session.review_comments.push(crate::model::Comment::new(
+                "sidebar comment".to_string(),
+                crate::model::CommentType::None,
+                None,
+            ));
+            app.rebuild_annotations();
+            app.focused_panel = FocusedPanel::Comments;
+            draw(&mut app);
+            assert!(app.comment_navigator_area.is_some());
+            assert_eq!(app.focused_panel, FocusedPanel::Comments);
+
+            let mut terminal = Terminal::new(TestBackend::new(100, 9)).unwrap();
+            terminal
+                .draw(|frame| crate::ui::render(frame, &mut app))
+                .unwrap();
+            assert!(app.comment_navigator_area.is_none());
+            assert_eq!(app.focused_panel, FocusedPanel::FileList);
+            assert!(!app.can_focus_comment_navigator());
+        }
     }
 }

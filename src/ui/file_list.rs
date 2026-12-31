@@ -90,10 +90,11 @@ pub(super) fn render_file_list(
     // Park the terminal cursor at the end of the prompt buffer so typing has
     // a visible insertion point.
     if let Some(draft) = app.file_tree_draft() {
-        let prefix = PROMPT_PAD + 2 + draft.buffer.width() as u16;
+        let prefix = usize::from(PROMPT_PAD) + 2 + draft.buffer.width();
+        let offset = prefix.min(usize::from(area.width.saturating_sub(1))) as u16;
         frame.set_cursor_position(Position {
-            x: (area.x + prefix).min(area.x + area.width.saturating_sub(1)),
-            y: area.y + area.height.saturating_sub(1),
+            x: area.x.saturating_add(offset),
+            y: area.y.saturating_add(area.height.saturating_sub(1)),
         });
     }
 }
@@ -502,6 +503,20 @@ mod tests {
             text.contains(r"i \.rs$"),
             "expected the include prompt in the tree border, got:\n{text}"
         );
+    }
+
+    #[test]
+    fn keeps_the_prompt_cursor_at_the_edge_for_pastes_as_wide_as_u16() {
+        for width in [65535, 65536] {
+            let mut app = app_with(&["src/main.rs"]);
+            app.begin_file_tree_prompt(FileTreePrompt::Include);
+            app.file_tree_prompt_insert_str(&"x".repeat(width));
+            let mut terminal = Terminal::new(TestBackend::new(20, 8)).unwrap();
+            terminal
+                .draw(|frame| render_alone(frame, &mut app))
+                .unwrap();
+            assert_eq!(terminal.get_cursor_position().unwrap(), (19, 7).into());
+        }
     }
 
     #[test]

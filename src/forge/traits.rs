@@ -83,6 +83,18 @@ impl ForgeKind {
         }
     }
 
+    /// Whether submitting a draft keeps its comments unpublished.
+    pub fn supports_pending_reviews(self) -> bool {
+        match self {
+            ForgeKind::AzureDevOps => false,
+            ForgeKind::GitHub
+            | ForgeKind::GitLab
+            | ForgeKind::Gitea
+            | ForgeKind::Bitbucket
+            | ForgeKind::Gerrit => true,
+        }
+    }
+
     /// Info string of a suggestion fence spanning `lines_above` lines above
     /// the anchor: `"suggestion"`, or GitLab's `"suggestion:-N+0"`.
     /// `Err(max)` when the forge caps the span (GitLab: 100).
