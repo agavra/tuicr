@@ -415,9 +415,9 @@ class Tui:
             raise self._no_pane()
         return p.stdout.rstrip("\n")
 
-    def _capture(self, colors: bool = False, join: bool = True) -> tuple[str, bool]:
+    def _capture(self) -> tuple[str, bool]:
         """(screen text, pane is dead), read with one tmux call so both describe the same moment."""
-        args = ["capture-pane", "-p", *(["-e"] if colors else []), *(["-J"] if join else []), "-t", self.session]
+        args = ["capture-pane", "-p", "-J", "-t", self.session]
         p = tmux(*args, ";", "display-message", "-p", "-t", self.session, "#{pane_dead}", check=False)
         text, _, flag = p.stdout.rstrip("\n").rpartition("\n")
         if p.returncode != 0 or flag not in ("0", "1"):
@@ -576,7 +576,7 @@ class Tui:
     # ---- shared UI flows -------------------------------------------------------------------------------------------
     def quit(self) -> Tui:
         """Force-quit (`:q!`) and wait for a clean exit."""
-        return self.keys("Escape", ":q!", "Enter").wait_exit()
+        return self.cmd("q!").wait_exit()
 
     def cmd(self, command: str) -> Tui:
         """Run a ':' command: Escape first, so it also works from a sub-mode."""
@@ -628,10 +628,12 @@ class Tui:
         """Press j until the diff cursor row (▶, outside the file tree) matches the regex (at most `steps` presses)."""
         what = f"moving the cursor to /{pattern}/"
         scr = self._live(what, allow_dead)
-        for _ in range(steps):
+        for step in range(steps + 1):
             cur = "\n".join(ln for ln in self.diff_pane(scr).split("\n") if "▶" in ln)
             if grep(pattern, cur):
                 return self
+            if step == steps:
+                break
             self.keys("j")
             # The cursor moving redraws. No redraw within the window means it cannot move (the end of the diff): stop
             # pressing, since a j sent while a slow app still handles the last one would skip a row.
@@ -649,9 +651,6 @@ class Tui:
     # A record is a CALL ({"tool", "argv", "stdin"}) or a NOTE about one (it also has "note": UNEXPECTED..., HELD...,
     # RELEASED..., injected failure). Every reader below sees calls only unless notes=True (then notes only), and only
     # records logged after `since` (a forge_mark()). Regexes match call_text(): stdin decoded, non-ASCII kept.
-    def forge_log_text(self) -> str:
-        return self.forge_log.read_text() if self.forge_log.exists() else ""
-
     def forge_mark(self) -> int:
         """A position in the forge log: pass it as since= so a check only sees calls made after this step."""
         return len(read_forge_log(self.forge_log))
@@ -743,14 +742,17 @@ class Tui:
     # ---- teardown --------------------------------------------------------------------------------------------------
     def _note_death(self) -> None:
         """Record in the scenario a process that exited without a wait_exit accepting it (any status)."""
-        if self.exit_ok or self.retired:
+        if self.exit_ok:
             return
         with contextlib.suppress(Failure):
             if self._display("#{pane_dead}") == "1":
                 self.s.deaths.append(f"'{self.name}' exited with status {self.exit_status() or '?'} unobserved")
 
     def stop(self) -> None:
-        """Note an unobserved exit, keep a screenshot and the forge log in $E2E_OUT, kill the session."""
+        """Note an unobserved exit, keep a screenshot and the forge log in $E2E_OUT, kill the session. A retired handle
+        does nothing: the session belongs to the TUI that replaced it, which must still find its pane."""
+        if self.retired:
+            return
         self._note_death()
         with contextlib.suppress(Failure):
             (OUT / f"{self.name}.screen.txt").write_text(self.screen() + "\n")

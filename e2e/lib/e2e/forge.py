@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,20 @@ def pr_comment(t: Tui, text: str) -> Tui:
     return t.comment(text)
 
 
+def reload_merged_under_confirm(t: Tui, variant: Path, hold: Path, command: str, prompt: str) -> None:
+    """A same-head `:e` that lands the PR as merged while `command`'s confirmation is open: the reload's data calls are
+    held, the confirmation opened, then the reload released. `variant` and `hold` are the files the TUI was started with
+    as E2E_VARIANT_FILE and E2E_HOLD_DIR."""
+    variant.write_text("merged_on_reload\n")
+    (hold / "gate").touch()
+    mark = t.forge_mark()
+    t.cmd("e")
+    t.wait_forge_log('"note": "HELD', 10, count=3, since=mark, notes=True)
+    t.cmd(command).wait_for(prompt)
+    (hold / "release").touch()
+    t.wait_for(r"Reloaded PR \(no new commits\)")
+
+
 def pr_editor_snapshot(s: Scenario, url: str = "https://github.com/octo/demo.git") -> Tui:
     """`e` on a PR file the checkout lacks makes tuicr write a read-only snapshot and open $EDITOR on it. A fake editor
     (data/fake_editor.py) records the snapshot's path and the permissions of every directory above it into
@@ -51,7 +66,9 @@ def pr_editor_snapshot(s: Scenario, url: str = "https://github.com/octo/demo.git
         argv.unlink()
     shutil.copy(E2E_DIR / "data" / "fake_editor.py", d / "editor.sh")
     (d / "editor.sh").chmod(0o755)
-    t = forge_open(s, url, "threads_and_commits", env={"EDITOR": str(d / "editor.sh")})
+    t = forge_open(
+        s, url, "threads_and_commits", env={"EDITOR": shlex.quote(str(d / "editor.sh"))}
+    )  # tuicr shlex-splits it
     t.keys("}").cursor_on("1[╭ ]▌ pub fn greet")
     t.keys("e")
     try:
@@ -66,11 +83,13 @@ def pr_editor_snapshot(s: Scenario, url: str = "https://github.com/octo/demo.git
     first_dir = next((ln for ln in text.splitlines() if ln.startswith("DIR ")), None)
     if first_dir is None:  # the fake editor writes one per directory from `snapshots` down: none means no such dir
         raise Failure(f"snapshot is not under a `snapshots` base directory: {file}", text)
-    _, path, mode, uid, me = first_dir.split()  # the base directory: `DIR <path> <mode> uid=<n> me=<n>`
+    # the base directory: `DIR <path> <mode> uid=<n> me=<n>`; the path may hold spaces
+    path, mode, uid, me = first_dir.removeprefix("DIR ").rsplit(" ", 3)
     if not (mode == "700" and uid[len("uid=") :] == me[len("me=") :]):
         raise Failure(f"snapshot base {path} is not private (mode {mode} {uid} {me})")
-    if not any(ln.startswith("FILEMODE 4") for ln in text.splitlines()):
-        raise Failure("snapshot file is not read-only")
+    filemode = next((ln[len("FILEMODE ") :] for ln in text.splitlines() if ln.startswith("FILEMODE ")), "")
+    if not filemode or int(filemode, 8) & 0o222:
+        raise Failure(f"snapshot file is not read-only (mode {filemode})")
     return t
 
 
@@ -120,11 +139,11 @@ def gerrit_serve(
         if kind == "threads":
             repos.write(r / "a.txt", "base one\nbase two\n")
             repos.git(r, "add", "-A")
-            repos.git(r, "commit", "-qm", "base")  # noqa: E702
+            repos.git(r, "commit", "-qm", "base")
             base = repos.git(r, "rev-parse", "HEAD")
         repos.write(r / "a.txt", "line one\nline two\nline three\n")
         repos.git(r, "add", "-A")
-        repos.git(r, "commit", "-qm", "Add a.txt")  # noqa: E702
+        repos.git(r, "commit", "-qm", "Add a.txt")
         head = repos.git(r, "rev-parse", "HEAD")
         repos.git(r, "remote", "add", "origin", f"ssh://{host}:29418/{project}")
         return [base, head]
@@ -150,6 +169,16 @@ def gerrit_serve(
     wait_file(gd / "port", TIMEOUT)
     port = (gd / "port").read_text().strip()
     return r, f"{'https' if tls else 'http'}://127.0.0.1:{port}"
+
+
+def gerrit_wait_open(s: Scenario, t: Tui) -> Tui:
+    """Wait for the Gerrit change's a.txt; a failure also prints the fake server's request log."""
+    try:
+        return t.wait_for("a.txt", 2 * TIMEOUT)
+    except Failure:
+        log = s.dir / "gerrit" / "gerrit.log"
+        print(log.read_text() if log.exists() else "")
+        raise
 
 
 class TlsFiles(NamedTuple):

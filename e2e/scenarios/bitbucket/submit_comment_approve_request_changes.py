@@ -10,7 +10,7 @@ from e2e import Scenario, pr_comment, scenario
 def main(s: Scenario) -> None:
     tui = s.forge_open("https://bitbucket.org/octo/demo.git")
     pr_comment(tui, "inline bb note")
-    tui.keys(";c").wait_for("COMMENT").keys("bb overall").keys("Enter").wait_for("bb overall")
+    tui.comment("bb overall", key=";c")
     tui.cmd("submit comment").wait_for("Submit review to Bitbucket").expect("Event: Comment").keys("y")
     tui.wait_for("Submitted Bitbucket review")
     calls = tui.forge_posts("bkt")

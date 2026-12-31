@@ -12,15 +12,13 @@ from e2e import Scenario, because, repos, scenario, tmux, wait_file
 
 @scenario
 def main(s: Scenario) -> None:
-    repo = repos.git_repo(s.dir / "repo")
     pid_file = s.dir / "command.pid"
     command = f"echo $$ > {shlex.quote(str(pid_file))}; exec sleep 60"
     repos.write(
         s.dir / "config/tuicr/config.toml",
         f'clipboard_command = {json.dumps(command)}\nclipboard = ["osc52"]\n',
     )
-    tui = s.start("-r", "HEAD~2..HEAD", cwd=repo, keep=True)
-    tui.wait_for("Files · 0/8").keys("Escape")
+    tui = s.diff(keep=True)
     tui.cursor_on("4 ▌ second line")
     output = s.dir / "pane.raw"
     tmux("pipe-pane", "-t", tui.session, f"cat > {shlex.quote(str(output))}")

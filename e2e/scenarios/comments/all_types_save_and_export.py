@@ -2,7 +2,7 @@
 # The four built-in classifications (note, suggestion, issue, praise) opted into through `comment_types`: one comment of
 # each is saved through the TUI. Each is stored under its own id, exported with its own `[TYPE]` tag at its own
 # file:line, and the legend names every type used with its definition.
-from e2e import TUICR_BIN, Scenario, grep, repos, scenario
+from e2e import Scenario, grep, repos, scenario
 
 
 @scenario
@@ -20,16 +20,7 @@ def main(s: Scenario) -> None:
 """,
     )
     out = d / "stdout.txt"
-    out.unlink(missing_ok=True)
-    tui = s.start_cmd(
-        [
-            "sh",
-            "-c",
-            f"exec '{TUICR_BIN}' --no-update-check --stdout -r HEAD~2..HEAD >'{out}' 2>/dev/null",
-        ],
-        cwd=repo,
-        keep=True,
-    )
+    tui = s.start_redirected("--stdout", "-r", "HEAD~2..HEAD", stdout=out, stderr="/dev/null", cwd=repo, keep=True)
     tui.wait_for("Files · 0/8").keys("Escape")
 
     def add(cursor: str, tabs: int, label: str, text: str) -> None:

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # #1105: a same-head `:e` reload that lands merged while a `:submit approve` / request-changes / draft
 # confirmation is open must not let its `y` dispatch the stale review; the modal closes with the warning.
+from e2e.forge import reload_merged_under_confirm
+
 from e2e import Scenario, pr_comment, scenario
 
 
@@ -30,15 +32,7 @@ def main(s: Scenario) -> None:
         tui.wait_for("Status: OPEN")
         pr_comment(tui, f"{name} race note")
         mark = tui.forge_mark()
-        # Fetch merged metadata, park the reload's data calls, open the confirmation, then let it land.
-        variant.write_text("merged_on_reload\n")
-        (hold / "gate").touch()
-        hold_mark = tui.forge_mark()
-        tui.cmd("e")
-        tui.wait_forge_log('"note": "HELD', 10, count=3, since=hold_mark, notes=True)
-        tui.cmd(command).wait_for(prompt)
-        (hold / "release").touch()
-        tui.wait_for(r"Reloaded PR \(no new commits\)")
+        reload_merged_under_confirm(tui, variant, hold, command, prompt)
         # The confirmation outlived the reload: y must refuse instead of dispatching.
         tui.keys("y").wait_for(warning).wait_gone(prompt)
         assert tui.posts(since=mark) == [], f"{command} on a merged PR posted: {tui.posts(since=mark)}"

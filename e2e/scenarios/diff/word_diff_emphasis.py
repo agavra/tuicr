@@ -5,60 +5,24 @@
 # The 10WH word-diff budget keeps oversized lines plain even when they have a small edit.
 import re
 
-from e2e import Failure, Scenario, Tui, repos, scenario
+from e2e import Failure, Scenario, Tui, repos, scenario, sgr
 
-SGR = re.compile(r"\x1b\[([0-9;]*)m")
 OLD = "let total = 17;"
 NEW = "let total = 14;"
-# 40-47 and 100-107: the eight named background colours and their bright variants
-NAMED_BG = {str(n) for n in [*range(40, 48), *range(100, 108)]}
 
 
-def backgrounds(line: str) -> list[tuple[str, str]]:
-    """Each printed character of a `capture-pane -e` row with the background SGR it is drawn on ("" = default)."""
-    cells: list[tuple[str, str]] = []
-    bg = ""
-    pos = 0
-    for m in SGR.finditer(line + "\x1b[m"):
-        cells.extend((ch, bg) for ch in line[pos : m.start()])
-        pos = m.end()
-        params = m.group(1).split(";") if m.group(1) else ["0"]
-        i = 0
-        while i < len(params):
-            p = params[i]
-            if p in ("0", "49"):
-                bg = ""
-            elif p == "48" and i + 1 < len(params):
-                width = 5 if params[i + 1] == "2" else 3
-                bg = ";".join(params[i : i + width])
-                i += width - 1
-            elif p in ("38", "58") and i + 1 < len(params):
-                i += 4 if params[i + 1] == "2" else 2
-            elif p in NAMED_BG:
-                bg = p
-            i += 1
-    return cells
+def emphasis(tui: Tui, text: str) -> tuple[str, str, str]:
+    """Backgrounds of `let` (unchanged), the number (changed) and `;` (unchanged) where `text` is on screen."""
+    for row in tui.screen(colors=True, join=False).split("\n"):
+        cells = sgr.cells(row)
+        start = "".join(ch for ch, _, _ in cells).find(text)
+        if start >= 0:
+            return cells[start][2], cells[start + text.index("1")][2], cells[start + len(text) - 1][2]
+    raise Failure(f"{text!r} is not on the screen", tui.screen())
 
 
-def emphasis(tui: Tui, text: str, occurrence: int = 0) -> tuple[str, str, str]:
-    """Backgrounds of `let` (unchanged), the number (changed) and `;` (unchanged) in an occurrence of `text`."""
-    seen = 0
-    screen = tui.screen(colors=True, join=False)
-    for row in screen.split("\n"):
-        cells = backgrounds(row)
-        plain = "".join(ch for ch, _ in cells)
-        start = plain.find(text)
-        while start != -1:
-            if seen == occurrence:
-                at = text.index("1")
-                return cells[start][1], cells[start + at][1], cells[start + len(text) - 1][1]
-            seen += 1
-            start = plain.find(text, start + 1)
-    raise Failure(f"{text!r} (occurrence {occurrence}) is not on the screen", tui.screen())
-
-
-def assert_emphasized(tui: Tui, text: str, where: str, occurrence: int = 0) -> None:
-    word, number, tail = emphasis(tui, text, occurrence)
+def assert_emphasized(tui: Tui, text: str, where: str) -> None:
+    word, number, tail = emphasis(tui, text)
     assert word == tail, f"{where}: unchanged words of {text!r} differ in background ({word!r} vs {tail!r})"
     assert number != word, f"{where}: the changed number of {text!r} is not emphasized (all {word!r})"
 

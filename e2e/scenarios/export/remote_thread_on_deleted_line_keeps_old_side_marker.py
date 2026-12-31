@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-# Covers audit tuicr-audit-v031 f087: an unresolved remote thread on a deleted (LEFT) line exported as `README.md:2`,
+# Covers #1066: an unresolved remote thread on a deleted (LEFT) line exported as `README.md:2`,
 # indistinguishable from new-side line 2. Like a local old-side comment it must export as `README.md:~2`.
-from e2e import TUICR_BIN, Scenario, repos, scenario
+from e2e import Scenario, repos, scenario
 
 
 @scenario
 def main(s: Scenario) -> None:
     repo = repos.pr_repo(s.dir / "repo")
     out = s.dir / "stdout.txt"
-    out.unlink(missing_ok=True)
-    tui = s.start_cmd(
-        ["sh", "-c", f"exec '{TUICR_BIN}' --no-update-check --stdout pr 1 >'{out}'"],
-        cwd=repo,
-        env={"E2E_VARIANT": "left_side_thread"},
-    )
+    tui = s.start_redirected("--stdout", "pr", "1", stdout=out, cwd=repo, env={"E2E_VARIANT": "left_side_thread"})
     tui.wait_for("PR Description", 20)
     tui.wait_for("why drop the old line")
     tui.cmd("clip")

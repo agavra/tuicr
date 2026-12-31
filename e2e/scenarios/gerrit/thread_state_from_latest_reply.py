@@ -2,18 +2,15 @@
 # Covers #884: a Gerrit thread's resolution comes from its LATEST reply. Thread 1 (open root, reply
 # resolves it) must be hidden by the default unresolved-only filter; thread 2 (resolved root, reply reopens it)
 # must show. Before, the root alone decided: the two were swapped.
-from e2e import Failure, Scenario, scenario
+from e2e.forge import gerrit_wait_open
+
+from e2e import Scenario, scenario
 
 
 @scenario
 def main(s: Scenario) -> None:
     tui = s.gerrit_open("threads")
-    try:
-        tui.wait_for("a.txt", 20)
-    except Failure:
-        log = s.dir / "gerrit" / "gerrit.log"
-        print(log.read_text() if log.exists() else "")
-        raise
+    gerrit_wait_open(s, tui)
     tui.settle().keys("}")
     tui.wait_for("a.txt:2")  # else: reopened thread (line 2) not shown
     tui.settle()

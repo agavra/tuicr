@@ -8,8 +8,7 @@ from e2e import Scenario, repos, scenario
 
 @scenario
 def main(s: Scenario) -> None:
-    repo = repos.fresh(s.dir / "repo")
-    repos.run(repo, "git", "init", "-q", "-b", "main", str(repo))
+    repo = repos.empty_repo(s.dir / "repo")
     many = repo / "many.txt"
     repos.write(many, "".join(f"row {i}\n" for i in range(1, 201)))
     repos.git(repo, "add", "-A")

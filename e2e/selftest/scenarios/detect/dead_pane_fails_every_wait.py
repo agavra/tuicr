@@ -9,9 +9,10 @@ EXPECTED = "PASS"  # asserted by e2e/selftest/run.py
 
 @scenario
 def main(s: Scenario) -> None:
-    tui = s.start_cmd(["sh", "-c", "echo before-exit; sleep 0.5; exit 7"])
+    tui = s.start_cmd(["sh", "-c", "echo before-exit; read -r line; exit 7"])
     tui.wait_for("before-exit", 5)
     before = tui.screen()
+    tui.keys("Enter")  # only now may it exit: a slow wait_for above cannot lose the race
     for _ in range(50):  # wait for the death without wait_exit (which would accept it)
         if not tui.alive():
             break

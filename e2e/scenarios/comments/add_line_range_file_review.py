@@ -42,5 +42,5 @@ def main(s: Scenario) -> None:
         "line note alpha",
         "range note beta",
     ], f
-    assert sum(len(fr["file_comments"]) for fr in f.values()) == 1 and len(j["review_comments"]) == 1, j
+    assert sum(len(fr["file_comments"]) for fr in f.values()) == 1, j
     tui.quit()

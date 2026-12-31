@@ -2,7 +2,7 @@
 # Configured `comment_types`: Tab / Shift-Tab cycle them (config order, then none) showing the config *label*; the
 # saved comment renders that label, the export tags the comment with it, leaves an untyped comment bare, and lists
 # only the type used, with its definition, in the legend.
-from e2e import TUICR_BIN, Scenario, grep, repos, scenario
+from e2e import Scenario, grep, repos, scenario
 
 
 @scenario
@@ -19,16 +19,7 @@ def main(s: Scenario) -> None:
 """,
     )
     out = d / "stdout.txt"
-    out.unlink(missing_ok=True)
-    tui = s.start_cmd(
-        [
-            "sh",
-            "-c",
-            f"exec '{TUICR_BIN}' --no-update-check --stdout -r HEAD~2..HEAD >'{out}' 2>/dev/null",
-        ],
-        cwd=repo,
-        keep=True,
-    )
+    tui = s.start_redirected("--stdout", "-r", "HEAD~2..HEAD", stdout=out, stderr="/dev/null", cwd=repo, keep=True)
     tui.wait_for("Files · 0/8").keys("Escape")
     tui.cursor_on("4 ▌ second line")
     tui.keys("c").wait_for(r"Add \[QUESTION\]")  # first configured type is the default

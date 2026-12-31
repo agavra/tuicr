@@ -12,7 +12,6 @@ def main(s: Scenario) -> None:
     tui.wait_for("Add greeting and tweak README")
     tui.expect("hello from the PR")
     tui.forge_expect('"pr", "list"')
-    tui.forge_expect('"pr", "view", "1"')
     views = [c["argv"][2] for c in tui.forge_calls(lambda c: c["argv"][:2] == ["pr", "view"])]
     assert set(views) == {"1"}, f"`tuicr pr` on feature/greet viewed PRs {views}, not only #1"
     tui.keys(":q", "Enter")  # `q` alone is only a hint

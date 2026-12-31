@@ -9,8 +9,8 @@ from e2e import Scenario, scenario
 def main(s: Scenario) -> None:
     tui = s.forge_open("https://gitlab.com/octo/demo.git")
     tui.keys("}").cursor_on("1[╭ ]▌ pub fn greet")
-    tui.keys("c").wait_for("COMMENT").keys("gl draft inline").keys("Enter").wait_for("gl draft inline")
-    tui.keys(";c").wait_for("COMMENT").keys("gl draft body").keys("Enter").wait_for("gl draft body")
+    tui.comment("gl draft inline")
+    tui.comment("gl draft body", key=";c")
     tui.cmd("submit draft").wait_for("Inline: 1").keys("y")
     tui.wait_for("Pushed pending GitLab review", 15)
     # both drafts really reached the forge, as draft notes (the inline one anchored, the body one without position)

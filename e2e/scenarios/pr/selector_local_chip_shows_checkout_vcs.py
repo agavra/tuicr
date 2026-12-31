@@ -1,5 +1,5 @@
-#!/usr/bin/env python3 (PR #1094)
-# Covers the selector's Local tab in PR mode: its right-hand chip must name the checkout's VCS and branch
+#!/usr/bin/env python3
+# Covers #1094. Covers the selector's Local tab in PR mode: its right-hand chip must name the checkout's VCS and branch
 # (`git:<local branch>`). Baseline read `app.vcs_info`, which PR mode swaps for the PR's virtual `file:` info, so the
 # Local tab showed `file:<PR head branch>` (`file:feature/greet`).
 from e2e import Scenario, repos, scenario

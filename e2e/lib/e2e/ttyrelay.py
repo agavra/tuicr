@@ -37,28 +37,27 @@ def argv(log: str | os.PathLike[str], *cmd: str, da1_only: bool = False) -> list
     return [sys.executable, __file__, *(["--da1-only"] if da1_only else []), os.fspath(log), *cmd]
 
 
-def frames(log: str | os.PathLike[str]) -> list[dict[str, int]]:
-    """The frames logged so far, oldest first: {"bytes": ..., "reads": ...}."""
+def _entries(log: str | os.PathLike[str], key: str) -> list[dict]:
+    """The logged records that carry `key`, oldest first."""
     path = Path(log)
     if not path.exists():
         return []
-    return [e for e in map(json.loads, path.read_text().splitlines()) if "bytes" in e]
+    return [e for e in map(json.loads, path.read_text().splitlines()) if key in e]
+
+
+def frames(log: str | os.PathLike[str]) -> list[dict[str, int]]:
+    """The frames logged so far, oldest first: {"bytes": ..., "reads": ...}."""
+    return _entries(log, "bytes")
 
 
 def controls(log: str | os.PathLike[str]) -> list[str]:
     """The terminal-control requests logged so far, oldest first, e.g. "modify-other-keys:1"."""
-    path = Path(log)
-    if not path.exists():
-        return []
-    return [e["control"] for e in map(json.loads, path.read_text().splitlines()) if "control" in e]
+    return [e["control"] for e in _entries(log, "control")]
 
 
 def resume_reports(log: str | os.PathLike[str]) -> list[str]:
     """The OSC 7577 (program resume) bodies the command sent so far, oldest first."""
-    path = Path(log)
-    if not path.exists():
-        return []
-    return [e["osc7577"] for e in map(json.loads, path.read_text().splitlines()) if "osc7577" in e]
+    return [e["osc7577"] for e in _entries(log, "osc7577")]
 
 
 def _log_frames(stream: bytearray, ends: list[int], done: int, log: TextIO) -> int:

@@ -6,8 +6,7 @@ from e2e import Scenario, repos, scenario
 
 @scenario
 def main(s: Scenario) -> None:
-    repo = repos.fresh(s.dir / "repo")
-    repos.run(repo, "git", "init", "-q", "-b", "main", str(repo))
+    repo = repos.empty_repo(s.dir / "repo")
     r = s.cli_result("--no-update-check", cwd=repo)
     assert r.rc == 1, f"expected exit 1, got {r.rc}\n{r.out}"
     assert "No changes to review" in r.out, f"no empty-state message:\n{r.out}"

@@ -12,7 +12,6 @@ from e2e import Scenario, repos, scenario
 @scenario
 def main(s: Scenario) -> None:
     repo = repos.pr_repo(s.dir / "repo", origin="https://gitea.example.com/octo/demo.git")
-    (s.dir / "gt_reviews.json").unlink(missing_ok=True)
     tui = s.start(cwd=repo, env={"E2E_GT_ROWS": "45", "E2E_GT_CAP": "20"})
     tui.wait_for("Pull Requests").settle().keys("Tab").wait_for("GT row 1 ")
     tui.keys(*["j"] * 19).settle()  # most of the way down in one burst

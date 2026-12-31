@@ -11,7 +11,7 @@
 See e2e/README.md ("Writing a scenario") for the API.
 """
 
-from . import flows, forge, repos, ttyrelay
+from . import flows, forge, repos, sgr, ttyrelay
 from .core import (
     E2E_DIR,
     OUT,
@@ -52,6 +52,7 @@ __all__ = [
     "pr_comment",
     "repos",
     "scenario",
+    "sgr",
     "tmux",
     "ttyrelay",
     "wait_cmd",

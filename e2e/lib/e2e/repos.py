@@ -144,7 +144,7 @@ def _build_git_repo(d: Path) -> None:
     write(d / "gone.txt", "delete me\nline\n")
     write(d / "data.bin", b"\x00\x01\x02binary\x00")
     git(d, "add", "-A")
-    git(d, "commit", "-qm", "base")  # noqa: E702
+    git(d, "commit", "-qm", "base")
     # c2: modify, add, delete, rename, binary change
     write(d / "README.md", "# demo\n\nfirst line\nsecond line\n")
     write(d / "src/lib.rs", "pub fn a() -> u32 { 2 }\n")  # gains newline
@@ -154,15 +154,32 @@ def _build_git_repo(d: Path) -> None:
     git(d, "mv", "old_name.txt", "new_name.txt")
     write(d / "data.bin", b"\x00\x01\x03changed\x00")
     git(d, "add", "-A")
-    git(d, "commit", "-qm", "feat: touch every file kind")  # noqa: E702
+    git(d, "commit", "-qm", "feat: touch every file kind")
     # c3
     write(d / "src/main.rs", 'fn main() {\n    println!("hello");\n}\n')
     git(d, "commit", "-qam", "fix: greeting")
     # working tree: one staged, one unstaged, one untracked
     write(d / "staged.txt", "staged addition\n")
-    git(d, "add", "staged.txt")  # noqa: E702
+    git(d, "add", "staged.txt")
     write(d / "README.md", "# demo\n\nfirst line\nsecond line\nunstaged line\n")
     write(d / "untracked.txt", "untracked\n")
+
+
+def three_commit_repo(d: str | Path) -> Path:
+    """c1, c2, c3 on main, each adding a line to a.txt ("one", "two", "three"): `-r HEAD~2..HEAD` is c2 and c3."""
+    cached_fixture(d, "three_commit_repo", _build_three_commit_repo)
+    return Path(d)
+
+
+def _build_three_commit_repo(d: Path) -> None:
+    d = _fresh_git(d)
+    write(d / "a.txt", "one\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-qm", "c1")
+    write(d / "a.txt", "one\ntwo\n")
+    git(d, "commit", "-qam", "c2")
+    write(d / "a.txt", "one\ntwo\nthree\n")
+    git(d, "commit", "-qam", "c3")
 
 
 class MergeBase(NamedTuple):
@@ -182,17 +199,17 @@ def _build_git_merge_base(d: Path) -> list[str]:
     d = _fresh_git(d)
     write(d / "shared.txt", "base\n")
     git(d, "add", "-A")
-    git(d, "commit", "-qm", "base")  # noqa: E702
+    git(d, "commit", "-qm", "base")
     base = git(d, "rev-parse", "HEAD")
     git(d, "checkout", "-q", "-b", "topic")
     write(d / "topic.txt", "topic change\n")
     git(d, "add", "-A")
-    git(d, "commit", "-qm", "topic work")  # noqa: E702
+    git(d, "commit", "-qm", "topic work")
     topic = git(d, "rev-parse", "HEAD")
     git(d, "checkout", "-q", "main")
     write(d / "mainonly.txt", "main change\n")
     git(d, "add", "-A")
-    git(d, "commit", "-qm", "main moves on")  # noqa: E702
+    git(d, "commit", "-qm", "main moves on")
     return [base, git(d, "rev-parse", "HEAD"), topic]
 
 
@@ -204,7 +221,7 @@ def pr_repo(d: str | Path, origin: str = "https://github.com/octo/demo.git") -> 
         d = _fresh_git(d)
         write(d / "README.md", "# demo\nold line\n")
         git(d, "add", "-A")
-        git(d, "commit", "-qm", "base")  # noqa: E702
+        git(d, "commit", "-qm", "base")
         git(d, "remote", "add", "origin", origin)
 
     cached_fixture(d, f"pr_repo:{origin}", build)
@@ -224,7 +241,7 @@ def _build_wide_repo(d: Path) -> None:
     write(d / "deep/dir/an_extremely_long_file_name_for_the_tree_pane.txt", "x\n")
     write(d / "zzzz_a_rather_long_directory_name_here/b.txt", "x\n")
     git(d, "add", "-A")
-    git(d, "commit", "-qm", "base")  # noqa: E702
+    git(d, "commit", "-qm", "base")
     write(
         d / "cjk.txt",
         "ascii one\n"
@@ -243,7 +260,7 @@ def _build_wide_repo(d: Path) -> None:
     write(d / "deep/dir/an_extremely_long_file_name_for_the_tree_pane.txt", "y\n")
     write(d / "zzzz_a_rather_long_directory_name_here/b.txt", "y\n")
     git(d, "add", "-A")
-    git(d, "commit", "-qm", "change")  # noqa: E702
+    git(d, "commit", "-qm", "change")
 
 
 def long_file_repo(d: str | Path) -> Path:
@@ -256,7 +273,7 @@ def _build_long_file_repo(d: Path) -> None:
     _build_git_repo(d)
     write(d / "long.txt", "".join(f"line {i}\n" for i in range(1, 121)))
     git(d, "add", "long.txt")
-    git(d, "commit", "-qm", "add long.txt")  # noqa: E702
+    git(d, "commit", "-qm", "add long.txt")
 
 
 # ---- Mercurial and Jujutsu ---------------------------------------------------------------------------------------
@@ -268,14 +285,17 @@ def _candidate_dirs(env_dir: str, tool: str) -> list[str]:
 def _use_tool(s: Scenario, tool: str, env_dir: str, env_require: str, works: Callable[[str], bool], hint: str) -> str:
     for d in _candidate_dirs(env_dir, tool):
         env = dict(os.environ, PATH=f"{d}:{os.environ['PATH']}")
-        p = subprocess.run(
-            [tool, "--version"],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
+        try:
+            p = subprocess.run(
+                [tool, "--version"],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+        except OSError:  # e.g. the env var names a directory without the tool and PATH has none
+            continue
         if p.returncode == 0 and works(p.stdout):
             os.environ["PATH"] = f"{d}:{os.environ['PATH']}"  # the harness's fixture commands
             s.pre_path.insert(0, d)  # and the child's PATH
@@ -305,14 +325,14 @@ def hg_repo(d: str | Path) -> Path:
     d = fresh(d)
     write(d / "z.txt", "z_old\n")
     write(d / "m.txt", "m_old\n")
-    write(d / "k.txt", "k\n")  # noqa: E702
+    write(d / "k.txt", "k\n")
     run(d, "hg", "init", "-q", ".")
-    run(d, "hg", "add", "-q", ".")  # noqa: E702
+    run(d, "hg", "add", "-q", ".")
     run(d, "hg", "commit", "-q", "-u", "e2e", "-m", "base")
     write(d / "z.txt", "z_new\n")
-    write(d / "a.txt", "a_added\n")  # noqa: E702
+    write(d / "a.txt", "a_added\n")
     run(d, "hg", "add", "-q", "a.txt")
-    run(d, "hg", "rm", "-qf", "m.txt")  # noqa: E702
+    run(d, "hg", "rm", "-qf", "m.txt")
     return d
 
 
@@ -323,12 +343,12 @@ def jj_repo(d: str | Path) -> Path:
     run(d, "jj", "--quiet", "git", "init", ".")
     write(d / "a.txt", "a one\n")
     write(d / "b.txt", "b one\n")
-    run(d, "jj", "--quiet", "describe", "-m", "base")  # noqa: E702
+    run(d, "jj", "--quiet", "describe", "-m", "base")
     run(d, "jj", "--quiet", "new", "-m", "second")
     write(d / "a.txt", "a one\na two\n")
     (d / "b.txt").unlink()
-    write(d / "c.txt", "c one\n")  # noqa: E702
+    write(d / "c.txt", "c one\n")
     run(d, "jj", "--quiet", "new", "-m", "wip")
     write(d / "a.txt", "a one\na two\na wip\n")
-    write(d / "d.txt", "d wip\n")  # noqa: E702
+    write(d / "d.txt", "d wip\n")
     return d

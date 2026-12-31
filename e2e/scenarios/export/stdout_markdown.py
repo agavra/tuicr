@@ -1,29 +1,20 @@
 #!/usr/bin/env python3
 # --stdout: :clip then quit prints the review markdown to stdout (captured in a file); stderr markers.
-from e2e import TUICR_BIN, Scenario, repos, scenario
+from e2e import Scenario, repos, scenario
 
 
 @scenario
 def main(s: Scenario) -> None:
     repo = repos.git_repo(s.dir / "repo")
     out, err = s.dir / "stdout.txt", s.dir / "stderr.txt"
-    tui = s.start_cmd(
-        [
-            "sh",
-            "-c",
-            f"exec '{TUICR_BIN}' --no-update-check --stdout -r HEAD~2..HEAD >'{out}' 2>'{err}'",
-        ],
-        cwd=repo,
-    )
+    tui = s.start_redirected("--stdout", "-r", "HEAD~2..HEAD", stdout=out, stderr=err, cwd=repo)
     tui.wait_for("Files · 0/8").keys("Escape")
     tui.cursor_on("4 ▌ second line")
     tui.comment("export me please")
     tui.cmd("clip")
     tui.wait_exit()  # with --stdout, :clip prints the export and ends the session
-    # (the slug lists the range newest..oldest as the selector shows it; the commits line reads oldest first)
-    # the whole document, not scattered substrings: session heading, intro, the reviewed scope (newest commit first),
-    # the "Local tuicr Comments" section with ONE numbered item anchored at file:line, and the machine-readable stderr
-    # markers
+    # the whole document and the stderr markers, not scattered substrings; the slug lists the range newest..oldest
+    # as the selector does, the commits line reads oldest first
     new, old = (
         repos.git(repo, "rev-parse", "--short=7", "HEAD"),
         repos.git(repo, "rev-parse", "--short=7", "HEAD~1"),

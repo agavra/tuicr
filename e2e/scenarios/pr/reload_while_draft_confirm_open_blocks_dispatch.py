@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # #1105: a same-head `:e` reload that lands merged while a `:draft` / `:ready` confirmation is open
 # must not let its `y` change the draft state; the prompt closes with the read-only warning.
+from e2e.forge import reload_merged_under_confirm
+
 from e2e import Scenario, scenario
 
 
@@ -33,15 +35,7 @@ def main(s: Scenario) -> None:
         tui = s.pr_open(env={"E2E_VARIANT_FILE": str(variant), "E2E_HOLD_DIR": str(hold)}, name=name)
         tui.wait_for(status)
         mark = tui.forge_mark()
-        # Fetch merged metadata, park the reload's data calls, open the confirmation, then let it land.
-        variant.write_text("merged_on_reload\n")
-        (hold / "gate").touch()
-        hold_mark = tui.forge_mark()
-        tui.cmd("e")
-        tui.wait_forge_log('"note": "HELD', 10, count=3, since=hold_mark, notes=True)
-        tui.cmd(command).wait_for(prompt)
-        (hold / "release").touch()
-        tui.wait_for(r"Reloaded PR \(no new commits\)")
+        reload_merged_under_confirm(tui, variant, hold, command, prompt)
         # The confirmation outlived the reload: y must refuse instead of calling `gh pr ready`.
         tui.keys("y").wait_for(warning).wait_gone(prompt)
         tui.forge_reject(r'"pr", "ready"', since=mark)

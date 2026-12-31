@@ -6,8 +6,6 @@ import os
 
 from e2e import Scenario, Tui, scenario
 
-EXPECTED = "PASS"  # asserted by e2e/selftest/run.py (which runs this dir separately)
-
 
 @scenario
 def main(s: Scenario) -> None:

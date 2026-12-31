@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# win-line-counts: a same-head reload retries a failed EOF line-count request.
+# Covers #1130: a same-head reload retries a failed EOF line-count request.
 from e2e.core import E2E_DIR
 
 from e2e import Scenario, scenario

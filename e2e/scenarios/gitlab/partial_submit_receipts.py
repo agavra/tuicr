@@ -15,15 +15,12 @@ def main(s: Scenario) -> None:
     tui = s.forge_open("https://gitlab.com/octo/demo.git", env={"E2E_GL_FAIL_FLAG": str(failflag)})
 
     def posted() -> int:
-        try:
-            return len([x for x in json.loads(drafts.read_text()) if "first-note" in json.dumps(x)])
-        except Exception:
-            return 0
+        return len([x for x in json.loads(drafts.read_text()) if "first-note" in json.dumps(x)])
 
     tui.keys("}").cursor_on("1[╭ ]▌ pub fn greet")
-    tui.keys("c").wait_for("COMMENT").keys("first-note").keys("Enter").wait_for("first-note")
+    tui.comment("first-note")
     tui.cursor_on(r"2[╭ ]▌ +println")
-    tui.keys("c").wait_for("COMMENT").keys("second-note").keys("Enter").wait_for("second-note")
+    tui.comment("second-note")
     tui.cmd("submit draft").wait_for("Inline: 2").keys("y")
     # barrier: the 2nd POST failed on the forge AND the UI processed the failure (the 1st comment's receipt is recorded)
     tui.wait_forge_log('"note": "injected failure"', 15, notes=True).wait_for("Submit failed", 15).settle()

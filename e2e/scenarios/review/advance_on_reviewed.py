@@ -6,9 +6,8 @@ from e2e import Scenario, because, repos, scenario
 
 @scenario
 def main(s: Scenario) -> None:
-    repo = repos.git_repo(s.dir / "repo")
     repos.write(s.dir / "config" / "tuicr" / "config.toml", "advance_on_reviewed = true\n")
-    tui = s.start("-r", "HEAD~2..HEAD", cwd=repo, keep=True).wait_for("Files · 0/8").keys("Escape")
+    tui = s.diff(keep=True)
     tui.keys("g").wait_for(r"┌ README\.md ─")
     with because("`r` did not move on to the next file"):
         tui.keys("r").wait_for("Files · 1/8").wait_for(r"┌ data\.bin ─")

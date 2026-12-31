@@ -11,6 +11,7 @@ import os
 import platform
 import pty
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -67,12 +68,13 @@ def main(s: Scenario) -> None:
     fake.chmod(0o755)
     with tarfile.open(d / "rel" / arch, "w:gz") as tar:
         tar.add(fake, arcname="tuicr")
+    rel, of = shlex.quote(str(d / "rel")), d / "outB"  # E2E_ROOT may hold a space
     # fake curl: serves $d/rel/<basename of url>; nothing touches the network
     curl = repos.write(
         d / "bin/curl",
         "#!/bin/sh\n"
         'out=; while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
-        f'f={d}/rel/$(basename "$1"); [ -f "$f" ] || {{ echo "fake curl: no $1" >&2; exit 22; }}\n'
+        f'f={rel}/$(basename "$1"); [ -f "$f" ] || {{ echo "fake curl: no $1" >&2; exit 22; }}\n'
         'if [ -n "$out" ]; then cp "$f" "$out"; else cat "$f"; fi\n',
     )
     curl.chmod(0o755)
@@ -114,10 +116,13 @@ def main(s: Scenario) -> None:
     result("A no controlling tty (setsid)", out, p.returncode, prefix)
     # B: controlling tty, stdout redirected to a file
     prefix = d / "prefixB"
-    of = d / "outB"
     pid, fd = pty.fork()
     if pid == 0:
-        os.execve("/bin/sh", ["/bin/sh", "-c", f"/bin/sh {install} >{of} 2>&1"], env(prefix))
+        os.execve(
+            "/bin/sh",
+            ["/bin/sh", "-c", f"/bin/sh {shlex.quote(str(install))} >{shlex.quote(str(of))} 2>&1"],
+            env(prefix),
+        )
     t = time.time()
     rc: int | str | None = None
     while time.time() - t < 8:

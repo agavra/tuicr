@@ -2,27 +2,12 @@
 # Covers #1028 (part of #247, maintainer review on #1104): `-r --file` drafts are the same on-disk file in
 # every commit selection. Editing one while narrowed and pressing `:e` must still reconcile it against the
 # whole review, clearing its stale reviewed mark and replacing its whole-review content hash.
-from pathlib import Path
-
 from e2e import Scenario, repos, scenario
-
-
-def three_commit_repo(path: Path) -> Path:
-    r = repos.fresh(path)
-    repos.run(r, "git", "init", "-q", "-b", "main", str(r))
-    repos.write(r / "a.txt", "one\n")
-    repos.git(r, "add", "-A")
-    repos.git(r, "commit", "-qm", "c1")
-    repos.write(r / "a.txt", "one\ntwo\n")
-    repos.git(r, "commit", "-qam", "c2")
-    repos.write(r / "a.txt", "one\ntwo\nthree\n")
-    repos.git(r, "commit", "-qam", "c3")
-    return r
 
 
 @scenario
 def main(s: Scenario) -> None:
-    r = three_commit_repo(s.dir / "repo")
+    r = repos.three_commit_repo(s.dir / "repo")
     draft = repos.write(r / "notes-draft.txt", "Draft v1\n")
     tui = s.start("-r", "HEAD~2..HEAD", "--file", "notes-draft.txt", cwd=r)
     tui.wait_for("Draft v1")

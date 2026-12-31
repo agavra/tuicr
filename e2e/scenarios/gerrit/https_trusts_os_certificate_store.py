@@ -12,7 +12,7 @@
 #     Keychain, so that half does not run on macOS (it is not a SKIP: CI treats skips as failures).
 import platform
 
-from e2e.forge import tls_files
+from e2e.forge import gerrit_wait_open, tls_files
 
 from e2e import Failure, Scenario, scenario
 
@@ -30,12 +30,7 @@ def main(s: Scenario) -> None:
         print(f"note: the OS-trusted-CA half runs on Linux only, not on {platform.system()}")
         return
     tui = s.start("pr", "1", cwd=repo, env={"GERRIT_URL": url, "SSL_CERT_FILE": str(tls.ca)})
-    try:
-        tui.wait_for("a.txt", 20)  # else: the OS-trusted CA was not used (webpki roots only)
-    except Failure:
-        log = s.dir / "gerrit" / "gerrit.log"
-        print(log.read_text() if log.exists() else "")
-        raise
+    gerrit_wait_open(s, tui)  # else: the OS-trusted CA was not used (webpki roots only)
     tui.settle().keys("}")
     tui.wait_for("line two")
     tui.quit()

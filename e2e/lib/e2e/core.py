@@ -13,6 +13,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -89,7 +90,7 @@ def must_fail(fn: Callable[[], object], message: str, exc: type[BaseException] =
         if exc is Failure and isinstance(e, NoPane | DeadPane):
             raise AssertionError(f"{message} (raised {type(e).__name__}: {e}, not a plain Failure)") from e
         return
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         raise AssertionError(f"{message} (raised {type(e).__name__}: {e}, not {exc.__name__})") from e
     raise AssertionError(message)
 
@@ -286,8 +287,8 @@ class Scenario:
         self.name = f"{self.script.parent.name}_{self.script.stem}"  # <area>_<behaviour>
         self.dir = ROOT / self.name  # scratch dir (repos, files)
         self.tuis: list[Tui] = []  # every Tui started, stopped at exit
-        self.env: dict[str, str] = {}  # extra variables for every child tuicr (E2E_ENV, but a dict)
-        self.pre_path: list[str] = []  # directories put first on the child's PATH (E2E_PRE_PATH)
+        self.env: dict[str, str] = {}  # extra variables for every child tuicr
+        self.pre_path: list[str] = []  # directories put first on the child's PATH
         self.cols, self.rows = COLS, ROWS  # size of the next pane
         self.forge_logs: list[Path] = []
         self.forge_unexpected: list[str] = []  # UNEXPECTED calls from logs a restart truncated
@@ -387,6 +388,22 @@ class Scenario:
             cols=cols or self.cols,
             rows=rows or self.rows,
         )
+
+    def start_redirected(
+        self, *args: object, stdout: Path | None = None, stderr: Path | str | None = None, **kw: Any
+    ) -> Tui:
+        """`start` with stdout and/or stderr redirected to files (with --stdout the TUI draws on /dev/tty)."""
+        line = "exec " + shlex.join([TUICR_BIN, "--no-update-check", *map(str, args)])
+        if stdout is not None:
+            line += f" >{shlex.quote(str(stdout))}"
+        if stderr is not None:
+            line += f" 2>{shlex.quote(str(stderr))}"
+        return self.start_cmd(["sh", "-c", line], **kw)
+
+    def start_stdin(self, diff: str, *, cwd: str | Path) -> Tui:
+        """`tuicr --stdin` with `diff` piped in (keys still come from the pane's terminal)."""
+        pipe = 'printf \'%s\' "$TUICR_STDIN_DIFF" | "$1" --no-update-check --stdin'
+        return self.start_cmd(["sh", "-c", pipe, "_", TUICR_BIN], cwd=cwd, env={"TUICR_STDIN_DIFF": diff})
 
     # ---- non-interactive tuicr -----------------------------------------------------------------------------------
     def _cli_env(self, name: str | None, env: dict[str, str] | None, path: str | None) -> dict[str, str]:
@@ -598,7 +615,7 @@ def scenario(fn: Callable[[Scenario], None]) -> None:
         if rc == 0:  # a body that exits 0 early has not shown it checked anything
             sys.stderr.write("e2e: the scenario body called sys.exit(0); return from it instead\n")
             rc = 1
-    except BaseException as e:  # noqa: BLE001 - every other outcome is a scenario failure, reported with its location
+    except BaseException as e:  # every other outcome is a scenario failure, reported with its location
         _report(e)
         rc = 1
     finally:
@@ -614,7 +631,7 @@ def scenario(fn: Callable[[Scenario], None]) -> None:
         for cleanup, args in reversed(s._cleanups):
             try:
                 cleanup(*args)
-            except Exception as e:  # noqa: BLE001 - cleanup must not mask the result
+            except Exception as e:  # cleanup must not mask the result
                 sys.stderr.write(f"e2e: cleanup {getattr(cleanup, '__name__', cleanup)} failed: {e}\n")
         # No scenario may pass while a fake forge saw a call its fixtures do not cover.
         bad = s._unreported_unexpected()

@@ -7,7 +7,6 @@ from e2e import Scenario, repos, scenario
 
 @scenario
 def main(s: Scenario) -> None:
-    repo = repos.git_repo(s.dir / "repo")
     repos.write(
         s.dir / "config/tuicr/config.toml",
         """comment_types = [
@@ -20,8 +19,7 @@ exclude_types = ["pr", "none"]
 """,
     )
     clipboard = s.fake_clipboard()
-    tui = s.start("-r", "HEAD~2..HEAD", cwd=repo, keep=True)
-    tui.wait_for("Files · 0/8").keys("Escape")
+    tui = s.diff(keep=True)
 
     tui.cursor_on("4 ▌ second line")
     tui.keys("c").wait_for(r"Add \[AGENT\]")

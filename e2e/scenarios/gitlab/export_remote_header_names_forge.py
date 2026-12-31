@@ -1,5 +1,5 @@
-#!/usr/bin/env python3 (PR #1096)
-# Export of a GitLab merge request: the heading above unresolved remote threads names the PR's forge
+#!/usr/bin/env python3
+# Covers #1096. Export of a GitLab merge request: the heading above unresolved remote threads names the PR's forge
 # (`## Existing GitLab Comments`), not a hard-coded `## Existing GitHub Comments`.
 # Baseline: every forge's export said `## Existing GitHub Comments`.
 from e2e import Scenario, pr_comment, scenario

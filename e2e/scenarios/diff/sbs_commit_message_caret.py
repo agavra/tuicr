@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Covers tuicr-audit-v031 f033: in side-by-side, the cursor on a commit-message line keeps its `▶` in the left slot.
+# Covers #1062: in side-by-side, the cursor on a commit-message line keeps its `▶` in the left slot.
 # Commit-message lines are full-width prose with only a new-side line number, so the new-side caret overlay used to
 # blank the left caret and stamp `▶` into the middle of the message text.
 from e2e import Scenario, repos, scenario

@@ -8,7 +8,6 @@ from e2e import Scenario, because, repos, scenario, wait_file, wait_grep
 
 @scenario
 def main(s: Scenario) -> None:
-    repo = repos.git_repo(s.dir / "repo")
     failbin = s.dir / "failbin"
     fake_tmux = repos.write(failbin / "tmux", "#!/bin/sh\ncat >/dev/null\nexit 1\n")
     fake_tmux.chmod(0o755)
@@ -23,8 +22,7 @@ def main(s: Scenario) -> None:
         s.dir / "config/tuicr/config.toml",
         f'clipboard_command = {json.dumps(command)}\nclipboard = ["osc52"]\n',
     )
-    tui = s.start("-r", "HEAD~2..HEAD", cwd=repo, keep=True, env={"TMUX": "e2e"})
-    tui.wait_for("Files · 0/8").keys("Escape")
+    tui = s.diff(keep=True, env={"TMUX": "e2e"})
     tui.cursor_on("4 ▌ second line").comment("quit copy fails")
     tui.cursor_on("4╭▌ second line").keys("v", "y")
     wait_file(started)

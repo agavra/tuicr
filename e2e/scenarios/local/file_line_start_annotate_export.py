@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # `--file F --line N` opens the unchanged file with the cursor on line N (centered); a comment made there is exported
 # with its `F:N` anchor by `:clip` under `--stdout`.
-from e2e import TUICR_BIN, Scenario, grep, repos, scenario
+from e2e import Scenario, grep, repos, scenario
 
 
 @scenario
@@ -9,15 +9,7 @@ def main(s: Scenario) -> None:
     d = s.dir
     repo = repos.long_file_repo(d / "repo")
     out = d / "stdout.txt"
-    out.unlink(missing_ok=True)
-    tui = s.start_cmd(
-        [
-            "sh",
-            "-c",
-            f"exec '{TUICR_BIN}' --no-update-check --stdout --file long.txt --line 70 >'{out}' 2>/dev/null",
-        ],
-        cwd=repo,
-    )
+    tui = s.start_redirected("--stdout", "--file", "long.txt", "--line", "70", stdout=out, stderr="/dev/null", cwd=repo)
     tui.wait_for("▶ +70 ▌ line 70")
     scr = tui.screen()
     assert grep(r"^ +49 ▌ line 49", scr) and grep(r"^ +9[01] ▌ line 9[01]", scr), (

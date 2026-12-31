@@ -55,10 +55,10 @@ class Fake:
         sys.stdout.write(body if isinstance(body, str) else json.dumps(body))
         sys.exit(0)
 
-    def fail(self, message: str, rc: int = 1) -> NoReturn:
+    def fail(self, message: str) -> NoReturn:
         """A simulated forge/network failure (the scenario asked for it)."""
         sys.stderr.write(message + "\n")
-        sys.exit(rc)
+        sys.exit(1)
 
     def unexpected(self, message: str) -> NoReturn:
         """A call the scenario's fixture does not cover: logged, exit 97."""

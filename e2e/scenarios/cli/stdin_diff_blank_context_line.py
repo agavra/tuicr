@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 # Covers #1078: `--stdin` accepts blank context lines produced by Git with diff.suppressBlankEmpty=true.
-import os
 import subprocess
 from pathlib import Path
 
@@ -17,14 +16,6 @@ def main(s: Scenario) -> None:
     assert "\n\n" in diff, f"expected a blank context line in diff:\n{diff}"
     target.write_text(original, encoding="utf-8")
 
-    tuicr_bin = os.environ.get(
-        "TUICR_BIN",
-        str(Path(__file__).resolve().parents[3] / "target/release/tuicr"),
-    )
-    tui = s.start_cmd(
-        ["sh", "-c", 'printf \'%s\' "$TUICR_STDIN_DIFF" | "$1" --no-update-check --stdin', "_", tuicr_bin],
-        cwd=repo,
-        env={"TUICR_STDIN_DIFF": diff},
-    )
+    tui = s.start_stdin(diff, cwd=repo)
     tui.wait_for(r"piped via --stdin").wait_for(r"Files · 0/1").wait_for(r"README\.md")
     tui.quit()

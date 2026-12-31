@@ -7,13 +7,11 @@ from e2e import Scenario, because, repos, scenario
 
 @scenario
 def main(s: Scenario) -> None:
-    repo = repos.git_repo(s.dir / "repo")
     repos.write(
         s.dir / "config" / "tuicr" / "config.toml",
         'file_list_position = "right"\nleader = ","\nq_quits = true\n',
     )
-    tui = s.start("-r", "HEAD~2..HEAD", cwd=repo, keep=True)
-    tui.wait_for("Files · 0/8").keys("Escape")
+    tui = s.diff(keep=True)
     scr = tui.screen()
     line = next(ln for ln in scr.split("\n") if "Files · 0/8" in ln)
     col = line.index("Files · 0/8") + 1
@@ -35,7 +33,7 @@ def main(s: Scenario) -> None:
         s.path_of(hidden) / "config" / "tuicr" / "config.toml",
         "show_file_list = false\n",
     )
-    tui2 = s.start("-r", "HEAD~2..HEAD", name=hidden, cwd=repo, keep=True)
+    tui2 = s.start("-r", "HEAD~2..HEAD", name=hidden, cwd=s.dir / "repo", keep=True)
     tui2.wait_for("second line").reject("Files · 0/8")
     tui2.keys(";e").wait_for("Files · 0/8")
     tui2.keys("q").wait_for("q no longer quits")  # q_quits is off here: a hint, no quit

@@ -1,6 +1,6 @@
-#!/usr/bin/env python3 (PR #1095)
-# Diff search matches a remote review thread by its forge badge plus path (`<badge> <path>`): on a GitLab MR
-# `/gitlab src/greet\.rs` lands on the GitLab discussion, and `/github src/greet\.rs` finds nothing.
+#!/usr/bin/env python3
+# Covers #1095. Diff search matches a remote review thread by its forge badge plus path (`<badge> <path>`): on a
+# GitLab MR `/gitlab src/greet\.rs` lands on the GitLab discussion, and `/github src/greet\.rs` finds nothing.
 # Baseline: the searchable text hardcoded "github", so the GitLab thread matched `/github …` and not `/gitlab …`.
 from e2e import Scenario, scenario
 

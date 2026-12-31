@@ -13,13 +13,11 @@ VIA = "pbcopy" if sys.platform == "darwin" else "xclip"
 
 @scenario
 def main(s: Scenario) -> None:
-    repo = repos.git_repo(s.dir / "repo")
     clipboard = s.fake_clipboard()
     pid_file = s.dir / "command.pid"
     command = f"echo $$ > '{pid_file}'; exec sleep 60"
     repos.write(s.dir / "config/tuicr/config.toml", f"clipboard_command = {json.dumps(command)}\n")
-    tui = s.start("-r", "HEAD~2..HEAD", cwd=repo, keep=True)
-    tui.wait_for("Files · 0/8").keys("Escape")
+    tui = s.diff(keep=True)
     tui.cursor_on("4 ▌ second line").comment("hanging clipboard command")
     started = time.monotonic()
     tui.cmd("clip")

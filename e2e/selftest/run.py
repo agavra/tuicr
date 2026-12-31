@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 from typing import IO
@@ -36,8 +37,7 @@ def check(label: str, expected: object, got: object) -> None:
         failed = True
 
 
-def run(extra_env: dict[str, str], *args: str, out: Path | None = None) -> int:
-    """Run e2e/run.py with the selftest environment plus extra_env; returns its exit status."""
+def runner_env(extra_env: dict[str, str]) -> dict[str, str]:
     env = dict(
         os.environ,
         TUICR_BIN=os.environ.get("TUICR_BIN") or shutil.which("env") or "env",
@@ -46,6 +46,12 @@ def run(extra_env: dict[str, str], *args: str, out: Path | None = None) -> int:
         E2E_OUT=str(root / "out"),
     )
     env.update(extra_env)
+    return env
+
+
+def run(extra_env: dict[str, str], *args: str, out: Path | None = None) -> int:
+    """Run e2e/run.py with the selftest environment plus extra_env; returns its exit status."""
+    env = runner_env(extra_env)
     sink: IO[bytes] | None = open(out, "ab") if out else None
     try:
         return subprocess.run(
@@ -70,6 +76,38 @@ def expected(script: Path) -> str:
 
 def scen(name: str) -> dict[str, str]:
     return {"E2E_SCENARIO_DIR": str(here / name)}
+
+
+def interrupt_parallel_run() -> None:
+    """SIGTERM to a --jobs 2 run of four sleeping scenarios: the two running ones are killed, the queued two never
+    start."""
+    scen_dir, marks = root / "int-scen", root / "int-marks"
+    (scen_dir / "d").mkdir(parents=True)
+    marks.mkdir()
+    for i in range(4):
+        (scen_dir / f"d/sleep{i}.py").write_text(
+            "import pathlib\nimport time\n\nfrom e2e import Scenario, scenario\n\n\n@scenario\n"
+            "def main(s: Scenario) -> None:\n"
+            f"    pathlib.Path({str(marks)!r}, s.name).touch()\n    time.sleep(8)\n"
+        )
+    env = runner_env(
+        {"E2E_SCENARIO_DIR": str(scen_dir), "E2E_ROOT": str(root / "int"), "E2E_OUT": str(root / "int/out")}
+    )
+    proc = subprocess.Popen(
+        [sys.executable, str(run_py), "--jobs", "2"],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + 30
+    while len(list(marks.iterdir())) < 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    sent = time.monotonic()
+    proc.send_signal(signal.SIGTERM)
+    check("interrupted parallel run exits 130", 130, proc.wait(60))
+    check("interrupt does not wait for running scenarios", True, time.monotonic() - sent < 5)
+    check("interrupt starts no queued scenario", 2, len(list(marks.iterdir())))
 
 
 def main() -> None:
@@ -132,6 +170,10 @@ def main() -> None:
             "unobserved_death_after_restart_fails_scenario",
             r"without a wait_exit accepting its status:[\s\S]*with status 4 unobserved",
         ),
+        (
+            "unobserved_death_of_restarted_tui_fails_scenario",
+            r"without a wait_exit accepting its status:[\s\S]*with status 5 unobserved",
+        ),
         ("fake_crash_fails_scenario", r"unexpected call:[\s\S]*UNEXPECTED: fake crashed: Traceback.*FileNotFoundError"),
         (
             "gerrit_unknown_route_fails_scenario",
@@ -159,7 +201,10 @@ def main() -> None:
             alive = True
         except ProcessLookupError:
             pass
-    if alive:
+    if not pid:
+        print("FAIL the hung scenario never recorded its child PID: the tree kill was not exercised")
+        failed = True
+    elif alive:
         print(f"FAIL child {pid} still running")
         os.kill(pid, signal.SIGKILL)
         failed = True
@@ -205,22 +250,33 @@ def main() -> None:
         ("exit_zero_early", "", "raise SystemExit(0)"),
         ("quarantined_skip", 'QUARANTINE = "x"\n', 's.skip("quarantined and skipped")'),
         ("quarantined_hang", 'QUARANTINE = "x"\n', "__import__('time').sleep(60)"),
+        ("quarantined_import_error", 'QUARANTINE = "x"\nimport no_such_module\n', "pass"),
+        ("quarantined_no_decorator", "", ""),
+        ("early_exit_77", "", ""),
         ("ok", "", "pass"),
     ):
         text = body.format(q=q, stmt=stmt)
         if name == "no_decorator":  # exits 0 without ever running a scenario body
             text = "import sys\n\nsys.exit(0)\n"
+        if name == "quarantined_no_decorator":
+            text = 'import sys\n\nQUARANTINE = "x"\nsys.exit(0)\n'
+        if name == "early_exit_77":  # the skip status without scenario() having run
+            text = "import sys\n\nsys.exit(77)\n"
         (gen_dir / f"d/{name}.py").write_text(text)
     gen = {"E2E_SCENARIO_DIR": str(gen_dir), "E2E_SCENARIO_TIMEOUT": "4"}
     check("run with unproven passes exits 1", 1, run({**gen, **sub("gen")}))
     got = {e["name"]: e["result"] for e in json.loads((root / "gen/out/results.json").read_text())}
     check(
-        "no sentinel and sys.exit(0) FAIL, quarantined skip is SKIP, quarantined hang FAILs",
+        "no sentinel FAILs (exit 0 or 77), quarantined skip is SKIP; a quarantine hides no hang, import error or "
+        "missing sentinel",
         {
+            "d/early_exit_77": "FAIL",
             "d/exit_zero_early": "FAIL",
             "d/no_decorator": "FAIL",
             "d/ok": "PASS",
             "d/quarantined_hang": "FAIL",
+            "d/quarantined_import_error": "FAIL",
+            "d/quarantined_no_decorator": "FAIL",
             "d/quarantined_skip": "SKIP",
         },
         got,
@@ -230,6 +286,7 @@ def main() -> None:
         1,
         run({**gen, **sub("gen2"), "E2E_REQUIRE_SKIPS_ZERO": "1"}, "quarantined_skip"),
     )
+    check("an early exit 77 alone is no passing skip", 1, run({**gen, **sub("gen3")}, "early_exit_77"))
     log = (root / "gen/out/d/no_decorator.log").read_text()
     check("the missing sentinel is named in the log", True, "without the E2E-RAN line" in log)
 
@@ -237,7 +294,10 @@ def main() -> None:
     check(
         "reject window follows E2E_TIMEOUT=25",
         0,
-        run({**scen("scenarios"), **sub("rw"), "E2E_TIMEOUT": "25"}, "reject_fails_when_text_present"),
+        run(
+            {**scen("scenarios"), **sub("rw"), "E2E_TIMEOUT": "25", "E2E_REJECT_WINDOW": "", "REJECT_EXPECT": "1.0"},
+            "reject_fails_when_text_present",
+        ),
     )
 
     print("-- empty E2E_SOCKET/E2E_OUT fall back to their defaults")
@@ -269,10 +329,24 @@ def main() -> None:
     )
     j4_names = [r["name"] for r in json.loads((root / "j4/out/results.json").read_text())]
     check("results.json is sorted deterministically", sorted(j4_names), j4_names)
+    # each of the two waits for the other's marker, so they pass only when they run at the same time
+    meet_dir, meet = root / "meet-scen", root / "meet-marks"
+    (meet_dir / "d").mkdir(parents=True)
+    meet.mkdir()
+    for me, other in (("a", "b"), ("b", "a")):
+        (meet_dir / f"d/{me}.py").write_text(
+            "from e2e import Scenario, scenario, wait_cmd\nfrom pathlib import Path\n\n\n@scenario\n"
+            "def main(s: Scenario) -> None:\n"
+            f"    Path({str(meet / me)!r}).touch()\n    wait_cmd(20, Path({str(meet / other)!r}).exists)\n"
+        )
+    check("--jobs 2 runs scenarios concurrently", 0, run({"E2E_SCENARIO_DIR": str(meet_dir), **sub("meet")}, "-j", "2"))
+
+    print("-- an interrupted parallel run stops its workers")
+    interrupt_parallel_run()
 
     print("-- tracked e2e/ file names must be valid on Windows")
     listing = subprocess.run(
-        ["git", "-C", str(here / ".."), "ls-files", "-z", "--", "."], stdout=subprocess.PIPE, text=True
+        ["git", "-C", str(here / ".."), "ls-files", "-z", "--", "."], stdout=subprocess.PIPE, text=True, check=True
     ).stdout
     bad_re = re.compile(r'[<>:"\\|?*\x00-\x1f]|[. ]$')
     bad = [p for p in listing.split("\0") if p and any(bad_re.search(part) for part in p.split("/"))]

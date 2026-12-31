@@ -21,6 +21,6 @@ def main(s: Scenario) -> None:
     tui.cmd("set generated").wait_for(r"Collapsing 1 generated file")
     # Cursor and viewport must remain in bounds on a navigable row so `r` works immediately.
     tui.expect(r"a\.auto.*\[generated\]")
-    assert tui.cursor_row() is not None, "cursor disappeared after :set generated"
+    assert tui.cursor_row(), "cursor disappeared after :set generated"
     tui.keys("r").wait_for("Files · 1/2")
     tui.quit()

@@ -4,7 +4,7 @@
 # it, FAIL with E2E_REQUIRE_JJ=1).
 import re
 
-from e2e import TUICR_BIN, Scenario, grep, repos, scenario
+from e2e import Scenario, grep, repos, scenario
 
 
 @scenario
@@ -13,16 +13,7 @@ def main(s: Scenario) -> None:
     d = s.dir
     repo = repos.jj_repo(d / "repo")
     out, err = d / "stdout.txt", d / "stderr.txt"
-    out.unlink(missing_ok=True)
-    err.unlink(missing_ok=True)
-    tui = s.start_cmd(
-        [
-            "sh",
-            "-c",
-            f"exec '{TUICR_BIN}' --no-update-check --stdout >'{out}' 2>'{err}'",
-        ],
-        cwd=repo,
-    )
+    tui = s.start_redirected("--stdout", stdout=out, stderr=err, cwd=repo)
     tui.wait_for("wip").keys("Enter")
     tui.wait_for("Files · 0/3").keys("Escape").cursor_on("3 ▌ a wip")
     tui.comment("jj exported note")

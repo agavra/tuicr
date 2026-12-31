@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # Covers #896: switching from a commit-range review to "Staged changes" through :commits
 #  (a) clears the range's commit pane (baseline kept it), and
-#  (b) saves the outgoing range session (its reviewed mark) before replacing it; baseline lost it.
+#  (b) saves the outgoing range session (a mark whose autosave failed) before replacing it; baseline lost it.
 import json
 
-from e2e import Scenario, scenario
+from e2e import Scenario, flows, scenario
 
 
 @scenario
 def main(s: Scenario) -> None:
     tui = s.diff()
-    tui.keys("r").wait_for("Files · 1/8")
+    with flows.read_only_store(s):  # the mark's autosave fails, so the switch has to write it
+        tui.keys("r").wait_for("Reviewed mark not saved")
     tui.cmd("commits").wait_for("Staged changes")
     tui.keys("j").keys("Enter")
     tui.wait_for(r"staged\.txt").settle(0.4)

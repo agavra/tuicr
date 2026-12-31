@@ -5,7 +5,7 @@ import json
 import shlex
 import sys
 
-from e2e import TUICR_BIN, Scenario, repos, scenario, wait_file
+from e2e import Scenario, repos, scenario, wait_file
 
 # The fallback copies through pbcopy on macOS and xclip elsewhere; both are recording fakes.
 VIA = "pbcopy" if sys.platform == "darwin" else "xclip"
@@ -74,8 +74,7 @@ def main(s: Scenario) -> None:
     clipboard = s.fake_clipboard(name)
     err = d / "stderr.txt"
     repos.write(d / "config/tuicr/config.toml", 'clipboard_command = "exit 1"\n')
-    argv = ["sh", "-c", f"exec '{TUICR_BIN}' --no-update-check -r HEAD~2..HEAD 2>'{err}'"]
-    tui = s.start_cmd(argv, cwd=repo, name=name, keep=True)
+    tui = s.start_redirected("-r", "HEAD~2..HEAD", stderr=err, cwd=repo, name=name, keep=True)
     tui.wait_for("Files · 0/8").keys("Escape")
     tui.cursor_on("4 ▌ second line").comment("complete custom clipboard export")
     tui.cmd("wq").wait_for(r"Copy review to clipboard\?")

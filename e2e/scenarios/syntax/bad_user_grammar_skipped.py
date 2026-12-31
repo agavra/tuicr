@@ -1,17 +1,9 @@
 #!/usr/bin/env python3
 # Covers #907: a user grammar syntect cannot compile (here `push: [[]]`) is skipped with a warning; tuicr still starts
 # and the valid user grammar next to it still highlights. Baseline panics inside syntect at startup.
-import re
-
-from e2e import Scenario, because, repos, scenario, wait_cmd
+from e2e import Scenario, because, repos, scenario, sgr, wait_cmd
 
 SYNTAXES = ("config", "tuicr", "syntaxes")
-
-
-def fg_colours(screen: str, text: str) -> set[str]:
-    """Foreground colours (38;2;r;g;b) used on the screen line holding `text`."""
-    line = next((ln for ln in screen.split("\n") if text in re.sub(r"\x1b\[[0-9;]*m", "", ln)), "")
-    return set(re.findall(r"38;2;[0-9]+;[0-9]+;[0-9]+", line))
 
 
 @scenario
@@ -27,7 +19,6 @@ def main(s: Scenario) -> None:
     )
     repos.write(s.dir.joinpath(*SYNTAXES) / "PushEmpty.sublime-syntax", bad)
     repos.write(s.dir.joinpath(*SYNTAXES) / "Zork.sublime-syntax", good)
-    repos.write(r / "b.pushempty", "aaa\n")
     repos.write(r / "c.zork", "plainword\nkwzork\n")
     tui = s.start("--file", "c.zork", cwd=r, keep=True)
     with because("tuicr did not start with a malformed user grammar present"):
@@ -41,7 +32,7 @@ def main(s: Scenario) -> None:
 
     def keyword_coloured() -> bool:
         scr = tui.screen(colors=True)
-        return bool(fg_colours(scr, "kwzork") - fg_colours(scr, "plainword"))
+        return bool(sgr.fg_colours(scr, "kwzork") - sgr.fg_colours(scr, "plainword"))
 
     with because("the valid user grammar next to the broken one does not highlight: kwzork is coloured as plain text"):
         wait_cmd(10, keyword_coloured)
