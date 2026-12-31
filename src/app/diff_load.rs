@@ -855,7 +855,9 @@ impl App {
         self.revision_review = Some(new_review);
         self.diff_source = source;
 
-        let (file_count, _) = self.apply_diff_files(diff_files, false);
+        // `install_review_commits` below drops the rows' diffs anyway.
+        let (file_count, _) =
+            self.apply_diff_files(diff_files, false, WorkingTreeRows::Read(Vec::new()));
         // Show the whole refreshed range; keeping a stale per-commit subrange
         // would hide the commits this reload was asked to pick up.
         self.install_review_commits(review_commits, CommitSelectionStart::All)?;
@@ -1257,9 +1259,20 @@ impl App {
         &mut self,
         diff_files: Vec<DiffFile>,
         preserve_scope: bool,
+        working_tree_rows: WorkingTreeRows,
     ) -> (usize, usize) {
+        // A watch tick in flight compared its diff with the screen before this
+        // one: its answer, and the working-tree rows it read, would land on top.
+        self.supersede_diff_watch_tick();
         // Revision drafts never come with staged or unstaged rows.
-        self.refresh_working_tree_rows(&diff_files);
+        match working_tree_rows {
+            WorkingTreeRows::Fetch => self.refresh_working_tree_rows(&diff_files, true),
+            WorkingTreeRows::Read(rows) => {
+                self.refresh_working_tree_rows(&diff_files, false);
+                self.commit_diff_cache
+                    .extend(rows.into_iter().map(|(row, files)| ((row, row), files)));
+            }
+        }
         let current_path = self.current_file_path().cloned();
         let prev_file_idx = self.diff_state.current_file_idx;
         let prev_cursor_line = self.diff_state.cursor_line;
@@ -1359,11 +1372,8 @@ impl App {
         if full_reload {
             self.persist_diff_reconciliation(&diff_files)?;
         }
-        if !self.revision_draft_paths().is_empty() {
-            // A watch tick that read an earlier draft must not overwrite the reload.
-            self.diff_watch_reload = None;
-        }
-        let (count, applied_invalidated) = self.apply_diff_files(diff_files, !full_reload);
+        let (count, applied_invalidated) =
+            self.apply_diff_files(diff_files, !full_reload, WorkingTreeRows::Fetch);
         Ok((
             count,
             if full_reload {
@@ -1594,6 +1604,7 @@ impl App {
         let current =
             diff_files_fingerprint(&self.diff_files, self.vcs_open_options.staged_markers);
         let review_commits = self.review_commits.clone();
+        let working_tree_rows = self.working_tree_rows_for_watch();
         let revision_review = self.revision_review.clone();
         let path_filter = self.path_filter.clone();
         let vcs_open_options = self.vcs_open_options.clone();
@@ -1601,6 +1612,7 @@ impl App {
 
         let (tx, rx) = std::sync::mpsc::channel();
         self.diff_watch_highlights_stale = false;
+        self.diff_watch_superseded = false;
         self.diff_watch_reload = Some(DiffWatchReload {
             request: request.clone(),
             rx,
@@ -1612,6 +1624,7 @@ impl App {
                 vcs_open_options,
                 &request,
                 &review_commits,
+                &working_tree_rows,
                 revision_review.as_ref(),
                 path_filter.as_deref(),
                 &highlighter,
@@ -1622,8 +1635,11 @@ impl App {
                     normalize_diff_watch_result(Ok(fetched.diff_files)),
                     fetched.commits,
                     fetched.change_status,
+                    fetched.working_tree_rows,
                 ),
-                Err(e) => reporter.answer(normalize_diff_watch_result(Err(e)), None, None),
+                Err(e) => {
+                    reporter.answer(normalize_diff_watch_result(Err(e)), None, None, Vec::new())
+                }
             }
         });
     }
@@ -1632,10 +1648,12 @@ impl App {
     /// cross the thread boundary, then runs the same
     /// `changed_diff_files_for_source` gate the main thread uses. `current`
     /// is the fingerprint of what was on screen when the fetch was spawned.
+    #[allow(clippy::too_many_arguments)]
     fn diff_watch_fetch(
         vcs_open_options: VcsOpenOptions,
         request: &DiffWatchReloadRequest,
         review_commits: &[CommitInfo],
+        working_tree_rows: &[usize],
         revision_review: Option<&RevisionReview>,
         path_filter: Option<&str>,
         highlighter: &SyntaxHighlighter,
@@ -1691,11 +1709,43 @@ impl App {
                 .ok()
             })
             .flatten();
+        // Same treatment again: a row that fails is left out, and the view
+        // loads it when next shown.
+        let working_tree_rows = working_tree_rows
+            .iter()
+            .filter_map(|&row| {
+                let source = Self::source_for_commit_subrange(review_commits, row, row);
+                // Only their hashes are read, never shown, and a hash does not
+                // depend on highlighting.
+                let files = match Self::fetch_diff_files_for_source(
+                    vcs.as_ref(),
+                    root_path,
+                    &source,
+                    revision_review.map(|review| &review.range),
+                    probe_highlighter(),
+                    vcs_open_options.load_options(path_filter),
+                ) {
+                    Ok(files) => files,
+                    Err(TuicrError::NoChanges) => Vec::new(),
+                    Err(_) => return None,
+                };
+                Some((row, files))
+            })
+            .collect();
         Ok(DiffWatchFetched {
             diff_files: files,
             commits,
             change_status,
+            working_tree_rows,
         })
+    }
+
+    /// Marks a diff-watch tick in flight as answering for an older screen
+    /// (`diff_watch_superseded`).
+    pub(in crate::app) fn supersede_diff_watch_tick(&mut self) {
+        if self.diff_watch_reload.is_some() {
+            self.diff_watch_superseded = true;
+        }
     }
 
     /// Pumps a pending diff-watch result and applies or discards it. Returns
@@ -1724,12 +1774,16 @@ impl App {
         // the request recorded here.
         let invalidate_highlights = std::mem::take(&mut self.diff_watch_highlights_stale);
         self.diff_watch_reload = None;
+        if std::mem::take(&mut self.diff_watch_superseded) {
+            return false;
+        }
 
         let DiffWatchReloadEvent::Done {
             request,
             result,
             commits,
             change_status,
+            working_tree_rows,
         } = event;
         if diff_watch_result_is_stale(
             &request,
@@ -1749,14 +1803,30 @@ impl App {
             &self.review_commits,
             request.commit_selection_range,
         );
+        let rows_before: Vec<String> = self.review_commits.iter().map(|c| c.id.clone()).collect();
         let commit_pane_changed = self.apply_fetched_commits(commits, change_status);
+        // A rebuilt commit pane can renumber its rows: rows read for the old
+        // numbering would no longer name the same entries. A side emptying or
+        // filling only redraws it.
+        let working_tree_rows = if self
+            .review_commits
+            .iter()
+            .map(|c| &c.id)
+            .eq(rows_before.iter())
+        {
+            working_tree_rows
+        } else {
+            Vec::new()
+        };
 
         // Every arm yields rather than returning early, so a tick that changed
         // only the commit pane still reports that a redraw is needed.
         let diff_changed = match result {
+            // Staging moves an edit between the staged and unstaged rows and
+            // leaves their combined diff as it was: take their own diffs anyway.
             Ok(None) => {
                 self.last_diff_watch_error = None;
-                false
+                self.install_working_tree_rows(working_tree_rows)
             }
             Ok(Some(mut diff_files)) => {
                 self.last_diff_watch_error = None;
@@ -1773,7 +1843,7 @@ impl App {
                     if invalidate_highlights {
                         Self::invalidate_diff_highlights(&mut diff_files);
                     }
-                    self.apply_watched_diff(diff_files, preserve_scope)
+                    self.apply_watched_diff(diff_files, preserve_scope, working_tree_rows)
                 }
             }
             Err(err) => {
@@ -1791,6 +1861,33 @@ impl App {
         commit_pane_changed || diff_changed
     }
 
+    /// Installs the staged and unstaged rows' own diffs a diff-watch tick read
+    /// when the diff on screen stays as it is. Returns `true` when one changed,
+    /// after rebuilding so marks read off them show.
+    fn install_working_tree_rows(
+        &mut self,
+        working_tree_rows: Vec<(usize, Vec<DiffFile>)>,
+    ) -> bool {
+        let identity = |files: &[DiffFile]| -> Vec<(PathBuf, u64)> {
+            files
+                .iter()
+                .map(|file| (file.display_path().clone(), file.content_hash))
+                .collect()
+        };
+        let mut rows_changed = false;
+        for (row, files) in working_tree_rows {
+            let cached = self.commit_diff_cache.get(&(row, row));
+            if cached.map(|cached| identity(cached)) != Some(identity(&files)) {
+                self.commit_diff_cache.insert((row, row), files);
+                rows_changed = true;
+            }
+        }
+        if rows_changed {
+            self.rebuild_annotations();
+        }
+        rows_changed
+    }
+
     /// Installs a landed watch diff. Returns `true` when it changed the screen.
     ///
     /// The worker compared against the diff as it stood when it was spawned. A
@@ -1798,14 +1895,24 @@ impl App {
     /// this compares against what is on screen now. Applying anyway would clear
     /// expanded gaps and print a second "Reloaded" message with nothing new to
     /// show.
-    fn apply_watched_diff(&mut self, diff_files: Vec<DiffFile>, preserve_scope: bool) -> bool {
+    fn apply_watched_diff(
+        &mut self,
+        diff_files: Vec<DiffFile>,
+        preserve_scope: bool,
+        working_tree_rows: Vec<(usize, Vec<DiffFile>)>,
+    ) -> bool {
         let staged_markers = self.vcs_open_options.staged_markers;
         if diff_files_fingerprint(&diff_files, staged_markers)
             == diff_files_fingerprint(&self.diff_files, staged_markers)
         {
-            return false;
+            // A change the worker saw is gone again: the rows may still differ.
+            return self.install_working_tree_rows(working_tree_rows);
         }
-        let (count, invalidated) = self.apply_diff_files(diff_files, preserve_scope);
+        let (count, invalidated) = self.apply_diff_files(
+            diff_files,
+            preserve_scope,
+            WorkingTreeRows::Read(working_tree_rows),
+        );
         match invalidated {
             0 => self.set_message(format!("Reloaded {count} files")),
             changed => self.set_message(format!(
@@ -2060,8 +2167,9 @@ impl DiffWatchReporter {
         result: std::result::Result<Option<Vec<DiffFile>>, String>,
         commits: Option<Vec<CommitInfo>>,
         change_status: Option<VcsChangeStatus>,
+        working_tree_rows: Vec<(usize, Vec<DiffFile>)>,
     ) {
-        self.send(result, commits, change_status);
+        self.send(result, commits, change_status, working_tree_rows);
     }
 
     fn send(
@@ -2069,6 +2177,7 @@ impl DiffWatchReporter {
         result: std::result::Result<Option<Vec<DiffFile>>, String>,
         commits: Option<Vec<CommitInfo>>,
         change_status: Option<VcsChangeStatus>,
+        working_tree_rows: Vec<(usize, Vec<DiffFile>)>,
     ) {
         let Some(request) = self.request.take() else {
             return;
@@ -2079,6 +2188,7 @@ impl DiffWatchReporter {
             result,
             commits,
             change_status,
+            working_tree_rows,
         });
     }
 }
@@ -2093,8 +2203,18 @@ impl Drop for DiffWatchReporter {
             Err("diff watch worker stopped without finishing".to_string()),
             None,
             None,
+            Vec::new(),
         );
     }
+}
+
+/// Where `apply_diff_files` gets the staged and unstaged rows' own diffs for
+/// the view it installs (`refresh_working_tree_rows`).
+pub(in crate::app) enum WorkingTreeRows {
+    /// Fetch them here, as `:e` does.
+    Fetch,
+    /// Already read off the UI thread (a diff-watch tick); empty drops them.
+    Read(Vec<(usize, Vec<DiffFile>)>),
 }
 
 /// What one diff-watch worker run produced. The two halves are independent:
@@ -2103,6 +2223,7 @@ struct DiffWatchFetched {
     diff_files: Option<Vec<DiffFile>>,
     commits: Option<Vec<CommitInfo>>,
     change_status: Option<VcsChangeStatus>,
+    working_tree_rows: Vec<(usize, Vec<DiffFile>)>,
 }
 
 /// Where a commit selection lands in a rebuilt commit pane, if it lands at

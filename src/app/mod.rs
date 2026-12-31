@@ -1006,6 +1006,11 @@ pub enum DiffWatchReloadEvent {
         /// carry. `None` means the backend could not say, and the rows are
         /// left exactly as they are.
         change_status: Option<VcsChangeStatus>,
+        /// The staged and unstaged rows' own diffs, read during the same tick
+        /// for a view of several rows that shows them once some commit holds
+        /// a mark, so `◩` and marks read off them keep working without a
+        /// working-tree diff on the UI thread. Rows that failed are left out.
+        working_tree_rows: Vec<(usize, Vec<DiffFile>)>,
     },
 }
 
@@ -1289,6 +1294,11 @@ pub struct App {
     /// and a snapshot left behind without its channel blocks every future
     /// tick from ever spawning again.
     pub diff_watch_reload: Option<DiffWatchReload>,
+    /// A reload installed a newer diff while `diff_watch_reload` was in
+    /// flight: its answer, compared with the screen before that, is discarded
+    /// when it lands. The tick stays tracked meanwhile, so no second worker
+    /// starts beside it.
+    pub(in crate::app) diff_watch_superseded: bool,
     /// The theme changed while the diff-watch worker was using its captured highlighter.
     diff_watch_highlights_stale: bool,
     /// Options for opening the local backend and loading working-tree diffs.

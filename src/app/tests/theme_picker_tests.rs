@@ -611,6 +611,7 @@ fn watched_diff_uses_the_theme_selected_while_the_fetch_was_running() {
         result: Ok(Some(vec![fetched])),
         commits: None,
         change_status: None,
+        working_tree_rows: Vec::new(),
     })
     .expect("send watch result");
 

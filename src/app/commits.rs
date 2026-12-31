@@ -1240,36 +1240,75 @@ impl App {
     }
 
     /// The working tree changes under the staged and unstaged rows, so their
-    /// cached diffs are kept to what the last load showed: a mark made on a
-    /// view is a mark on what it showed, never on an edit made since. Every
-    /// load drops them, then refetches those a strict selection shows, reusing
-    /// `shown`, the selection's own diff, when it is that row alone. The rest
-    /// load when next needed.
-    pub(in crate::app) fn refresh_working_tree_rows(&mut self, shown: &[DiffFile]) {
-        let rows: Vec<usize> = (0..self.review_commits.len())
-            .filter(|&row| Self::is_special_commit(&self.review_commits[row]))
-            .collect();
-        for row in &rows {
-            self.commit_diff_cache.remove(&(*row, *row));
-        }
+    /// cached diffs are kept to what the last load showing them showed: a mark
+    /// made on a view is a mark on what it showed, never on an edit made since.
+    /// A load only touches the rows its view shows: it keeps `shown`, the
+    /// view's own diff, when the view is that row alone, and otherwise drops
+    /// them, fetching them again (`refetch`) once some commit holds a mark they
+    /// could be read against, so `◩` survives `:e`. A diff-watch tick passes
+    /// no `refetch`: its worker read them already, off the UI thread, and
+    /// `apply_diff_files` installs those (`WorkingTreeRows::Read`). Rows the
+    /// view leaves out keep what the last view showing them showed, unless no
+    /// commit is selected: that load installs a new whole diff, so it drops
+    /// them all.
+    pub(in crate::app) fn refresh_working_tree_rows(&mut self, shown: &[DiffFile], refetch: bool) {
         let Some((start, end)) = self.commit_selection_range else {
+            // No commit selected: this load is a full one, with a new whole
+            // diff that no older copy of these rows may outlive.
+            for row in 0..self.review_commits.len() {
+                if Self::is_special_commit(&self.review_commits[row]) {
+                    self.commit_diff_cache.remove(&(row, row));
+                }
+            }
             return;
         };
-        if matches!(self.diff_source, DiffSource::PullRequest(_))
-            || !Self::is_strict_commit_selection(
-                self.commit_selection_range,
-                self.review_commits.len(),
-            )
-        {
+        let rows: Vec<usize> = (start..=end.min(self.review_commits.len().saturating_sub(1)))
+            .filter(|&row| {
+                self.review_commits
+                    .get(row)
+                    .is_some_and(Self::is_special_commit)
+            })
+            .collect();
+        if rows.is_empty() {
             return;
         }
-        for row in rows.into_iter().filter(|row| (start..=end).contains(row)) {
+        let refetch = refetch
+            && start != end
+            && !matches!(self.diff_source, DiffSource::PullRequest(_))
+            && self.review_commits.len() >= 2
+            && self.has_commit_marks();
+        for row in rows {
             if start == end {
                 self.commit_diff_cache.insert((row, row), shown.to_vec());
             } else {
-                self.load_row_diff(row);
+                self.commit_diff_cache.remove(&(row, row));
+                if refetch {
+                    self.load_row_diff(row);
+                }
             }
         }
+    }
+
+    /// The staged and unstaged rows a diff-watch worker should read for the
+    /// current view: those `refresh_working_tree_rows` would refetch.
+    pub(in crate::app) fn working_tree_rows_for_watch(&self) -> Vec<usize> {
+        let Some((start, end)) = self.commit_selection_range else {
+            return Vec::new();
+        };
+        if start == end
+            || matches!(self.diff_source, DiffSource::PullRequest(_))
+            || self.review_commits.len() < 2
+            || !self.has_commit_marks()
+        {
+            return Vec::new();
+        }
+        (start..=end)
+            .filter(|&row| {
+                self.review_commits
+                    .get(row)
+                    .is_some_and(Self::is_special_commit)
+            })
+            .collect()
     }
 
     /// Some file holds a mark that is not its whole-review one: a commit's or
@@ -1438,7 +1477,9 @@ impl App {
             }
         };
 
-        self.refresh_working_tree_rows(&diff_files);
+        // As in `apply_diff_files`: an in-flight watch tick predates this view.
+        self.supersede_diff_watch_tick();
+        self.refresh_working_tree_rows(&diff_files, true);
         self.diff_files = Self::append_revision_drafts(
             Ok(diff_files),
             self.vcs.as_ref(),

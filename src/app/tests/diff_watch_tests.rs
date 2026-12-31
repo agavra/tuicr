@@ -494,6 +494,7 @@ fn should_not_disturb_view_on_unchanged_result() {
             result: Ok(None),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -546,6 +547,7 @@ fn should_clear_emptied_worktree_targets_without_dropping_session_comments() {
             result: normalize_diff_watch_result(Err(TuicrError::NoChanges)),
             commits: None,
             change_status: None,
+            working_tree_rows: Vec::new(),
         };
         assert!(deliver(&mut app, request.clone(), event()));
         assert!(app.diff_files.is_empty());
@@ -569,6 +571,7 @@ fn should_apply_and_report_a_changed_result() {
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -609,6 +612,7 @@ fn should_unmark_a_reviewed_file_when_a_watch_tick_changes_it() {
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -645,6 +649,7 @@ fn should_keep_a_reviewed_file_marked_when_a_watch_tick_changes_a_different_file
             ])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -692,6 +697,7 @@ fn should_keep_whole_review_scope_when_a_narrowed_watch_diff_lands() {
             result: Ok(Some(vec![narrowed])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -745,6 +751,7 @@ fn should_keep_whole_review_scope_when_a_narrowed_watch_diff_lands_after_reancho
             result: Ok(Some(vec![narrowed])),
             change_status: Some(VcsChangeStatus::default()),
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -801,6 +808,7 @@ fn should_reconcile_a_full_worktree_watch_diff_when_the_commit_pane_is_narrowed(
             result: Ok(Some(vec![edited.clone()])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -855,6 +863,7 @@ fn should_unmark_only_the_edited_hunk_when_a_watch_tick_changes_it() {
             result: Ok(Some(vec![after])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -911,6 +920,7 @@ fn should_not_restore_a_cleared_reviewed_mark_when_the_session_watcher_runs_afte
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
     assert!(
@@ -960,6 +970,7 @@ fn should_discard_result_that_matches_what_is_already_on_screen() {
             result: Ok(Some(vec![file_a, file_b])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -996,6 +1007,7 @@ fn should_discard_result_when_diff_source_changed_since_spawn() {
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1024,6 +1036,7 @@ fn should_discard_result_when_commit_selection_changed_since_spawn() {
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1045,6 +1058,7 @@ fn should_discard_result_delivered_outside_normal_mode() {
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1065,6 +1079,7 @@ fn should_warn_once_on_repeated_identical_failure() {
             result: Err("boom".to_string()),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
     assert!(first, "first occurrence of an error should warn and redraw");
@@ -1084,6 +1099,7 @@ fn should_warn_once_on_repeated_identical_failure() {
             result: Err("boom".to_string()),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
     assert!(!second, "identical repeat should be silent");
@@ -1097,6 +1113,7 @@ fn should_warn_once_on_repeated_identical_failure() {
             result: Err("boom".to_string()),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
     assert!(!third, "identical repeat should stay silent");
@@ -1110,6 +1127,7 @@ fn should_warn_once_on_repeated_identical_failure() {
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
     assert!(recovered);
@@ -1321,6 +1339,7 @@ fn should_install_fresh_commits_from_a_watch_result_when_nothing_is_narrowed() {
                 watch_commit("c2"),
                 watch_commit("c1"),
             ]),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1361,6 +1380,7 @@ fn should_refresh_the_commit_pane_and_move_a_narrowing_with_it() {
                 watch_commit("c2"),
                 watch_commit("c1"),
             ]),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1403,6 +1423,7 @@ fn should_leave_the_commit_pane_alone_when_the_narrowed_commit_is_gone() {
             result: Ok(None),
             change_status: None,
             commits: Some(vec![watch_commit("c2"), watch_commit("c1")]),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1453,6 +1474,7 @@ fn should_install_fresh_commits_when_only_staged_and_unstaged_are_selected() {
             result: Ok(None),
             change_status: None,
             commits: Some(vec![watch_commit("c2"), watch_commit("c1")]),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1500,6 +1522,7 @@ fn should_keep_the_staged_and_unstaged_rows_when_installing_fresh_commits() {
             result: Ok(None),
             change_status: None,
             commits: Some(vec![watch_commit("c2"), watch_commit("c1")]),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1553,6 +1576,7 @@ fn should_add_the_staged_row_when_a_file_is_staged_mid_review() {
                 staged: true,
                 unstaged: true,
             }),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1584,6 +1608,7 @@ fn deliver_status(app: &mut App, diff_source: DiffSource, status: VcsChangeStatu
             result: Ok(None),
             commits: None,
             change_status: Some(status),
+            working_tree_rows: Vec::new(),
         },
     )
 }
@@ -1742,6 +1767,7 @@ fn should_keep_the_pane_order_when_a_synthetic_row_appears() {
                 staged: true,
                 unstaged: true,
             }),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1777,6 +1803,7 @@ fn should_leave_the_synthetic_rows_alone_when_no_change_status_arrives() {
             result: Ok(None),
             commits: None,
             change_status: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1818,6 +1845,7 @@ fn should_drop_the_cached_selection_diffs_when_the_pane_shifts() {
                 watch_commit("c1"),
             ]),
             change_status: None,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1859,6 +1887,7 @@ fn should_not_redraw_when_a_second_tick_reports_the_same_change_status() {
             result: Ok(None),
             commits: None,
             change_status: status,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1871,6 +1900,7 @@ fn should_not_redraw_when_a_second_tick_reports_the_same_change_status() {
             result: Ok(None),
             commits: None,
             change_status: status,
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1906,6 +1936,7 @@ fn should_apply_fresh_commits_and_a_new_synthetic_row_from_one_tick() {
                 staged: true,
                 unstaged: true,
             }),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1944,6 +1975,7 @@ fn should_keep_the_cursor_inside_a_pane_that_shrank() {
             result: Ok(None),
             change_status: None,
             commits: Some(vec![watch_commit("c1")]),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -1977,6 +2009,7 @@ fn should_keep_the_selection_inside_a_pane_that_shrank() {
             result: Ok(None),
             change_status: None,
             commits: Some(vec![watch_commit("c1")]),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -2018,6 +2051,7 @@ fn should_report_no_change_when_the_fetched_commits_match_the_pane() {
             result: Ok(None),
             change_status: None,
             commits: Some(vec![watch_commit("c2"), watch_commit("c1")]),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -2053,6 +2087,7 @@ fn should_not_empty_the_pane_when_the_fetch_returns_no_commits() {
             result: Ok(None),
             change_status: None,
             commits: Some(Vec::new()),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -2090,6 +2125,7 @@ fn should_widen_a_whole_pane_selection_when_commits_arrive() {
                 watch_commit("c2"),
                 watch_commit("c1"),
             ]),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -2132,6 +2168,7 @@ fn should_follow_the_same_commit_when_rows_shift_beneath_the_cursor() {
                 watch_commit("c2"),
                 watch_commit("c1"),
             ]),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -2166,6 +2203,7 @@ fn should_keep_a_commit_range_pane_when_a_watch_result_carries_commits() {
             result: Ok(None),
             change_status: None,
             commits: Some(range[..10].to_vec()),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -2202,6 +2240,7 @@ fn should_refresh_only_the_synthetic_rows_of_a_range_with_working_tree_pane() {
                 unstaged: true,
             }),
             commits: Some(vec![watch_commit("c3"), watch_commit("c2")]),
+            working_tree_rows: Vec::new(),
         },
     );
 
@@ -2241,6 +2280,7 @@ fn should_not_add_working_tree_rows_to_a_commit_range_pane() {
                 unstaged: true,
             }),
             commits: None,
+            working_tree_rows: Vec::new(),
         },
     );
 

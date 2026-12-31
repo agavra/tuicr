@@ -9,6 +9,7 @@ struct DummyVcs {
     draft_diff: Vec<DiffFile>,
     total_lines: u32,
     unstaged_diff: Vec<DiffFile>,
+    unstaged_fetches: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl VcsBackend for DummyVcs {
@@ -21,6 +22,8 @@ impl VcsBackend for DummyVcs {
     }
 
     fn get_unstaged_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+        self.unstaged_fetches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.unstaged_diff.is_empty() {
             return Err(TuicrError::NoChanges);
         }
@@ -97,6 +100,7 @@ fn build_app_with_range_diff_and_drafts(
             draft_diff,
             total_lines: 0,
             unstaged_diff: Vec::new(),
+            unstaged_fetches: Default::default(),
         }),
         vcs_info,
         Theme::dark(),
@@ -881,6 +885,7 @@ fn should_preserve_commit_message_when_watched_diff_changes() {
         result: Ok(Some(vec![changed.clone()])),
         commits: None,
         change_status: None,
+        working_tree_rows: Vec::new(),
     })
     .unwrap();
     app.diff_watch_reload = Some(DiffWatchReload { request, rx });
@@ -1621,6 +1626,7 @@ fn fresh_inline_diff_refreshes_line_counts_for_the_same_change_id() {
             draft_diff: Vec::new(),
             total_lines,
             unstaged_diff: Vec::new(),
+            unstaged_fetches: Default::default(),
         })
     };
     app.vcs = backend(app.vcs_info.clone(), 20);
@@ -1827,6 +1833,7 @@ fn should_not_review_a_file_in_total_while_its_working_tree_edit_is_unreviewed()
         draft_diff: Vec::new(),
         total_lines: 0,
         unstaged_diff: vec![unstaged],
+        unstaged_fetches: Default::default(),
     });
 
     mark_on_commit(&mut app, 2, &path);
@@ -1850,7 +1857,32 @@ fn set_unstaged_diff(app: &mut App, path: &Path, hash: u64) {
             content_hash: hash,
             ..commit_only_file(path, vec![one_line_hunk()])
         }],
+        unstaged_fetches: Default::default(),
     });
+}
+
+/// A reload of the all-commits view keeps the working-tree rows that marks
+/// need: the unstaged row's own mark still shows the file partly reviewed.
+#[test]
+fn should_keep_a_working_tree_row_mark_through_a_reload_of_every_commit() {
+    let (mut app, path) = three_commit_app_with_file_diffs([None, Some(20), Some(10)]);
+    app.review_commits[0] = App::unstaged_commit_entry();
+    app.diff_source = DiffSource::StagedUnstagedAndCommits(vec!["a".into(), "b".into()]);
+    app.commit_diff_cache.remove(&(0, 0));
+    set_unstaged_diff(&mut app, &path, 30);
+    mark_on_commit(&mut app, 0, &path);
+    app.commit_selection_range = Some((0, 2));
+    app.diff_files = app.range_diff_files.clone().unwrap();
+
+    let shown = app.diff_files.clone();
+    // What `:e` (`reload_diff_files` → `apply_diff_files`) runs.
+    app.refresh_working_tree_rows(&shown, true);
+
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(
+        app.is_diff_partly_reviewed(file),
+        "the reload dropped the unstaged row's diff"
+    );
 }
 
 /// `r` marks the working-tree diff on screen, not a newer one the working
@@ -2209,4 +2241,312 @@ fn should_keep_some_commits_marks_when_the_whole_review_is_marked_and_unmarked()
     );
     let file = &app.diff_files[loaded_file_idx(&app, &path)];
     assert!(app.is_diff_partly_reviewed(file));
+}
+
+/// Moving between selections that leave the working-tree rows out fetches
+/// them at most once, not on every move.
+#[test]
+fn should_not_refetch_working_tree_rows_for_selections_without_them() {
+    let (mut app, path) = three_commit_app_with_file_diffs([None, Some(20), Some(10)]);
+    app.review_commits[0] = App::unstaged_commit_entry();
+    app.diff_source = DiffSource::StagedUnstagedAndCommits(vec!["a".into(), "b".into()]);
+    app.commit_diff_cache.remove(&(0, 0));
+    set_unstaged_diff(&mut app, &path, 30);
+    mark_on_commit(&mut app, 1, &path);
+    let fetches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    app.vcs = Box::new(DummyVcs {
+        info: app.vcs_info.clone(),
+        range_diff: Vec::new(),
+        draft_diff: Vec::new(),
+        total_lines: 0,
+        unstaged_diff: Vec::new(),
+        unstaged_fetches: fetches.clone(),
+    });
+
+    for row in [2, 1, 2, 1] {
+        show_rows(&mut app, row, row);
+    }
+
+    assert!(
+        fetches.load(std::sync::atomic::Ordering::SeqCst) <= 1,
+        "the unstaged row was fetched on every move: {fetches:?}"
+    );
+}
+
+/// With no commit selected, a reload is a full one and installs a new whole
+/// diff: the working-tree rows' older diffs must not outlive it, or their
+/// marks would review the new edit in total unseen.
+#[test]
+fn should_drop_working_tree_rows_on_a_reload_with_no_commit_selected() {
+    let (mut app, path) = three_commit_app_with_file_diffs([None, Some(20), Some(10)]);
+    app.review_commits[0] = App::unstaged_commit_entry();
+    app.diff_source = DiffSource::StagedUnstagedAndCommits(vec!["a".into(), "b".into()]);
+    app.commit_diff_cache.remove(&(0, 0));
+    set_unstaged_diff(&mut app, &path, 30);
+    mark_on_commit(&mut app, 0, &path);
+    app.commit_selection_range = None;
+
+    let edited = DiffFile {
+        content_hash: 2,
+        ..commit_only_file(&path, vec![one_line_hunk()])
+    };
+    app.session.add_diff_file(&edited);
+    app.refresh_working_tree_rows(std::slice::from_ref(&edited), true);
+
+    assert!(
+        !app.commit_diff_cache.contains_key(&(0, 0)),
+        "the unstaged row kept its diff from before the reload"
+    );
+}
+
+/// A diff-watch tick on a view of several rows carries the working-tree rows'
+/// own diffs, read by the worker: applying it keeps them, so `◩` stays.
+#[test]
+fn should_keep_working_tree_rows_read_by_a_diff_watch_tick() {
+    let (mut app, path) = three_commit_app_with_file_diffs([None, Some(20), Some(10)]);
+    app.review_commits[0] = App::unstaged_commit_entry();
+    app.diff_source = DiffSource::StagedUnstagedAndCommits(vec!["a".into(), "b".into()]);
+    app.commit_diff_cache.remove(&(0, 0));
+    set_unstaged_diff(&mut app, &path, 30);
+    mark_on_commit(&mut app, 0, &path);
+    app.commit_selection_range = Some((0, 2));
+    app.diff_files = app.range_diff_files.clone().unwrap();
+    let unstaged = app.commit_diff_cache[&(0, 0)].clone();
+
+    let request = DiffWatchReloadRequest {
+        diff_source: app.diff_source.clone(),
+        commit_selection_range: app.commit_selection_range,
+    };
+    let other = commit_only_file(&PathBuf::from("other.txt"), vec![one_line_hunk()]);
+    let mut files = app.diff_files.clone();
+    files.push(other);
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(DiffWatchReloadEvent::Done {
+        request: request.clone(),
+        result: Ok(Some(files)),
+        commits: None,
+        change_status: None,
+        working_tree_rows: vec![(0, unstaged)],
+    })
+    .unwrap();
+    app.diff_watch_reload = Some(DiffWatchReload { request, rx });
+    app.input_mode = InputMode::Normal;
+    assert!(
+        app.poll_diff_watch_changes(),
+        "test setup: the tick was not applied"
+    );
+
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(
+        app.is_diff_partly_reviewed(file),
+        "a diff-watch tick dropped the unstaged row's diff"
+    );
+}
+
+/// `-r … -w` on every row, with the unstaged row's own diff marked (hash 30).
+fn working_tree_app_on_every_row() -> (App, PathBuf) {
+    let (mut app, path) = three_commit_app_with_file_diffs([None, Some(20), Some(10)]);
+    app.review_commits[0] = App::unstaged_commit_entry();
+    app.diff_source = DiffSource::StagedUnstagedAndCommits(vec!["a".into(), "b".into()]);
+    app.commit_diff_cache.remove(&(0, 0));
+    set_unstaged_diff(&mut app, &path, 30);
+    mark_on_commit(&mut app, 0, &path);
+    app.commit_selection_range = Some((0, 2));
+    app.diff_files = app.range_diff_files.clone().unwrap();
+    app.input_mode = InputMode::Normal;
+    (app, path)
+}
+
+fn deliver_watch_tick(
+    app: &mut App,
+    result: std::result::Result<Option<Vec<DiffFile>>, String>,
+    change_status: Option<VcsChangeStatus>,
+    working_tree_rows: Vec<(usize, Vec<DiffFile>)>,
+) -> bool {
+    let request = DiffWatchReloadRequest {
+        diff_source: app.diff_source.clone(),
+        commit_selection_range: app.commit_selection_range,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(DiffWatchReloadEvent::Done {
+        request: request.clone(),
+        result,
+        commits: None,
+        change_status,
+        working_tree_rows,
+    })
+    .unwrap();
+    app.diff_watch_reload = Some(DiffWatchReload { request, rx });
+    app.poll_diff_watch_changes()
+}
+
+/// Staging moves an edit between the working-tree rows and leaves their
+/// combined diff alone, so the tick reports no change: the rows it read
+/// still replace the old ones.
+#[test]
+fn should_take_working_tree_rows_from_a_tick_whose_diff_is_unchanged() {
+    let (mut app, path) = working_tree_app_on_every_row();
+    let moved = DiffFile {
+        content_hash: 31,
+        ..commit_only_file(&path, vec![one_line_hunk()])
+    };
+
+    deliver_watch_tick(&mut app, Ok(None), None, vec![(0, vec![moved])]);
+
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(
+        !app.is_diff_partly_reviewed(file),
+        "the unstaged row kept its old, marked diff"
+    );
+}
+
+/// A side emptying or filling only redraws the pane: the rows read for the
+/// tick still name the same entries and are kept.
+#[test]
+fn should_keep_working_tree_rows_when_only_a_side_empties() {
+    let (mut app, path) = working_tree_app_on_every_row();
+    let unstaged = app.commit_diff_cache[&(0, 0)].clone();
+    let mut files = app.diff_files.clone();
+    files.push(commit_only_file(
+        &PathBuf::from("other.txt"),
+        vec![one_line_hunk()],
+    ));
+
+    let ids =
+        |app: &App| -> Vec<String> { app.review_commits.iter().map(|c| c.id.clone()).collect() };
+    let rows = ids(&app);
+
+    // The staged side is known empty now; the unstaged row stays.
+    deliver_watch_tick(
+        &mut app,
+        Ok(Some(files)),
+        Some(VcsChangeStatus {
+            staged: false,
+            unstaged: true,
+        }),
+        vec![(0, unstaged)],
+    );
+    assert_eq!(ids(&app), rows, "test setup: the pane was renumbered");
+
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(
+        app.is_diff_partly_reviewed(file),
+        "a side emptying dropped the rows read for the tick"
+    );
+}
+
+/// A watch tick spawned before a reload compared its diff with the screen as
+/// it was then: once the reload installs a newer one, its answer (and the
+/// working-tree rows it read) must not land on top.
+#[test]
+fn should_drop_an_in_flight_watch_tick_when_a_selection_reloads() {
+    let (mut app, path) = working_tree_app_on_every_row();
+    let stale = DiffFile {
+        content_hash: 31,
+        ..commit_only_file(&path, vec![one_line_hunk()])
+    };
+    let request = DiffWatchReloadRequest {
+        diff_source: app.diff_source.clone(),
+        commit_selection_range: Some((1, 1)),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(DiffWatchReloadEvent::Done {
+        request: request.clone(),
+        result: Ok(None),
+        commits: None,
+        change_status: None,
+        working_tree_rows: vec![(0, vec![stale])],
+    })
+    .unwrap();
+    app.diff_watch_reload = Some(DiffWatchReload { request, rx });
+
+    show_rows(&mut app, 1, 1);
+    app.poll_diff_watch_changes();
+
+    assert_eq!(
+        app.commit_diff_cache[&(0, 0)][0].content_hash,
+        30,
+        "an older watch tick replaced the unstaged row's diff"
+    );
+}
+
+/// A tick that rebuilt the commit pane under new row numbers drops the
+/// working-tree rows it read for the old ones, rather than filing them under
+/// whatever entry now has that number.
+#[test]
+fn should_drop_working_tree_rows_read_before_the_pane_was_renumbered() {
+    let (mut app, _) = working_tree_app_on_every_row();
+    let unstaged = app.commit_diff_cache[&(0, 0)].clone();
+    let mut files = app.diff_files.clone();
+    files.push(commit_only_file(
+        &PathBuf::from("other.txt"),
+        vec![one_line_hunk()],
+    ));
+    let ids =
+        |app: &App| -> Vec<String> { app.review_commits.iter().map(|c| c.id.clone()).collect() };
+    let rows = ids(&app);
+
+    // Both sides known empty: the unstaged row goes and the commits move up.
+    deliver_watch_tick(
+        &mut app,
+        Ok(Some(files)),
+        Some(VcsChangeStatus::default()),
+        vec![(0, unstaged)],
+    );
+    assert_ne!(ids(&app), rows, "test setup: the pane was not renumbered");
+
+    assert!(
+        app.commit_diff_cache
+            .get(&(0, 0))
+            .is_none_or(|files| files.iter().all(|file| file.content_hash != 30)),
+        "the unstaged row's diff was filed under the commit now on row 0"
+    );
+}
+
+/// `:e` likewise: a tick in flight stays tracked, so no second worker starts
+/// beside it, but its answer is discarded when it lands.
+#[test]
+fn should_discard_an_in_flight_watch_tick_after_a_manual_reload() {
+    let path = PathBuf::from("my_file.txt");
+    let file = DiffFile {
+        content_hash: 1,
+        ..commit_only_file(&path, vec![one_line_hunk()])
+    };
+    let mut app =
+        build_app_with_range_diff(vec![normal_commit("b"), normal_commit("a")], vec![file]);
+    app.review_commits = app.commit_list.clone();
+    app.diff_source = DiffSource::CommitRange(vec!["a".into(), "b".into()]);
+    app.commit_selection_range = Some((0, 1));
+    app.input_mode = InputMode::Normal;
+    let stale = DiffFile {
+        content_hash: 99,
+        ..commit_only_file(&path, vec![one_line_hunk()])
+    };
+    let request = DiffWatchReloadRequest {
+        diff_source: app.diff_source.clone(),
+        commit_selection_range: app.commit_selection_range,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(DiffWatchReloadEvent::Done {
+        request: request.clone(),
+        result: Ok(Some(vec![stale])),
+        commits: None,
+        change_status: None,
+        working_tree_rows: Vec::new(),
+    })
+    .unwrap();
+    app.diff_watch_reload = Some(DiffWatchReload { request, rx });
+
+    app.reload_diff_files().unwrap();
+    assert!(
+        app.diff_watch_reload.is_some(),
+        "the tick in flight is no longer tracked: a second worker could start"
+    );
+    app.poll_diff_watch_changes();
+
+    assert_eq!(
+        app.diff_files[loaded_file_idx(&app, &path)].content_hash,
+        1,
+        "the older tick's diff replaced the reload's"
+    );
 }
