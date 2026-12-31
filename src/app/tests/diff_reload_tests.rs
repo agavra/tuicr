@@ -921,6 +921,30 @@ fn should_reconcile_a_full_worktree_reload_when_the_commit_pane_is_narrowed() {
     assert_eq!(app.session.reviewed_count(), 0);
 }
 
+/// With every commit deselected the narrowed diff stays, until a reload shows
+/// what no selection stands for: the whole review.
+#[test]
+fn should_read_context_at_the_whole_range_once_a_reload_shows_it() {
+    let _reviews = TestReviewsDir::new();
+    let vcs = ScriptedVcs::new();
+    for hash in [1, 2] {
+        let file = make_diff_file("a.rs", FileStatus::Modified, hash);
+        vcs.push_commit_range_diff(Ok(vec![file]));
+    }
+    let mut app = build_app_with_scripted_vcs(Vec::new(), vcs);
+    app.diff_source = DiffSource::CommitRange(vec!["c1".to_string(), "c2".to_string()]);
+    app.review_commits = vec![make_commit_info("c2"), make_commit_info("c1")];
+    assert_eq!(app.ref_commit(), Some("c2"));
+
+    app.commit_selection_range = Some((1, 1));
+    app.reload_diff_files().expect("reload should succeed");
+    app.commit_selection_range = None;
+    assert_eq!(app.ref_commit(), Some("c1"));
+
+    app.reload_diff_files().expect("reload should succeed");
+    assert_eq!(app.ref_commit(), Some("c2"));
+}
+
 /// A watch worker can read the files, then lose the race to a manual reload
 /// that reads newer content. Its result must not land on top of the reload.
 #[test]

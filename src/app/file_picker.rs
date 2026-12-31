@@ -9,17 +9,16 @@ impl App {
     /// Open the picker over the files that pass the file-tree filters, with
     /// the diff's current file preselected when it is listed.
     pub fn enter_file_picker_mode(&mut self) {
-        let candidates: Vec<FilePickerCandidate> = self
+        let (candidates, paths): (Vec<(usize, String)>, Vec<PathBuf>) = self
             .diff_files
             .iter()
             .enumerate()
             .filter(|(_, file)| self.file_passes_filter(file))
-            .map(|(file_idx, file)| FilePickerCandidate {
-                file_idx,
-                path: file.display_path().clone(),
-                label: file.display_path().display().to_string(),
+            .map(|(idx, file)| {
+                let path = file.display_path();
+                ((idx, path.display().to_string()), path.clone())
             })
-            .collect();
+            .unzip();
         if candidates.is_empty() {
             self.set_warning("No files to pick");
             return;
@@ -27,10 +26,11 @@ impl App {
 
         let selected = candidates
             .iter()
-            .position(|candidate| candidate.file_idx == self.diff_state.current_file_idx)
+            .position(|(idx, _)| *idx == self.diff_state.current_file_idx)
             .unwrap_or(0);
         self.file_picker = FilePickerState {
             candidates,
+            paths,
             ..FilePickerState::default()
         };
         self.file_picker.select(selected);
@@ -51,9 +51,9 @@ impl App {
     /// uses the path itself, because names that are not UTF-8 can share one
     /// label.
     pub fn confirm_file_picker(&mut self) {
-        let target = self.file_picker.selected_candidate().cloned();
+        let target = self.file_picker.selected_file_path().cloned();
         self.exit_file_picker_mode();
-        let Some(FilePickerCandidate { path, label, .. }) = target else {
+        let Some(path) = target else {
             return;
         };
         let file_idx = self
@@ -65,7 +65,7 @@ impl App {
                 self.jump_to_file(file_idx);
                 self.focused_panel = FocusedPanel::Diff;
             }
-            None => self.set_warning(format!("{label} is no longer in the diff")),
+            None => self.set_warning(format!("{} is no longer in the diff", path.display())),
         }
     }
 
@@ -142,7 +142,7 @@ impl App {
             .file_picker
             .filtered_indices()
             .iter()
-            .position(|&(idx, _)| Some(self.file_picker.candidates[idx].file_idx) == previous)
+            .position(|&(idx, _)| Some(self.file_picker.candidates[idx].0) == previous)
             .unwrap_or(0);
         self.file_picker.select(position);
     }
@@ -150,7 +150,7 @@ impl App {
     /// `Enter` while the filter draft is open: jump to the selected match and
     /// close, like `Enter` outside the draft. With no match, stay open.
     pub fn submit_file_picker_filter(&mut self) {
-        if self.file_picker.selected_candidate().is_none() {
+        if self.file_picker.selected_path().is_none() {
             self.set_warning("No files match");
             return;
         }

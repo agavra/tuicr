@@ -314,37 +314,14 @@ impl App {
     /// The commit whose files the local diff on screen ends at, or `None` when
     /// it ends at the working tree.
     pub(in crate::app) fn ref_commit(&self) -> Option<&str> {
-        match &self.diff_source {
+        let revision = match &self.diff_source {
             DiffSource::CommitRange(commits) => {
-                // When the inline commit selector narrows to a subrange,
-                // review_commits is newest-first so index `start` is the
-                // newest selected commit — that's the snapshot to read from.
-                if let Some((start, _)) = self.commit_selection_range {
-                    self.review_commits
-                        .get(start)
-                        .map(|c| c.id.as_str())
-                        .or_else(|| commits.last().map(|s| s.as_str()))
-                } else {
-                    commits.last().map(|s| s.as_str())
-                }
+                self.narrowed_revision.as_ref().or_else(|| commits.last())
             }
-            // Narrowed to commits alone, the diff ends at the newest one
-            // selected. The staged and unstaged rows sit in front of every
-            // commit, so any of them in the range would be its first row.
-            DiffSource::StagedUnstagedAndCommits(_)
-                if Self::is_strict_commit_selection(
-                    self.commit_selection_range,
-                    self.review_commits.len(),
-                ) =>
-            {
-                let (start, _) = self.commit_selection_range?;
-                self.review_commits
-                    .get(start)
-                    .filter(|commit| !Self::is_special_commit(commit))
-                    .map(|commit| commit.id.as_str())
-            }
+            DiffSource::StagedUnstagedAndCommits(_) => self.narrowed_revision.as_ref(),
             _ => None,
-        }
+        };
+        revision.map(String::as_str)
     }
 
     pub(super) fn pr_context_revisions<'a>(

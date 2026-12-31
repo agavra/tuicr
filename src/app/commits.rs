@@ -1260,6 +1260,7 @@ impl App {
             self.revision_draft_paths(),
             self.theme.syntax_highlighter(),
         )?;
+        self.narrowed_revision = self.selected_narrowed_revision();
 
         // Register the files in the session. `r`, `R` and the comment path all
         // look a file up here, so a file reachable only through a narrowed

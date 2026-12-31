@@ -1563,6 +1563,12 @@ pub struct App {
     line_counts: annotations::LineCounts,
     /// Base/head of the range diff that has landed, if narrower than the PR.
     applied_pr_context: Option<(String, String)>,
+    /// Newest commit of the local diff on screen, if that diff is narrowed to
+    /// commits. The selection can move on while this diff stays: when a reload
+    /// fails, or once every commit was deselected.
+    narrowed_revision: Option<String>,
+    /// What the open submit's anchors were mapped against.
+    submit_basis: Option<submit::SubmitBasis>,
     /// Cached annotations describing what each rendered line represents
     pub line_annotations: Vec<AnnotatedLine>,
     navigation_index: NavigationIndex,
@@ -1763,8 +1769,33 @@ impl FileListState {
     }
 }
 
-/// The comment navigator scrolls and selects like the file list.
-pub type CommentNavigatorState = FileListState;
+#[derive(Default)]
+pub struct CommentNavigatorState {
+    pub list_state: ratatui::widgets::ListState,
+    pub scroll_x: usize,
+    pub viewport_width: usize,    // Set during render
+    pub viewport_height: usize,   // Set during render
+    pub max_content_width: usize, // Set during render
+}
+
+impl CommentNavigatorState {
+    pub fn selected(&self) -> usize {
+        self.list_state.selected().unwrap_or(0)
+    }
+
+    pub fn select(&mut self, index: usize) {
+        self.list_state.select(Some(index));
+    }
+
+    pub fn scroll_left(&mut self, cols: usize) {
+        self.scroll_x = self.scroll_x.saturating_sub(cols);
+    }
+
+    pub fn scroll_right(&mut self, cols: usize) {
+        let max_scroll_x = self.max_content_width.saturating_sub(self.viewport_width);
+        self.scroll_x = (self.scroll_x.saturating_add(cols)).min(max_scroll_x);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentNavigatorKey {
@@ -1989,27 +2020,20 @@ impl ThemePickerState {
 /// candidate's index plus its match positions, ranked best-first.
 type FilteredResults = Vec<(usize, Vec<usize>)>;
 
-/// One file listed in the `<leader>p` picker.
-#[derive(Debug, Clone)]
-pub struct FilePickerCandidate {
-    /// Absolute `diff_files` index when the picker opened.
-    pub file_idx: usize,
-    /// The file's identity. `label` is lossy, so two files can share one.
-    pub path: PathBuf,
-    /// Text shown and matched against the filter.
-    pub label: String,
-}
-
 /// `<leader>p` file picker state (`InputMode::FilePicker`).
 ///
-/// `candidates` are captured once when the picker opens, from the files that
-/// pass `App::file_passes_filter`. `draft` is the open `/` prompt, the same shape
+/// `candidates` pairs each listed file's absolute `diff_files` index with its
+/// display path, captured once when the picker opens from the files that pass
+/// `App::file_passes_filter`. `draft` is the open `/` prompt, the same shape
 /// as `ThemePickerState`'s, but it narrows the list as it is typed and its
 /// `Enter` jumps straight to the selected match, so there is no committed
 /// filter to keep.
 #[derive(Default)]
 pub struct FilePickerState {
-    pub candidates: Vec<FilePickerCandidate>,
+    pub candidates: Vec<(usize, String)>,
+    /// The path behind each of `candidates`. Names that are not UTF-8 can share
+    /// one display string, so only this says which file a row is.
+    paths: Vec<PathBuf>,
     pub draft: Option<String>,
     /// File highlighted when the draft opened, restored if it is discarded.
     pub file_before_draft: Option<usize>,
@@ -2065,10 +2089,9 @@ impl FilePickerState {
                 .candidates
                 .iter()
                 .enumerate()
-                .filter_map(|(idx, candidate)| {
+                .filter_map(|(idx, (_, path))| {
                     let mut indices = Vec::new();
-                    let haystack = Utf32Str::new(&candidate.label, &mut buf);
-                    atom.indices(haystack, &mut matcher, &mut indices)
+                    atom.indices(Utf32Str::new(path, &mut buf), &mut matcher, &mut indices)
                         .map(|score| {
                             let positions = indices.into_iter().map(|p| p as usize).collect();
                             (score, idx, positions)
@@ -2097,15 +2120,25 @@ impl FilePickerState {
     /// The absolute `diff_files` index of the highlighted row, if any rows
     /// are visible.
     pub fn selected_file_idx(&self) -> Option<usize> {
-        self.selected_candidate()
-            .map(|candidate| candidate.file_idx)
+        self.selected_candidate().map(|idx| self.candidates[idx].0)
     }
 
-    /// The highlighted file, if any rows are visible.
-    pub fn selected_candidate(&self) -> Option<&FilePickerCandidate> {
+    /// The display path of the highlighted row, if any rows are visible.
+    pub fn selected_path(&self) -> Option<&str> {
+        self.selected_candidate()
+            .map(|idx| self.candidates[idx].1.as_str())
+    }
+
+    /// The path of the highlighted row's file, if any rows are visible.
+    fn selected_file_path(&self) -> Option<&PathBuf> {
+        self.paths.get(self.selected_candidate()?)
+    }
+
+    fn selected_candidate(&self) -> Option<usize> {
         self.filtered_indices()
             .get(self.selected())
-            .and_then(|&(idx, _)| self.candidates.get(idx))
+            .map(|&(idx, _)| idx)
+            .filter(|&idx| idx < self.candidates.len())
     }
 }
 

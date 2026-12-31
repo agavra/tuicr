@@ -82,14 +82,14 @@ pub fn render_file_picker(frame: &mut Frame, app: &mut App) {
         let items: Vec<ListItem> = filtered
             .iter()
             .map(|&(candidate_idx, ref positions)| {
-                let candidate = &app.file_picker.candidates[candidate_idx];
+                let (file_idx, path) = &app.file_picker.candidates[candidate_idx];
                 let status = app
                     .diff_files
-                    .get(candidate.file_idx)
+                    .get(*file_idx)
                     .map(|file| file.status.as_char())
                     .unwrap_or(' ');
                 let (truncated, original_offset, truncated_content_offset) =
-                    truncate_path_with_offset(&candidate.label, path_width);
+                    truncate_path_with_offset(path, path_width);
 
                 let mut all_spans: Vec<Span> = vec![Span::styled(
                     format!("{status} "),

@@ -539,6 +539,7 @@ impl App {
 
     /// Forget the inline commit pane of the review being replaced.
     fn clear_commit_pane(&mut self) {
+        self.narrowed_revision = None;
         self.pr_commits.clear();
         self.pr_last_reviewed_commit_index = None;
         self.review_commits.clear();
@@ -567,6 +568,7 @@ impl App {
     ) -> Result<()> {
         self.pr_commits.clear();
         self.pr_last_reviewed_commit_index = None;
+        self.narrowed_revision = None;
         let draft_paths = self.revision_draft_paths();
         self.range_diff_files = Some(
             self.diff_files
@@ -1032,6 +1034,21 @@ impl App {
             != *diff_source
     }
 
+    /// The value of `narrowed_revision` for a diff just fetched for the current
+    /// selection.
+    pub(in crate::app) fn selected_narrowed_revision(&self) -> Option<String> {
+        let source = Self::narrowed_fetch_source(
+            &self.diff_source,
+            &self.review_commits,
+            self.commit_selection_range,
+        );
+        match source {
+            _ if source == self.diff_source => None,
+            DiffSource::CommitRange(ids) => ids.last().cloned(),
+            _ => None,
+        }
+    }
+
     /// Where the current commit selection lands in a rebuilt pane.
     ///
     /// Rebuilding renumbers `review_commits`, and `commit_selection_range`
@@ -1244,6 +1261,7 @@ impl App {
         }
 
         self.diff_files = diff_files;
+        self.narrowed_revision = self.selected_narrowed_revision();
         self.clear_expanded_gaps();
         // A reload can resolve the same change ID to a rewritten commit.
         self.invalidate_local_line_counts();
@@ -2173,7 +2191,7 @@ fn file_fingerprint(file: &DiffFile, staged_markers: bool) -> u64 {
 /// sorted by directory and a freshly fetched one is not (see
 /// `sort_files_by_directory`).
 /// Commit messages are synthetic and never returned by a VCS diff fetch.
-fn diff_files_fingerprint(files: &[DiffFile], staged_markers: bool) -> u64 {
+pub(in crate::app) fn diff_files_fingerprint(files: &[DiffFile], staged_markers: bool) -> u64 {
     let mut per_file: Vec<u64> = files
         .iter()
         .filter(|file| !file.is_commit_message)

@@ -699,6 +699,8 @@ impl App {
             file_line_count_cache: HashMap::new(),
             line_counts: Default::default(),
             applied_pr_context: None,
+            narrowed_revision: None,
+            submit_basis: None,
             line_annotations: Vec::new(),
             navigation_index: NavigationIndex::default(),
             cursor_tree_selection: None,

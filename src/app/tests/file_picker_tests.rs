@@ -127,7 +127,7 @@ fn listed(app: &App) -> Vec<String> {
     app.file_picker
         .filtered_indices()
         .into_iter()
-        .map(|(idx, _)| app.file_picker.candidates[idx].label.clone())
+        .map(|(idx, _)| app.file_picker.candidates[idx].1.clone())
         .collect()
 }
 
@@ -452,7 +452,7 @@ fn should_leave_out_files_hidden_by_the_include_and_exclude_filters() {
     );
     // Candidates keep absolute `diff_files` indices.
     assert_eq!(
-        app.file_picker.candidates[0].file_idx,
+        app.file_picker.candidates[0].0,
         index_of(&app, "src/main.rs")
     );
 }

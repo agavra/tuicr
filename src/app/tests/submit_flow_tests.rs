@@ -501,6 +501,66 @@ fn should_map_a_comment_on_a_file_only_in_the_selected_commit() {
     assert_eq!(state.commit_id, "deadbeef02");
 }
 
+/// A reload can land while the confirmation is open. Selection and diff then
+/// agree again, but the anchors belong to the diff it replaced.
+#[test]
+fn should_not_submit_anchors_of_a_diff_replaced_while_confirming() {
+    type Change = fn(&mut App);
+    let cases: [(&str, bool, Change); 6] = [
+        ("nothing changed", true, |_| {}),
+        ("reset to the whole PR", false, |app| {
+            app.commit_selection_range = Some((0, 2));
+            app.applied_pr_context = None;
+        }),
+        ("another range", false, |app| {
+            app.commit_selection_range = Some((2, 2));
+            app.applied_pr_context = app.pr_range_sha_pair();
+        }),
+        ("selection without its diff", false, |app| {
+            app.commit_selection_range = Some((0, 0));
+        }),
+        ("same revisions, other lines", false, |app| {
+            app.diff_files[0].hunks[0].new_start += 1;
+        }),
+        ("reviewed marks only", true, |app| {
+            app.session
+                .get_file_mut(&PathBuf::from("src/lib.rs"))
+                .unwrap()
+                .reviewed = true;
+        }),
+    ];
+    for (case, submits, change) in cases {
+        let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+        app.pr_commits = vec![
+            pr_commit("abcdef0123"),
+            pr_commit("deadbeef02"),
+            pr_commit("facecafe01"),
+        ];
+        app.commit_selection_range = Some((1, 1));
+        app.applied_pr_context = app.pr_range_sha_pair();
+        add_line_comment(
+            &mut app,
+            "src/lib.rs",
+            11,
+            line_comment(LineSide::New, Some(11), None),
+        );
+        app.start_submit(SubmitEvent::Comment);
+        assert_eq!(app.input_mode, InputMode::SubmitConfirm, "{case}");
+
+        change(&mut app);
+        app.confirm_submit();
+
+        assert_eq!(app.pr_submit_state.is_some(), submits, "{case}");
+        assert!(app.submit_state.is_none(), "{case}");
+        assert_eq!(app.input_mode, InputMode::Normal, "{case}");
+        let warned = app
+            .message
+            .as_ref()
+            .is_some_and(|m| m.content.contains("the diff changed"));
+        assert_eq!(warned, !submits, "{case}");
+    }
+}
+
 /// The forge has the review, but a session reopened from disk would offer the
 /// same comments again, so the failed save must not pass as plain success.
 #[test]
@@ -525,6 +585,74 @@ fn should_warn_when_the_submit_receipt_cannot_be_saved() {
         message.content
     );
     assert!(app.dirty, "quitting must still offer to save");
+}
+
+#[test]
+fn should_report_when_a_partial_receipt_cannot_be_saved() {
+    let reviews = TestReviewsDir::new();
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    let posted = line_comment(LineSide::New, Some(11), None);
+    let posted_id = posted.id.clone();
+    add_line_comment(&mut app, "src/lib.rs", 11, posted);
+    let not_a_dir = reviews._dir.path().join("file");
+    std::fs::write(&not_a_dir, "").unwrap();
+    crate::persistence::storage::set_test_reviews_dir(Some(not_a_dir));
+
+    fail_submit_with(
+        &mut app,
+        make_in_flight(SubmitEvent::Comment, &[posted_id.as_str()], "abcdef0123", 0),
+        SubmitReceipts {
+            body_posted: false,
+            comment_ids: vec![posted_id.clone()],
+        },
+    );
+
+    let message = app.message.as_ref().expect("a message");
+    assert_eq!(message.message_type, MessageType::Error);
+    assert!(message.content.contains("HTTP 500"), "{}", message.content);
+    assert!(
+        message.content.contains("could not be saved locally"),
+        "{}",
+        message.content
+    );
+    assert!(app.dirty, "quitting must still offer to save");
+}
+
+/// The receipt of a PR that is no longer open goes to that PR's own session.
+#[test]
+fn should_report_when_a_late_receipt_cannot_be_saved_to_its_own_session() {
+    for partial in [false, true] {
+        let reviews = TestReviewsDir::new();
+        let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+        let mut in_flight = make_in_flight(SubmitEvent::Comment, &["c1"], "OLD_HEAD", 0);
+        in_flight.pr_head_sha = "OLD_HEAD".to_string();
+        let not_a_dir = reviews._dir.path().join("file");
+        std::fs::write(&not_a_dir, "").unwrap();
+        crate::persistence::storage::set_test_reviews_dir(Some(not_a_dir));
+
+        if partial {
+            let receipts = SubmitReceipts {
+                body_posted: false,
+                comment_ids: vec!["c1".to_string()],
+            };
+            fail_submit_with(&mut app, in_flight, receipts);
+        } else {
+            deliver_submit_result(&mut app, in_flight, 42);
+        }
+
+        let message = app.message.as_ref().expect("a message");
+        assert_eq!(
+            message.message_type,
+            MessageType::Error,
+            "partial={partial}"
+        );
+        assert!(
+            message.content.contains("agavra/tuicr#125")
+                && message.content.contains("could not be saved"),
+            "{}",
+            message.content
+        );
+    }
 }
 
 /// The previous diff stays on screen while a range loads, after its fetch
