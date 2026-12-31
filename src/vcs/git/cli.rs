@@ -22,12 +22,13 @@ use crate::vcs::{
     VcsBackend, VcsChangeStatus, VcsInfo, WorkingCopyModel,
 };
 use crate::vcs::{
-    container_file_paths, enhance_with_full_file_highlight, slice_context_lines, tabify,
+    container_file_paths, enhance_with_full_file_highlight, path_from_line_output,
+    slice_context_lines, tabify,
 };
 
 use super::repository::summary_and_body;
 use super::{
-    GitRepoMode, RevisionExpression, git_bool_config_enabled, git_command_error,
+    GitRepoMode, RevisionExpression, git_bool_config_enabled, git_command_error, git_config_entry,
     git_fsmonitor_config_enabled, run_git_command,
 };
 
@@ -63,8 +64,9 @@ impl GitCliBackend {
         whitespace_mode: DiffWhitespaceMode,
         include_untracked: bool,
     ) -> Result<Self> {
-        let root_path =
-            PathBuf::from(run_git_command(cwd, &["rev-parse", "--show-toplevel"])?.trim());
+        let root_path = path_from_line_output(
+            run_git_command(cwd, &["rev-parse", "--show-toplevel"])?.as_bytes(),
+        );
         let repo_mode = GitRepoMode::detect(&root_path)?;
         let head_commit = run_git_command(&root_path, &["rev-parse", "HEAD"])
             .map(|head| head.trim().to_string())
@@ -144,6 +146,9 @@ impl GitCliBackend {
         // headers remain display-only and may follow any user quoting/prefix
         // configuration without affecting file identity.
         args.insert(1, "--no-color".to_string());
+        // Hunks must show the file itself: comments and gap expansion use its
+        // line numbers.
+        args.insert(1, "--no-textconv".to_string());
         args.insert(1, "-z".to_string());
         args.insert(1, "--raw".to_string());
         args.insert(1, "--patch".to_string());
@@ -505,8 +510,8 @@ impl VcsBackend for GitCliBackend {
     fn stage_file(&self, path: &Path) -> Result<()> {
         let output = Command::new("git")
             .current_dir(&self.root_path)
-            .arg("add")
-            .arg("--")
+            // A name such as `[id].tsx` must not match other files.
+            .args(["--literal-pathspecs", "add", "--"])
             .arg(path)
             .output()
             .map_err(|e| TuicrError::VcsCommand(format!("Failed to run git: {e}")))?;
@@ -545,16 +550,11 @@ fn parse_git_runtime_flags(output: &str) -> (bool, bool) {
     let mut many_files = false;
 
     for line in output.lines() {
-        let mut parts = line.splitn(2, char::is_whitespace);
-        let Some(key) = parts.next() else {
-            continue;
-        };
-        let raw_value = parts.next().unwrap_or_default();
-
+        let (key, value) = git_config_entry(line);
         match key {
-            "core.untrackedcache" => untracked_cache = Some(git_bool_config_enabled(raw_value)),
-            "core.fsmonitor" => fsmonitor = git_fsmonitor_config_enabled(raw_value),
-            "feature.manyfiles" => many_files = git_bool_config_enabled(raw_value),
+            "core.untrackedcache" => untracked_cache = Some(git_bool_config_enabled(value)),
+            "core.fsmonitor" => fsmonitor = git_fsmonitor_config_enabled(value),
+            "feature.manyfiles" => many_files = git_bool_config_enabled(value),
             _ => {}
         }
     }
@@ -683,6 +683,7 @@ fn has_untracked_changes(workdir: &Path, pathspecs: &[String]) -> Result<bool> {
         "--exclude-standard",
         "-z",
         "--directory",
+        "--no-empty-directory",
     ];
     if !pathspecs.is_empty() {
         args.push("--");
@@ -877,9 +878,9 @@ fn append_untracked_cli_diffs(workdir: &Path, files: &mut Vec<DiffFile>) -> Resu
     Ok(files.len().saturating_sub(previous_len))
 }
 
-fn is_git_config_true(workdir: &Path, key: &str) -> bool {
+pub(super) fn is_git_config_true(workdir: &Path, key: &str) -> bool {
     run_git_command(workdir, &["config", "--bool", "--get", key])
-        .is_ok_and(|value| git_bool_config_enabled(&value))
+        .is_ok_and(|value| value.trim() == "true")
 }
 
 fn sparse_checkout_untracked_pathspecs(workdir: &Path) -> Result<Vec<String>> {
@@ -1185,8 +1186,8 @@ fn git_source_content_cache(
 }
 
 /// Read many `<rev>:<path>` object specs with one `git cat-file --batch`
-/// process, keyed by the caller's key. Missing objects and non-blobs are left
-/// out of the map.
+/// process, keyed by the caller's key. Missing objects, non-blobs and specs
+/// the line-based protocol cannot carry are left out of the map.
 pub(crate) fn read_git_objects<K: Eq + std::hash::Hash>(
     workdir: &Path,
     requests: Vec<(K, String)>,
@@ -1207,9 +1208,12 @@ pub(crate) fn read_git_objects_without_lazy_fetch<K: Eq + std::hash::Hash>(
 
 fn read_git_objects_with_lazy_fetch<K: Eq + std::hash::Hash>(
     workdir: &Path,
-    requests: Vec<(K, String)>,
+    mut requests: Vec<(K, String)>,
     allow_lazy_fetch: bool,
 ) -> Result<HashMap<K, String>> {
+    // Git reads one spec per line. A path holding a newline would be answered
+    // twice, and every later key would get the content of the one before it.
+    requests.retain(|(_, spec)| !spec.contains('\n'));
     if requests.is_empty() {
         return Ok(HashMap::new());
     }
@@ -1534,6 +1538,107 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_batch_keys_aligned_past_a_path_with_a_newline() {
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let root = temp_dir.path();
+        git(root, &["init", "--quiet"]);
+        fs::write(root.join("a.txt"), "a\n").expect("write file");
+        fs::write(root.join("b.txt"), "b\n").expect("write file");
+        git(root, &["add", "a.txt", "b.txt"]);
+
+        let requests = vec![
+            ("newline", ":0:a.txt\n:0:a.txt".to_string()),
+            ("a", ":0:a.txt".to_string()),
+            ("b", ":0:b.txt".to_string()),
+        ];
+        let objects = read_git_objects(root, requests).expect("read objects");
+
+        assert_eq!(objects.get("newline"), None);
+        assert_eq!(objects["a"], "a\n");
+        assert_eq!(objects["b"], "b\n");
+    }
+
+    #[test]
+    fn should_stage_a_name_with_glob_characters_literally() {
+        let (temp_dir, backend, _repo, _ids) = setup_standard_parity_repo();
+        let root = temp_dir.path();
+        git(root, &["reset", "--quiet", "--hard"]);
+        write_file(root, "f[1].txt", "reviewed\n");
+        write_file(root, "f1.txt", "not reviewed\n");
+
+        backend.stage_file(Path::new("f[1].txt")).expect("stage");
+
+        assert_eq!(
+            backend.list_changed_paths(ChangeKind::Staged).unwrap(),
+            [PathBuf::from("f[1].txt")]
+        );
+    }
+
+    #[test]
+    fn should_not_apply_textconv_filters() {
+        let (temp_dir, backend, _repo, _ids) = setup_standard_parity_repo();
+        let root = temp_dir.path();
+        git(root, &["reset", "--quiet", "--hard"]);
+        write_file(root, ".gitattributes", "*.txt diff=shout\n");
+        write_file(root, "shout.sh", "echo CONVERTED\ntr a-z A-Z < \"$1\"\n");
+        git(root, &["config", "diff.shout.textconv", "sh ./shout.sh"]);
+        write_file(root, "modified.txt", "edited\n");
+
+        let added = |hunks: &[DiffHunk]| {
+            hunks
+                .iter()
+                .flat_map(|hunk| &hunk.lines)
+                .filter(|line| line.origin == LineOrigin::Addition)
+                .map(|line| (line.new_lineno, line.content.clone()))
+                .collect::<Vec<_>>()
+        };
+        let files = backend
+            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .expect("diff");
+        let file = files
+            .iter()
+            .find(|file| file.display_path() == Path::new("modified.txt"))
+            .expect("modified.txt is in the diff");
+        assert_eq!(added(&file.hunks), [(Some(1), "edited".to_string())]);
+
+        // The same builder serves the forge backends' local diffs.
+        let patches =
+            crate::vcs::git::raw::run_git_diff(root, &["HEAD", "--", "modified.txt"]).unwrap();
+        let files = diff_parser::parse_file_patches(patches).unwrap();
+        assert_eq!(added(&files[0].hunks), [(Some(1), "edited".to_string())]);
+    }
+
+    #[test]
+    fn should_not_report_an_empty_untracked_directory_as_a_change() {
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let root = temp_dir.path();
+        git(root, &["init", "--quiet"]);
+        fs::create_dir(root.join("empty")).unwrap();
+        assert!(!has_untracked_changes(root, &[]).unwrap());
+
+        write_file(root, "empty/new.txt", "new\n");
+        assert!(has_untracked_changes(root, &[]).unwrap());
+    }
+
+    // Windows drops trailing spaces from directory names.
+    #[cfg(unix)]
+    #[test]
+    fn should_open_a_repository_whose_directory_ends_in_a_space() {
+        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+        let root = temp_dir.path().join("repo ");
+        fs::create_dir(&root).unwrap();
+        git(&root, &["init", "--quiet"]);
+
+        let backend = GitCliBackend::discover_from(&root, DiffWhitespaceMode::Normal, true)
+            .expect("discover");
+
+        assert_eq!(
+            backend.info().root_path.canonicalize().unwrap(),
+            root.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
     fn git_log_format_respects_mailmap() {
         // given a commit authored as "Raw Author <raw@example.test>" and a
         // worktree `.mailmap` rewriting that identity to "Mapped <mapped@example.invalid>"
@@ -1773,6 +1878,18 @@ mod tests {
         assert_eq!(
             parse_git_runtime_flags("feature.manyfiles true\ncore.untrackedcache keep\n"),
             (false, false)
+        );
+    }
+
+    #[test]
+    fn reads_runtime_flags_without_a_value_or_with_other_casing() {
+        assert_eq!(
+            parse_git_runtime_flags("core.untrackedcache\ncore.fsmonitor\n"),
+            (true, true)
+        );
+        assert_eq!(
+            parse_git_runtime_flags("core.untrackedcache Yes\ncore.fsmonitor False\n"),
+            (true, false)
         );
     }
 

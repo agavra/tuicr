@@ -94,6 +94,7 @@ fn run_git_diff_with_lazy_fetch(
             "diff",
             "--no-color",
             "--no-ext-diff",
+            "--no-textconv",
             "--raw",
             "-z",
             "--patch",

@@ -119,7 +119,7 @@ impl FileBackend {
             (root, vec![(canonical, metadata.len())], FileMode::Single)
         } else if metadata.is_dir() {
             let files = collect_files(&canonical);
-            if !contains_text_file(&files) {
+            if !contains_text_file(&canonical, &files) {
                 return Err(TuicrError::NoChanges);
             }
             (canonical, files, FileMode::Directory)
@@ -187,7 +187,7 @@ impl FileBackend {
 
         files.sort();
 
-        if !contains_text_file(&files) {
+        if !contains_text_file(&canonical_or_self(&root), &files) {
             return Err(TuicrError::NoChanges);
         }
 
@@ -364,6 +364,7 @@ impl FileBackend {
             .min(self.files.len());
         let next = AtomicUsize::new(0);
         let excluded = self.excluded.get();
+        let root = canonical_or_self(&self.info.root_path);
         let work = || {
             let mut loaded = Vec::new();
             let mut unopened = Vec::new();
@@ -375,7 +376,7 @@ impl FileBackend {
                 if excluded.is_some_and(|excluded| excluded.contains(&index)) {
                     continue;
                 }
-                let Some(opened) = open_text_file(path) else {
+                let Some(opened) = open_text_file(&root, path) else {
                     unopened.push(index);
                     continue;
                 };
@@ -412,25 +413,41 @@ impl FileBackend {
 }
 
 impl FileBackend {
-    /// Resolve `file_path` under `root_path` without following symlinks and
-    /// ensuring the canonical target remains inside `root_path`.
     fn resolve_confined_file(&self, file_path: &Path) -> Option<PathBuf> {
-        let joined = self.info.root_path.join(file_path);
-        if !std::fs::symlink_metadata(&joined)
-            .ok()?
-            .file_type()
-            .is_file()
-        {
-            return None;
-        }
-        let canonical = std::fs::canonicalize(&joined).ok()?;
-        let canonical_root = std::fs::canonicalize(&self.info.root_path)
-            .unwrap_or_else(|_| self.info.root_path.clone());
-        if !canonical.starts_with(&canonical_root) {
-            return None;
-        }
-        Some(canonical)
+        let root = &self.info.root_path;
+        confined_file(&canonical_or_self(root), &root.join(file_path))
     }
+}
+
+fn canonical_or_self(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The canonical path of the regular file `path`, or `None` when it is
+/// anything else, such as a symlink, or lies outside `canonical_root`.
+fn confined_file(canonical_root: &Path, path: &Path) -> Option<PathBuf> {
+    if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let canonical = path.canonicalize().ok()?;
+    canonical.starts_with(canonical_root).then_some(canonical)
+}
+
+/// Open the regular file `path` for reading, under the same rules as
+/// [`confined_file`]. The path was listed earlier, so by now a symlink or a FIFO
+/// may have taken its place, even between the check and the open.
+fn open_confined_file(canonical_root: &Path, path: &Path) -> Option<File> {
+    let canonical = confined_file(canonical_root, path)?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Opening a FIFO without `O_NONBLOCK` waits for a writer.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let handle = options.open(canonical).ok()?;
+    handle.metadata().ok()?.is_file().then_some(handle)
 }
 
 impl VcsBackend for FileBackend {
@@ -538,10 +555,10 @@ fn collect_files(root: &Path) -> Vec<(PathBuf, u64)> {
     files
 }
 
-/// Open `path` and read its sniff window. `None` when the file is binary or
-/// unreadable.
-fn open_text_file(path: &Path) -> Option<OpenedFile> {
-    let handle = File::open(path).ok()?;
+/// Open `path` and read its sniff window. `None` when the file is binary,
+/// unreadable or no longer a regular file under `canonical_root`.
+fn open_text_file(canonical_root: &Path, path: &Path) -> Option<OpenedFile> {
+    let handle = open_confined_file(canonical_root, path)?;
     let metadata = handle.metadata().ok();
     let mut head = Vec::new();
     (&handle)
@@ -556,8 +573,10 @@ fn open_text_file(path: &Path) -> Option<OpenedFile> {
 }
 
 /// Whether there is anything to review, stopping at the first text file.
-fn contains_text_file(files: &[(PathBuf, u64)]) -> bool {
-    files.iter().any(|(path, _)| open_text_file(path).is_some())
+fn contains_text_file(canonical_root: &Path, files: &[(PathBuf, u64)]) -> bool {
+    files
+        .iter()
+        .any(|(path, _)| open_text_file(canonical_root, path).is_some())
 }
 
 #[cfg(test)]
@@ -1146,6 +1165,41 @@ mod tests {
         assert_eq!(names(&diffs), ["a.bin"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn should_not_follow_files_replaced_after_discovery() {
+        use std::os::unix::fs::symlink;
+
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("b.txt"), "secret\n").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt", "sub/b.txt"] {
+            fs::write(root.join(name), "text\n").unwrap();
+        }
+        let backend = FileBackend::new(root.to_str().unwrap()).unwrap();
+        assert_eq!(
+            backend.get_working_tree_diff(&highlighter()).unwrap().len(),
+            4
+        );
+
+        // a symlink, a FIFO without a writer, and a symlinked parent directory
+        fs::remove_file(root.join("b.txt")).unwrap();
+        symlink(outside.path().join("b.txt"), root.join("b.txt")).unwrap();
+        fs::remove_file(root.join("c.txt")).unwrap();
+        let fifo = std::process::Command::new("mkfifo")
+            .arg(root.join("c.txt"))
+            .status()
+            .unwrap();
+        assert!(fifo.success());
+        fs::remove_dir_all(root.join("sub")).unwrap();
+        symlink(outside.path(), root.join("sub")).unwrap();
+
+        let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
+        assert_eq!(names(&diffs), ["a.txt"]);
+    }
+
     // ---------- Property test for open_text_file ----------
 
     #[test]
@@ -1156,7 +1210,7 @@ mod tests {
             let text = dir.path().join(format!("text-{trial}.bin"));
             fs::write(&text, vec![b'a'; trial]).unwrap();
             assert!(
-                open_text_file(&text).is_some(),
+                open_text_file(&canonical_or_self(dir.path()), &text).is_some(),
                 "no-null content of length {trial} must be classified text (got binary)"
             );
         }
@@ -1169,7 +1223,7 @@ mod tests {
             content[null_at] = 0;
             fs::write(&bin, &content).unwrap();
             assert!(
-                open_text_file(&bin).is_none(),
+                open_text_file(&canonical_or_self(dir.path()), &bin).is_none(),
                 "null at offset {null_at} must classify as binary"
             );
         }
@@ -1181,7 +1235,7 @@ mod tests {
         content[BINARY_SNIFF_BYTES + 5] = 0;
         fs::write(&bin_after, &content).unwrap();
         assert!(
-            open_text_file(&bin_after).is_some(),
+            open_text_file(&canonical_or_self(dir.path()), &bin_after).is_some(),
             "null past the {BINARY_SNIFF_BYTES}-byte sniff window must NOT be detected"
         );
     }

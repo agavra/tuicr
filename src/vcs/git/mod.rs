@@ -129,15 +129,10 @@ impl GitRepoMode {
         let mut sparse_index = false;
 
         for line in output.lines() {
-            let mut parts = line.splitn(2, char::is_whitespace);
-            let Some(key) = parts.next() else {
-                continue;
-            };
-            let raw_value = parts.next().unwrap_or_default();
-
+            let (key, value) = git_config_entry(line);
             match key {
-                "core.sparsecheckout" => sparse_checkout = git_bool_config_enabled(raw_value),
-                "index.sparse" => sparse_index = git_bool_config_enabled(raw_value),
+                "core.sparsecheckout" => sparse_checkout = git_bool_config_enabled(value),
+                "index.sparse" => sparse_index = git_bool_config_enabled(value),
                 _ => {}
             }
         }
@@ -287,11 +282,12 @@ pub(super) fn git_command_error(error: CommandOutputError) -> TuicrError {
 /// without launching `git`, so change them together.
 fn config_requires_cli(config: &git2::Config) -> bool {
     let value = |key: &str| config.get_string(key).unwrap_or_default();
+    let enabled = |key: &str| config.get_bool(key).unwrap_or(false);
     value("extensions.refStorage").eq_ignore_ascii_case("reftable")
         || value("extensions.objectFormat").eq_ignore_ascii_case("sha256")
-        || git_bool_config_enabled(&value("core.splitIndex"))
-        || git_bool_config_enabled(&value("core.sparseCheckout"))
-        || git_bool_config_enabled(&value("index.sparse"))
+        || enabled("core.splitIndex")
+        || enabled("core.sparseCheckout")
+        || enabled("index.sparse")
 }
 
 /// Return whether the environment changes where `git` reads config (`GIT_CONFIG*`)
@@ -304,14 +300,34 @@ fn env_changes_git_config(mut names: impl Iterator<Item = std::ffi::OsString>) -
     })
 }
 
-fn git_bool_config_enabled(value: &str) -> bool {
-    matches!(value.trim(), "true" | "1" | "yes" | "on")
+/// Split a `git config --get-regexp` line into its key and value. A key
+/// written without `=` prints alone and has no value.
+fn git_config_entry(line: &str) -> (&str, Option<&str>) {
+    line.split_once(' ')
+        .map_or((line, None), |(key, value)| (key, Some(value)))
 }
 
-fn git_fsmonitor_config_enabled(value: &str) -> bool {
-    let value = value.trim();
-    git_bool_config_enabled(value)
-        || (!value.is_empty() && !matches!(value, "false" | "0" | "no" | "off"))
+/// Read a boolean the way Git does: a key without a value is true, words are
+/// case-insensitive, and any integer but zero is true.
+fn git_bool_config_enabled(value: Option<&str>) -> bool {
+    let Some(value) = value.map(str::trim) else {
+        return true;
+    };
+    ["true", "yes", "on"]
+        .iter()
+        .any(|word| value.eq_ignore_ascii_case(word))
+        || value.parse::<i64>().is_ok_and(|number| number != 0)
+}
+
+/// `core.fsmonitor` is a boolean or the path of a hook.
+fn git_fsmonitor_config_enabled(value: Option<&str>) -> bool {
+    let Some(value) = value.map(str::trim) else {
+        return true;
+    };
+    !value.is_empty()
+        && !["false", "no", "off", "0"]
+            .iter()
+            .any(|word| value.eq_ignore_ascii_case(word))
 }
 
 fn uses_sha256(cwd: &Path) -> bool {
@@ -327,10 +343,7 @@ fn uses_reftable(cwd: &Path) -> bool {
 }
 
 fn uses_split_index(cwd: &Path) -> bool {
-    run_git_command(cwd, &["config", "--get", "core.splitIndex"])
-        .ok()
-        .map(|v| git_bool_config_enabled(&v))
-        .unwrap_or(false)
+    cli::is_git_config_true(cwd, "core.splitIndex")
 }
 
 impl VcsBackend for GitBackend {
@@ -643,6 +656,57 @@ mod tests {
             GitRepoMode::from_config("core.sparsecheckout true\nindex.sparse true\n"),
             GitRepoMode::SparseIndex
         );
+    }
+
+    #[test]
+    fn reads_config_booleans_like_git() {
+        for enabled in [
+            None,
+            Some("true"),
+            Some("True"),
+            Some("YES"),
+            Some("on"),
+            Some("2"),
+        ] {
+            assert!(git_bool_config_enabled(enabled), "{enabled:?}");
+        }
+        for disabled in ["", "false", "No", "OFF", "0", "keep"] {
+            assert!(!git_bool_config_enabled(Some(disabled)), "{disabled:?}");
+        }
+        assert_eq!(
+            GitRepoMode::from_config("core.sparsecheckout True\n"),
+            GitRepoMode::SparseCheckout
+        );
+        assert_eq!(
+            GitRepoMode::from_config("core.sparsecheckout\nindex.sparse\n"),
+            GitRepoMode::SparseIndex
+        );
+    }
+
+    #[test]
+    fn routes_split_index_repo_to_cli_for_any_spelling_of_true() {
+        for line in ["splitIndex", "splitIndex = TRUE"] {
+            let temp_dir = tempdir().expect("failed to create temp dir");
+            let root = temp_dir.path();
+            setup_standard_repo(root);
+            let config = root.join(".git/config");
+            let text = fs::read_to_string(&config).unwrap();
+            fs::write(&config, format!("{text}[core]\n\t{line}\n")).unwrap();
+
+            for env_changes_config in [false, true] {
+                let backend = GitBackend::discover_with(
+                    root,
+                    GitBackendPreference::Libgit2,
+                    VcsDiffOptions::default(),
+                    env_changes_config,
+                )
+                .expect("failed to discover backend");
+                assert!(
+                    matches!(backend, GitBackend::Cli(_)),
+                    "`{line}`, env_changes_config: {env_changes_config}"
+                );
+            }
+        }
     }
 
     #[test]

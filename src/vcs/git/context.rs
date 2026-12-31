@@ -63,9 +63,7 @@ fn fetch_blob_content(repo: &Repository, file_path: &Path) -> Result<String> {
     let head = repo.head()?.peel_to_tree()?;
     let entry = head.get_path(file_path)?;
     let blob = repo.find_blob(entry.id())?;
-    let content = std::str::from_utf8(blob.content())
-        .map_err(|e| TuicrError::CorruptedSession(format!("Invalid UTF-8 in file: {e}")))?;
-    Ok(content.to_string())
+    Ok(String::from_utf8_lossy(blob.content()).into_owned())
 }
 
 /// Fetch content from an arbitrary commit's tree.
@@ -78,9 +76,7 @@ fn fetch_commit_blob_content(
     let tree = obj.peel_to_tree()?;
     let entry = tree.get_path(file_path)?;
     let blob = repo.find_blob(entry.id())?;
-    let content = std::str::from_utf8(blob.content())
-        .map_err(|e| TuicrError::CorruptedSession(format!("Invalid UTF-8 in file: {e}")))?;
-    Ok(content.to_string())
+    Ok(String::from_utf8_lossy(blob.content()).into_owned())
 }
 
 #[cfg(test)]
@@ -109,5 +105,29 @@ mod tests {
                 .is_err(),
             "fetch_context_lines must not follow symlinks"
         );
+    }
+
+    #[test]
+    fn should_read_committed_files_that_are_not_utf8() {
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(repo_dir.path()).unwrap();
+        std::fs::write(repo_dir.path().join("latin.txt"), b"caf\xe9\nend\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("latin.txt")).unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let author = git2::Signature::now("t", "t@example.com").unwrap();
+        repo.commit(Some("HEAD"), &author, &author, "add", &tree, &[])
+            .unwrap();
+
+        for (status, commit) in [
+            (FileStatus::Modified, Some("HEAD")),
+            (FileStatus::Deleted, None),
+        ] {
+            let path = Path::new("latin.txt");
+            let lines = fetch_context_lines(&repo, path, status, commit, 1, 2).unwrap();
+            let text: Vec<&str> = lines.iter().map(|line| line.content.as_str()).collect();
+            assert_eq!(text, ["caf\u{fffd}", "end"]);
+            assert_eq!(file_line_count(&repo, path, status, commit).unwrap(), 2);
+        }
     }
 }

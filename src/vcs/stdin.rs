@@ -38,11 +38,11 @@ fn repo_root() -> Result<PathBuf> {
         .output();
     match output {
         Ok(o) if o.status.success() => {
-            let root = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            Ok(if root.is_empty() {
+            let root = super::path_from_line_output(&o.stdout);
+            Ok(if root.as_os_str().is_empty() {
                 cwd
             } else {
-                PathBuf::from(root)
+                root
             })
         }
         _ => Ok(cwd),
@@ -118,10 +118,11 @@ pub(crate) fn split_git_diff(text: &str) -> Vec<FilePatch> {
     chunks.iter().filter_map(|c| parse_chunk(c)).collect()
 }
 
+/// Decode a path as Git prints it. Git quotes neither leading nor trailing
+/// spaces, so they belong to the name.
 fn unquote_git_path(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
-        return PathBuf::from(trimmed);
+    let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return PathBuf::from(raw);
     };
 
     let mut bytes = Vec::with_capacity(inner.len());
@@ -182,14 +183,14 @@ fn is_vcs_prefix(prefix: &str) -> bool {
 }
 
 fn strip_vcs_prefix(path: PathBuf) -> PathBuf {
-    let Some(s) = path.to_str() else {
-        return path;
-    };
-    if let Some((prefix, rest)) = s.split_once('/')
-        && is_vcs_prefix(prefix)
-        && !rest.is_empty()
-    {
-        return PathBuf::from(rest);
+    let mut components = path.components();
+    let has_prefix = components
+        .next()
+        .and_then(|first| first.as_os_str().to_str())
+        .is_some_and(is_vcs_prefix);
+    let rest = components.as_path();
+    if has_prefix && !rest.as_os_str().is_empty() {
+        return rest.to_path_buf();
     }
     path
 }
@@ -204,6 +205,13 @@ fn parse_header_path(raw: &str, strip_prefix: bool) -> Option<PathBuf> {
     } else {
         unquoted
     })
+}
+
+/// Parse the path of a `---` or `+++` line. Git ends the line with a tab when
+/// the name holds a space, and quotes a name that holds a tab itself.
+fn parse_file_line_path(raw: &str, strip_prefix: bool) -> Option<PathBuf> {
+    let path = raw.split_once('\t').map_or(raw, |(path, _)| path);
+    parse_header_path(path, strip_prefix)
 }
 
 fn take_git_header_token<'a>(input: &mut &'a str) -> Option<&'a str> {
@@ -298,7 +306,7 @@ fn parse_header_tokens(rest: &str) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn parse_diff_git_header(line: &str) -> Option<(PathBuf, PathBuf)> {
-    let rest = line.strip_prefix("diff --git ")?.trim_end();
+    let rest = line.strip_prefix("diff --git ")?;
     if rest.starts_with('"') {
         return parse_header_tokens(rest);
     }
@@ -321,18 +329,17 @@ fn parse_binary_files_paths(
 
     while let Some(rel_idx) = paths_part[search_from..].find(sep) {
         let idx = search_from + rel_idx;
-        let candidate_right = &paths_part[idx + sep.len()..];
-        let trimmed_right = candidate_right.trim_start();
-        if trimmed_right.starts_with("/dev/null")
-            || trimmed_right.starts_with('"')
+        let right = &paths_part[idx + sep.len()..];
+        if right.starts_with("/dev/null")
+            || right.starts_with('"')
             || ["a/", "b/", "i/", "w/", "c/", "o/"]
                 .iter()
-                .any(|p| trimmed_right.starts_with(p))
+                .any(|p| right.starts_with(p))
         {
             let left = &paths_part[..idx];
             return Some((
                 parse_header_path(left, strip_prefix),
-                parse_header_path(candidate_right, strip_prefix),
+                parse_header_path(right, strip_prefix),
             ));
         }
         search_from = idx + sep.len();
@@ -352,6 +359,13 @@ fn parse_chunk(chunk: &str) -> Option<FilePatch> {
     let strip_prefix = header_paths
         .as_ref()
         .is_some_and(|(old_path, new_path)| old_path != new_path);
+    let header_paths = header_paths.map(|(old_path, new_path)| {
+        if strip_prefix {
+            (strip_vcs_prefix(old_path), strip_vcs_prefix(new_path))
+        } else {
+            (old_path, new_path)
+        }
+    });
 
     let mut old: Option<PathBuf> = None;
     let mut new: Option<PathBuf> = None;
@@ -367,11 +381,11 @@ fn parse_chunk(chunk: &str) -> Option<FilePatch> {
         }
         if let Some(p) = line.strip_prefix("--- ") {
             if !explicit_rename_paths {
-                old = parse_header_path(p, strip_prefix);
+                old = parse_file_line_path(p, strip_prefix);
             }
         } else if let Some(p) = line.strip_prefix("+++ ") {
             if !explicit_rename_paths {
-                new = parse_header_path(p, strip_prefix);
+                new = parse_file_line_path(p, strip_prefix);
             }
         } else if line.starts_with("new file mode") {
             status = FileStatus::Added;
@@ -397,7 +411,13 @@ fn parse_chunk(chunk: &str) -> Option<FilePatch> {
         }
     }
 
-    if let Some((bin_old, bin_new)) = binary_paths {
+    // A header naming one file twice has a single reading. The `Binary files`
+    // line does not when the name itself holds ` and b/`, so it only decides
+    // for a header that could not be paired.
+    let header_is_paired = header_paths
+        .as_ref()
+        .is_some_and(|(old_path, new_path)| old_path == new_path);
+    if !header_is_paired && let Some((bin_old, bin_new)) = binary_paths {
         old = old.or(bin_old);
         new = new.or(bin_new);
     }
@@ -405,11 +425,6 @@ fn parse_chunk(chunk: &str) -> Option<FilePatch> {
     if (old.is_none() || new.is_none())
         && let Some((hdr_old, hdr_new)) = header_paths
     {
-        let (hdr_old, hdr_new) = if strip_prefix {
-            (strip_vcs_prefix(hdr_old), strip_vcs_prefix(hdr_new))
-        } else {
-            (hdr_old, hdr_new)
-        };
         old = old.or(Some(hdr_old));
         new = new.or(Some(hdr_new));
     }
@@ -709,5 +724,78 @@ index 1111111..2222222 100644
 
         assert_eq!(files[5].old_path.as_deref(), Some(Path::new("t/foo.sh")));
         assert_eq!(files[5].new_path.as_deref(), Some(Path::new("t/foo.sh")));
+    }
+
+    fn paths(diff: &str) -> Vec<(Option<PathBuf>, Option<PathBuf>)> {
+        split_git_diff(diff)
+            .into_iter()
+            .map(|patch| (patch.old_path, patch.new_path))
+            .collect()
+    }
+
+    fn same(name: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+        (Some(name.into()), Some(name.into()))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strips_prefixes_from_paths_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let diff = r#"diff --git "a/d/\377.txt" "b/d/\377.txt"
+--- "a/d/\377.txt"
++++ "b/d/\377.txt"
+@@ -1 +1 @@
+-old
++new
+diff --git "a/\377.bin" "b/\377.bin"
+Binary files "a/\377.bin" and "b/\377.bin" differ
+"#;
+        let path = |bytes| Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)));
+
+        assert_eq!(
+            paths(diff),
+            [
+                (path(b"d/\xff.txt"), path(b"d/\xff.txt")),
+                (path(b"\xff.bin"), path(b"\xff.bin")),
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_leading_and_trailing_spaces_of_names() {
+        let diff = "diff --git a/trail  b/trail \n--- a/trail \t\n+++ b/trail \t\n@@ -1 +1 @@\n-old\n+new\n\
+                    diff --git a/mode  b/mode \nold mode 100644\nnew mode 100755\n\
+                    diff --git  lead   lead \n---  lead \t\n+++  lead \t\n@@ -1 +1 @@\n-old\n+new\n\
+                    diff --git a/ from b/to \nsimilarity index 100%\nrename from  from\nrename to to \n";
+
+        assert_eq!(
+            paths(diff),
+            [
+                same("trail "),
+                same("mode "),
+                same(" lead "),
+                (Some(" from".into()), Some("to ".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_binary_paths_that_contain_the_separator() {
+        let name = "plan and b/note.bin";
+        let diff = format!(
+            "diff --git a/{name} b/{name}\nindex 1..2 100644\nBinary files a/{name} and b/{name} differ\n\
+             diff --git a/{name} b/{name}\nnew file mode 100644\nBinary files /dev/null and b/{name} differ\n\
+             diff --git a/{name} b/{name}\ndeleted file mode 100644\nBinary files a/{name} and /dev/null differ\n"
+        );
+
+        assert_eq!(
+            paths(&diff),
+            [
+                same(name),
+                (None, Some(name.into())),
+                (Some(name.into()), None)
+            ]
+        );
     }
 }

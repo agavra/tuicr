@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -18,8 +19,8 @@ use crate::vcs::traits::{
 };
 use crate::vcs::whitespace::{WhitespaceComparison, materialize_diff};
 use crate::vcs::{
-    BATCH_BOUNDARY, apply_container_full_file_highlight, parse_batched_files, slice_context_lines,
-    split_commit_message,
+    BATCH_BOUNDARY, apply_container_full_file_highlight, decode_json_field, parse_batched_files,
+    path_from_line_output, slice_context_lines, split_commit_message,
 };
 
 /// Split an hg description into (summary, optional body). Only a description
@@ -52,7 +53,7 @@ impl HgBackend {
             return Err(TuicrError::NotARepository);
         }
 
-        let root_path = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
+        let root_path = path_from_line_output(&root_output.stdout);
 
         Self::from_path(root_path, whitespace_mode)
     }
@@ -69,7 +70,7 @@ impl HgBackend {
             return Err(TuicrError::NotARepository);
         }
 
-        let root_path = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
+        let root_path = path_from_line_output(&root_output.stdout);
 
         Self::from_path(root_path, whitespace_mode)
     }
@@ -159,7 +160,7 @@ impl HgBackend {
                         )
                     })?;
                 let pattern = hg_path_pattern(path);
-                let mut file_args = patch_args.clone();
+                let mut file_args: Vec<&OsStr> = patch_args.iter().map(OsStr::new).collect();
                 file_args.push(&pattern);
                 let file_patch = run_hg_command(&self.info.root_path, file_args)?;
                 if !file_patch.trim().is_empty() {
@@ -171,6 +172,73 @@ impl HgBackend {
 
         diff_parser::parse_file_patches(patches)
     }
+
+    fn cat(&self, rev: &str, path: &Path) -> Result<String> {
+        let pattern = hg_path_pattern(path);
+        let args = [
+            OsStr::new("cat"),
+            OsStr::new("-r"),
+            OsStr::new(rev),
+            &pattern,
+        ];
+        run_hg_command(&self.info.root_path, args)
+    }
+
+    /// The first parent of `commit`, or `null` for a root commit. `p1` names a
+    /// single revision even for a merge. An unknown commit is an error: diffing
+    /// it against `null` would list every file as added.
+    fn first_parent_or_null(&self, commit: &str) -> Result<String> {
+        let revset = format!("p1({commit})");
+        let parent = run_hg_command(
+            &self.info.root_path,
+            ["log", "-r", &revset, "--template", "{node|short}"],
+        )?;
+        Ok(match parent.trim() {
+            "" => "null".to_string(),
+            parent => parent.to_string(),
+        })
+    }
+}
+
+/// One commit: id, short id, description, author and date. U+0000 separates
+/// fields and U+0001 ends a record, so free text is printed as JSON, which
+/// escapes both.
+const COMMIT_INFO_TEMPLATE: &str =
+    "{node}\\x00{node|short}\\x00{desc|json}\\x00{author|user|json}\\x00{date|hgdate}\\x01";
+
+/// Parse the output of [`COMMIT_INFO_TEMPLATE`].
+fn parse_commit_records(output: &str) -> Result<Vec<CommitInfo>> {
+    output
+        .split_terminator('\x01')
+        .map(|record| {
+            let fields: Vec<&str> = record.split('\x00').collect();
+            let [id, short_id, desc, author, date] = fields[..] else {
+                return Err(TuicrError::VcsCommand(format!(
+                    "invalid hg log record: expected 5 fields, got {}",
+                    fields.len()
+                )));
+            };
+            let (summary, body) = summary_and_body(&decode_json_field(desc)?);
+            // hgdate is "unix_timestamp timezone_offset"
+            let time = date
+                .split_whitespace()
+                .next()
+                .and_then(|seconds| seconds.parse::<i64>().ok())
+                .and_then(|seconds| Utc.timestamp_opt(seconds, 0).single())
+                .ok_or_else(|| {
+                    TuicrError::VcsCommand(format!("invalid date `{date}` in hg log for {id}"))
+                })?;
+            Ok(CommitInfo {
+                id: id.to_string(),
+                short_id: short_id.to_string(),
+                branch_name: None,
+                summary,
+                body,
+                author: decode_json_field(author)?,
+                time,
+            })
+        })
+        .collect()
 }
 
 fn hg_status_args<'a>(diff_args: &'a [&'a str]) -> Vec<&'a str> {
@@ -324,11 +392,10 @@ impl VcsBackend for HgBackend {
             return Ok(Vec::new());
         }
 
-        let pattern = hg_path_pattern(file_path);
         let content = if let Some(commit) = ref_commit {
-            run_hg_command(&self.info.root_path, ["cat", "-r", commit, &pattern])?
+            self.cat(commit, file_path)?
         } else if file_status == FileStatus::Deleted {
-            run_hg_command(&self.info.root_path, ["cat", "-r", ".", &pattern])?
+            self.cat(".", file_path)?
         } else {
             crate::vcs::read_workdir_file(&self.info.root_path, file_path).ok_or_else(|| {
                 TuicrError::VcsCommand(format!(
@@ -347,11 +414,10 @@ impl VcsBackend for HgBackend {
         file_status: FileStatus,
         ref_commit: Option<&str>,
     ) -> Result<u32> {
-        let pattern = hg_path_pattern(file_path);
         let content = if let Some(commit) = ref_commit {
-            run_hg_command(&self.info.root_path, ["cat", "-r", commit, &pattern])?
+            self.cat(commit, file_path)?
         } else if file_status == FileStatus::Deleted {
-            run_hg_command(&self.info.root_path, ["cat", "-r", ".", &pattern])?
+            self.cat(".", file_path)?
         } else {
             crate::vcs::read_workdir_file(&self.info.root_path, file_path).ok_or_else(|| {
                 TuicrError::VcsCommand(format!(
@@ -410,14 +476,9 @@ impl VcsBackend for HgBackend {
     }
 
     fn get_recent_commits(&self, offset: usize, limit: usize) -> Result<Vec<CommitInfo>> {
-        // Use hg log with a template to get structured output
-        // Template fields separated by \x00, records separated by \x01
-        //
         // hg log doesn't have a --skip option, so we fetch offset+limit commits
         // and skip the first `offset` in Rust code
         let fetch_count = offset + limit;
-        let template =
-            "{node}\\x00{node|short}\\x00{desc}\\x00{author|user}\\x00{date|hgdate}\\x01";
         let output = run_hg_command(
             &self.info.root_path,
             [
@@ -425,46 +486,11 @@ impl VcsBackend for HgBackend {
                 "-l",
                 &fetch_count.to_string(),
                 "--template",
-                template,
+                COMMIT_INFO_TEMPLATE,
             ],
         )?;
 
-        let mut commits = Vec::new();
-        for record in output.split('\x01') {
-            let record = record.trim();
-            if record.is_empty() {
-                continue;
-            }
-
-            let parts: Vec<&str> = record.split('\x00').collect();
-            if parts.len() < 5 {
-                continue;
-            }
-
-            let id = parts[0].to_string();
-            let short_id = parts[1].to_string();
-            let (summary, body) = summary_and_body(parts[2]);
-            let author = parts[3].to_string();
-
-            // hgdate format is "unix_timestamp timezone_offset"
-            let time = parts[4]
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse::<i64>().ok())
-                .and_then(|ts| Utc.timestamp_opt(ts, 0).single())
-                .unwrap_or_else(Utc::now);
-
-            commits.push(CommitInfo {
-                id,
-                short_id,
-                branch_name: None,
-                summary,
-                body,
-                author,
-                time,
-            });
-        }
-
+        let commits = parse_commit_records(&output)?;
         Ok(commits.into_iter().skip(offset).collect())
     }
 
@@ -498,25 +524,7 @@ impl VcsBackend for HgBackend {
             newest.as_str()
         };
 
-        // First, get the first parent commit of the oldest (using `p1` so
-        // merge commits resolve to a single revision instead of concatenating
-        // both parent hashes).
-        let parent_output = run_hg_command(
-            &self.info.root_path,
-            [
-                "log",
-                "-r",
-                &format!("p1({})", oldest_short),
-                "--template",
-                "{node|short}",
-            ],
-        );
-
-        // If there's no parent (first commit), diff from null
-        let from_rev = match parent_output {
-            Ok(parent) if !parent.trim().is_empty() => parent.trim().to_string(),
-            _ => "null".to_string(),
-        };
+        let from_rev = self.first_parent_or_null(oldest_short)?;
 
         let diff_args = ["diff", "-r", &from_rev, "-r", newest_short];
         let mut files = self.load_diff(&diff_args, highlighter)?;
@@ -547,46 +555,15 @@ impl VcsBackend for HgBackend {
             })
             .collect::<Vec<_>>()
             .join(" | ");
-        let template =
-            "{node}\\x00{node|short}\\x00{desc}\\x00{author|user}\\x00{date|hgdate}\\x01";
         let output = run_hg_command(
             &self.info.root_path,
-            ["log", "-r", &revset, "--template", template],
+            ["log", "-r", &revset, "--template", COMMIT_INFO_TEMPLATE],
         )?;
 
-        let mut by_id: HashMap<String, CommitInfo> = HashMap::new();
-        for record in output.split('\x01') {
-            let record = record.trim();
-            if record.is_empty() {
-                continue;
-            }
-            let parts: Vec<&str> = record.split('\x00').collect();
-            if parts.len() < 5 {
-                continue;
-            }
-            let id = parts[0].to_string();
-            let short_id = parts[1].to_string();
-            let (summary, body) = summary_and_body(parts[2]);
-            let author = parts[3].to_string();
-            let time = parts[4]
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse::<i64>().ok())
-                .and_then(|ts| Utc.timestamp_opt(ts, 0).single())
-                .unwrap_or_else(Utc::now);
-            by_id.insert(
-                id.clone(),
-                CommitInfo {
-                    id,
-                    short_id,
-                    branch_name: None,
-                    summary,
-                    body,
-                    author,
-                    time,
-                },
-            );
-        }
+        let mut by_id: HashMap<String, CommitInfo> = parse_commit_records(&output)?
+            .into_iter()
+            .map(|commit| (commit.id.clone(), commit))
+            .collect();
 
         // Return in input order
         Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
@@ -609,23 +586,7 @@ impl VcsBackend for HgBackend {
             oldest.as_str()
         };
 
-        // Get the first parent of the oldest commit (using `p1` so merge
-        // commits resolve to a single revision).
-        let parent_output = run_hg_command(
-            &self.info.root_path,
-            [
-                "log",
-                "-r",
-                &format!("p1({})", oldest_short),
-                "--template",
-                "{node|short}",
-            ],
-        );
-
-        let from_rev = match parent_output {
-            Ok(parent) if !parent.trim().is_empty() => parent.trim().to_string(),
-            _ => "null".to_string(),
-        };
+        let from_rev = self.first_parent_or_null(oldest_short)?;
 
         let diff_args = ["diff", "-r", &from_rev];
         let mut files = self.load_diff(&diff_args, highlighter)?;
@@ -651,8 +612,12 @@ impl VcsBackend for HgBackend {
 /// rest of the argument to a verbatim repository-root-relative path, so nothing
 /// after it needs escaping. This is the hg analogue of `jj_fileset_arg`; see
 /// <https://github.com/agavra/tuicr/issues/602>.
-fn hg_path_pattern(path: &Path) -> String {
-    format!("path:{}", path.to_string_lossy())
+///
+/// The path keeps its raw bytes, so a name that is not UTF-8 still resolves.
+fn hg_path_pattern(path: &Path) -> OsString {
+    let mut pattern = OsString::from("path:");
+    pattern.push(path);
+    pattern
 }
 
 /// Fetch the full content of `paths` at `rev` in a single `hg cat` subprocess.
@@ -665,10 +630,11 @@ fn hg_cat_batch(root: &Path, rev: &str, paths: &[PathBuf]) -> Result<HashMap<Pat
         return Ok(HashMap::new());
     }
     let template = format!("\n{BATCH_BOUNDARY}\n{{path}}\n{{data}}");
-    let patterns: Vec<String> = paths.iter().map(|p| hg_path_pattern(p)).collect();
-    let mut args: Vec<&str> = vec!["cat", "-r", rev, "--template", &template];
-    args.extend(patterns.iter().map(String::as_str));
-    let output = run_hg_command(root, &args)?;
+    let mut args: Vec<OsString> = ["cat", "-r", rev, "--template", &template]
+        .map(OsString::from)
+        .to_vec();
+    args.extend(paths.iter().map(|path| hg_path_pattern(path)));
+    let output = run_hg_command_bytes(root, &args)?;
     Ok(parse_batched_files(&output))
 }
 
@@ -749,7 +715,7 @@ mod tests {
             return Err(TuicrError::NotARepository);
         }
 
-        let root_path = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
+        let root_path = path_from_line_output(&root_output.stdout);
 
         HgBackend::from_path(root_path, DiffWhitespaceMode::Normal)
     }
@@ -1925,5 +1891,82 @@ mod tests {
                 .iter()
                 .any(|f| f.new_path.as_deref() == Some(Path::new("b.txt")))
         );
+    }
+
+    #[test]
+    fn test_hg_parses_records_with_control_characters_and_rejects_malformed_ones() {
+        let record =
+            |date: &str| format!("abc\0ab\0\"odd \\u0001 \\u0000\\n\\nbody\"\0\"e2e\"\0{date}\x01");
+
+        let commits =
+            parse_commit_records(&(record("1577934245 0") + &record("-5 -3600"))).unwrap();
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].summary, "odd \u{1} \0");
+        assert_eq!(commits[0].body.as_deref(), Some("body"));
+        assert_eq!(commits[0].author, "e2e");
+        assert_eq!(commits[0].time.timestamp(), 1_577_934_245);
+        assert_eq!(commits[1].time.timestamp(), -5);
+
+        assert!(parse_commit_records("").unwrap().is_empty());
+        assert!(parse_commit_records(&record("yesterday")).is_err());
+        assert!(parse_commit_records("abc\0ab\x01").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_hg_path_pattern_keeps_bytes_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = Path::new(OsStr::from_bytes(b"caf\xe9.vue"));
+        assert_eq!(hg_path_pattern(path).as_bytes(), b"path:caf\xe9.vue");
+    }
+
+    #[test]
+    fn test_hg_range_diffs_fail_for_an_unknown_commit() {
+        let Some(temp_dir) = setup_test_repo() else {
+            eprintln!("Skipping test: hg command not available");
+            return;
+        };
+        let backend = discover_in(temp_dir.path()).unwrap();
+        fs::write(temp_dir.path().join("hello.txt"), "edited\n").unwrap();
+        let highlighter = SyntaxHighlighter::default();
+        let unknown = ["deadbeefdeadbeef".to_string()];
+
+        let error = backend
+            .get_working_tree_with_commits_diff(&unknown, &highlighter)
+            .unwrap_err();
+        assert!(matches!(error, TuicrError::VcsCommand(_)), "{error}");
+
+        // a root commit has no parent, so its diff is still taken from `null`
+        let root = backend.resolve_revision_range("0").or_else(|_| {
+            // Sapling has no revision numbers
+            backend.resolve_revision_range(".")
+        });
+        let files = backend
+            .get_working_tree_with_commits_diff(&root.unwrap().commit_ids, &highlighter)
+            .unwrap();
+        assert_eq!(files[0].status, FileStatus::Added);
+    }
+
+    // Windows drops trailing spaces from directory names.
+    #[cfg(unix)]
+    #[test]
+    fn test_hg_opens_a_repository_whose_directory_ends_in_a_space() {
+        if !hg_available() {
+            eprintln!("Skipping test: hg command not available");
+            return;
+        }
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path().join("repo ");
+        fs::create_dir(&root).unwrap();
+        let init = Command::new("hg")
+            .arg("init")
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+
+        let backend = HgBackend::discover_from(&root, DiffWhitespaceMode::Normal).unwrap();
+        assert_eq!(backend.info().root_path, root.canonicalize().unwrap());
     }
 }
