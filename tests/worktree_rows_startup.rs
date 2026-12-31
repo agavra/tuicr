@@ -147,8 +147,10 @@ fn git_startup_always_shows_both_rows_and_starts_on_content() {
     drop(app);
 
     std::env::set_current_dir(original_dir).unwrap();
+    // Windows resolves the data dir through a known folder that no environment
+    // variable moves, so there is nothing to find here.
     assert!(
-        fs::read_dir(home.path()).unwrap().next().is_some(),
+        cfg!(windows) || fs::read_dir(home.path()).unwrap().next().is_some(),
         "startup should have created its reviews dir under the temporary HOME"
     );
 }

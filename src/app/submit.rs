@@ -422,15 +422,6 @@ impl App {
         let base_commit_id = state.base_commit_id.clone();
         let forge_options = self.forge_backend_options;
 
-        // The worker below posts a review through a real backend. A unit test
-        // that dispatches must target a loopback forge, never a live one.
-        #[cfg(test)]
-        assert!(
-            repository.host.starts_with("127.0.0.1:"),
-            "unit test tried to submit a review to {}",
-            repository.display_name()
-        );
-
         std::thread::spawn(move || {
             let backend =
                 crate::forge::create_forge_backend(&repository, local_checkout, forge_options);

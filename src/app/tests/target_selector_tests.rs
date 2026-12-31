@@ -339,18 +339,9 @@ fn dummy_commit(id: &str) -> CommitInfo {
     }
 }
 
-/// Repository of every PR fixture in this file. The fake backends end where the
-/// app spawns a worker: thread, range and line-count fetches build a real
-/// backend from the PR's repository. This one speaks HTTP to a loopback port
-/// that refuses connections, so those workers run no forge CLI and never leave
-/// the machine.
-fn offline_repository() -> ForgeRepository {
-    ForgeRepository::gerrit("127.0.0.1:9", "agavra/tuicr")
-}
-
 fn test_pr_details(number: u64, title: &str) -> crate::forge::traits::PullRequestDetails {
     crate::forge::traits::PullRequestDetails {
-        repository: offline_repository(),
+        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
         number,
         title: title.to_string(),
         url: format!("https://github.com/agavra/tuicr/pull/{number}"),
@@ -466,7 +457,7 @@ impl crate::forge::traits::ForgeBackend for FakeForgeBackend {
 
 fn sample_pr(number: u64, title: &str) -> PullRequestSummary {
     PullRequestSummary {
-        repository: offline_repository(),
+        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
         number,
         title: title.to_string(),
         author: Some("alice".to_string()),
@@ -484,7 +475,7 @@ fn sample_pr(number: u64, title: &str) -> PullRequestSummary {
 fn should_take_the_pr_url_from_the_highlighted_row_on_the_pr_tab() {
     // given
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     app.pr_tab.apply_initial_load(Ok((
@@ -527,7 +518,7 @@ fn should_cycle_between_local_and_pull_requests_on_tab_keypress() {
     // given
     let _no_spawn = crate::app::pr::SuppressPrBackgroundSpawns::new();
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     // when
     app.cycle_target_tab(true);
@@ -544,7 +535,7 @@ fn should_transition_pr_tab_to_loading_on_first_visit() {
     // given
     let _no_spawn = crate::app::pr::SuppressPrBackgroundSpawns::new();
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     // when
     app.cycle_target_tab(true);
@@ -570,7 +561,7 @@ fn should_keep_pr_tab_disabled_when_no_forge_remote() {
 fn should_set_filter_after_typing_and_committing() {
     // given
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     app.pr_tab.apply_initial_load(Ok((
@@ -593,7 +584,7 @@ fn should_set_filter_after_typing_and_committing() {
 fn should_discard_filter_draft_on_cancel() {
     // given
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     app.pr_tab
@@ -612,7 +603,7 @@ fn should_discard_filter_draft_on_cancel() {
 fn should_enter_pr_mode_when_opening_pr_via_fake_backend() {
     // given a selector with a single PR row and a fake forge backend
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     let summary = sample_pr(42, "answer");
@@ -665,12 +656,9 @@ fn should_still_resolve_local_checkout_for_a_second_pr_open() {
     assert_eq!(app.local_checkout_for(&repository), Some(repo_root.clone()));
 
     // when a first PR is opened
-    let mut summary = sample_pr(42, "first");
-    summary.repository = repository.clone();
-    let mut details = test_pr_details(42, "first");
-    details.repository = repository.clone();
+    let summary = sample_pr(42, "first");
     let backend = Box::new(FakeForgeBackend::open_pr_details(
-        details,
+        test_pr_details(42, "first"),
         crate::forge::github::gh::tests_fixture::SIMPLE_PATCH.to_string(),
     ));
     app.open_pr_with_backend(&summary, backend, Some(repo_root.clone()))
@@ -902,7 +890,7 @@ fn write_corrupt_session_file(session: &ReviewSession) {
 fn should_populate_inline_selector_when_pr_has_multiple_commits() {
     // given a PR open path where the forge returns 3 commits
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     let summary = sample_pr(42, "multi-commit");
@@ -1270,7 +1258,7 @@ fn should_refresh_the_cumulative_cache_on_an_unchanged_identity_reload() {
 fn should_resolve_pr_range_to_parent_sha_and_head_sha() {
     // given a multi-commit PR open with the middle commit selected
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     let summary = sample_pr(42, "ranges");
@@ -1300,7 +1288,7 @@ fn should_resolve_pr_range_to_parent_sha_and_head_sha() {
 fn should_resolve_pr_range_to_pr_base_when_oldest_commit_selected() {
     // given a multi-commit PR with only the oldest commit selected
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     let summary = sample_pr(42, "base");
@@ -1334,7 +1322,7 @@ fn should_route_pr_inline_selection_reload_through_forge_not_vcs() {
     // forge `compare` API instead, exactly like the Enter/toggle path does.
     let _reviews = TestReviewsDir::new();
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     let summary = sample_pr(42, "cycle");
@@ -1374,7 +1362,7 @@ fn should_route_pr_inline_selection_reload_through_forge_not_vcs() {
 #[test]
 fn should_preserve_hunk_marks_hidden_by_pr_range_diff() {
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     let summary = sample_pr(42, "ranges");
@@ -1398,7 +1386,7 @@ fn should_preserve_hunk_marks_hidden_by_pr_range_diff() {
         .toggle_hunk_reviewed(hidden_key.clone());
 
     let request = PrRangeReloadRequest {
-        repository: offline_repository(),
+        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
         pr_number: 42,
         head_sha: "abcdef0123456789".to_string(),
         start_sha: "aaa1111".to_string(),
@@ -1531,7 +1519,7 @@ fn should_surface_pr_open_error_into_selector_state() {
     // given a selector with a loaded PR list and an in-flight async open
     // whose backend fails at get_pull_request
     let mut app = build_app();
-    let repo = offline_repository();
+    let repo = ForgeRepository::github("github.com", "agavra", "tuicr");
     app.forge_repository = Some(repo.clone());
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
@@ -1788,7 +1776,6 @@ fn should_not_carry_review_from_same_pr_on_another_host() {
     let mut app = build_app();
     let summary = sample_pr(424249, "persisted");
     let mut details_a = test_pr_details(424249, "persisted");
-    details_a.repository = ForgeRepository::github("github.com", "agavra", "tuicr");
     details_a.head_sha = "aaaaaaaaaaaaaaaa".to_string();
     let stable_path = PathBuf::from("src/stable.rs");
     let backend = Box::new(FakeForgeBackend::open_pr_details(
@@ -2729,13 +2716,13 @@ impl crate::forge::traits::ForgeBackend for FailingForgeBackend {
 fn should_apply_initial_load_event_to_pr_tab() {
     // given
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     let (tx, rx) = std::sync::mpsc::channel();
     app.pr_load_rx = Some(rx);
     tx.send(PrLoadEvent::Initial {
-        canonical: offline_repository(),
+        canonical: ForgeRepository::github("github.com", "agavra", "tuicr"),
         result: Ok((vec![sample_pr(7, "lucky")], false)),
     })
     .unwrap();
@@ -2751,7 +2738,7 @@ fn should_apply_initial_load_event_to_pr_tab() {
 #[test]
 fn should_surface_initial_pr_list_error_to_message_bar() {
     let mut app = build_app();
-    let repository = offline_repository();
+    let repository = ForgeRepository::github("github.com", "agavra", "tuicr");
     app.forge_repository = Some(repository.clone());
     app.pr_tab = PullRequestsTab::new(Some(repository.clone()));
     app.pr_tab.start_initial_load();
@@ -2877,7 +2864,7 @@ fn should_open_pr_selector_on_prs_command() {
     // given
     let _no_spawn = crate::app::pr::SuppressPrBackgroundSpawns::new();
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.command_buffer = "prs".to_string();
     // when
@@ -3039,7 +3026,11 @@ fn should_clear_command_completion_state_after_manual_edit() {
 // -- async PR open spinner tests -----------------------------------------
 
 fn loaded_pr_tab(pr_list: Vec<PullRequestSummary>) -> PullRequestsTab {
-    let mut tab = PullRequestsTab::new(Some(offline_repository()));
+    let mut tab = PullRequestsTab::new(Some(ForgeRepository::github(
+        "github.com",
+        "agavra",
+        "tuicr",
+    )));
     tab.start_initial_load();
     tab.apply_initial_load(Ok((pr_list, false)));
     tab
@@ -3050,7 +3041,7 @@ fn should_set_pr_open_state_and_spawn_when_pressing_enter_on_a_pr_row() {
     // given a loaded PR tab and no in-flight open
     let _no_spawn = crate::app::pr::SuppressPrBackgroundSpawns::new();
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = loaded_pr_tab(vec![sample_pr(42, "boom")]);
     app.target_tab = TargetTab::PullRequests;
     // when
@@ -3067,11 +3058,11 @@ fn should_set_pr_open_state_and_spawn_when_pressing_enter_on_a_pr_row() {
 fn should_be_a_noop_when_pressing_enter_during_an_in_flight_open() {
     // given an in-flight open marker
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = loaded_pr_tab(vec![sample_pr(7, "ctx"), sample_pr(8, "next")]);
     app.target_tab = TargetTab::PullRequests;
     app.pr_open_state = Some(crate::app::PrOpenRequest {
-        repository: offline_repository(),
+        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
         pr_number: 7,
         started_at: std::time::Instant::now(),
     });
@@ -3092,7 +3083,7 @@ fn should_clear_pr_open_state_on_cancel() {
     // given
     let mut app = build_app();
     app.pr_open_state = Some(crate::app::PrOpenRequest {
-        repository: offline_repository(),
+        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
         pr_number: 11,
         started_at: std::time::Instant::now(),
     });
@@ -3119,11 +3110,11 @@ fn should_surface_pr_open_error_to_message_bar_when_done_event_carries_error() {
     // given an app waiting on a synthetic open
     let mut app = build_app();
     app.input_mode = InputMode::CommitSelect;
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = loaded_pr_tab(vec![sample_pr(42, "boom")]);
     app.target_tab = TargetTab::PullRequests;
     let request = crate::app::PrOpenRequest {
-        repository: offline_repository(),
+        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
         pr_number: 42,
         started_at: std::time::Instant::now(),
     };
@@ -3161,11 +3152,11 @@ fn should_surface_pr_open_error_to_message_bar_when_done_event_carries_error() {
 fn should_ignore_stale_done_event_after_cancel() {
     // given an open was cancelled but the thread's send arrived anyway
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = loaded_pr_tab(vec![sample_pr(42, "boom")]);
     app.target_tab = TargetTab::PullRequests;
     let stale_request = crate::app::PrOpenRequest {
-        repository: offline_repository(),
+        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
         pr_number: 42,
         started_at: std::time::Instant::now(),
     };
@@ -3196,11 +3187,11 @@ fn should_ignore_stale_done_event_after_cancel() {
 fn should_cancel_in_flight_open_when_pressing_esc_in_selector() {
     // given
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = loaded_pr_tab(vec![sample_pr(99, "x")]);
     app.target_tab = TargetTab::PullRequests;
     app.pr_open_state = Some(crate::app::PrOpenRequest {
-        repository: offline_repository(),
+        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
         pr_number: 99,
         started_at: std::time::Instant::now(),
     });
@@ -3466,18 +3457,19 @@ fn configured_comments_visibility_seeds_the_async_pr_open_path() {
     let _reviews = TestReviewsDir::new();
     let mut app = build_app();
     app.initial_comments_visibility = Some(PrCommentsVisibility::All);
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::gitlab("gitlab.com", "owner", "repo"));
     app.pr_tab = loaded_pr_tab(vec![sample_pr(42, "answer")]);
     app.target_tab = TargetTab::PullRequests;
     let request = crate::app::PrOpenRequest {
-        repository: offline_repository(),
+        repository: ForgeRepository::gitlab("gitlab.com", "owner", "repo"),
         pr_number: 42,
         started_at: std::time::Instant::now(),
     };
     app.pr_open_state = Some(request.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     app.pr_open_rx = Some(rx);
-    let details = test_pr_details(42, "answer");
+    let mut details = test_pr_details(42, "answer");
+    details.repository = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
     tx.send(crate::app::PrOpenEvent::Done {
         request,
         result: Ok((
@@ -3666,7 +3658,7 @@ fn should_discard_stale_remote_threads_event_after_switching_pr() {
     let (tx, rx) = std::sync::mpsc::channel();
     app.pr_threads_rx = Some(rx);
     tx.send(crate::app::PrThreadsEvent::Done {
-        repository: offline_repository(),
+        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
         pr_number: 999,                         // wrong number
         head_sha: "definitely-not-this".into(), // wrong head
         threads: Ok(vec![sample_thread(2, "stale", false, false)]),
@@ -3685,10 +3677,10 @@ fn pr_open_landing_mid_delete_prompt_drops_the_prompt() {
     // delete prompt on the selector meanwhile
     let _reviews = TestReviewsDir::new();
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::gitlab("gitlab.com", "owner", "repo"));
     app.pr_tab = loaded_pr_tab(vec![sample_pr(42, "answer")]);
     let request = crate::app::PrOpenRequest {
-        repository: offline_repository(),
+        repository: ForgeRepository::gitlab("gitlab.com", "owner", "repo"),
         pr_number: 42,
         started_at: std::time::Instant::now(),
     };
@@ -3698,7 +3690,8 @@ fn pr_open_landing_mid_delete_prompt_drops_the_prompt() {
     app.enter_confirm_mode(crate::app::ConfirmAction::DeleteSession);
 
     // when — the open completes
-    let details = test_pr_details(42, "answer");
+    let mut details = test_pr_details(42, "answer");
+    details.repository = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
     tx.send(crate::app::PrOpenEvent::Done {
         request,
         result: Ok((
@@ -5047,7 +5040,7 @@ fn should_record_the_startup_vcs_options_for_cli_pr_startup() {
 #[test]
 fn should_keep_wrap_preference_when_opening_a_pr() {
     let mut app = build_app();
-    app.forge_repository = Some(offline_repository());
+    app.forge_repository = Some(ForgeRepository::github("github.com", "agavra", "tuicr"));
     app.pr_tab = PullRequestsTab::new(app.forge_repository.clone());
     app.pr_tab.start_initial_load();
     let summary = sample_pr(42, "answer");

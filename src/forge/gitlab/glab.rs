@@ -59,7 +59,7 @@ pub struct SystemGlabRunner;
 impl GlabCommandRunner for SystemGlabRunner {
     fn run(&self, args: &[String]) -> GlabCommandResult<String> {
         run_command_output(
-            "glab",
+            crate::forge::forge_cli("glab"),
             None,
             args.iter().map(|arg| OsStr::new(arg.as_str())),
         )
@@ -68,7 +68,7 @@ impl GlabCommandRunner for SystemGlabRunner {
 
     fn run_with_stdin(&self, args: &[String], stdin: &str) -> GlabCommandResult<String> {
         run_command_output_with_stdin(
-            "glab",
+            crate::forge::forge_cli("glab"),
             None,
             args.iter().map(|arg| OsStr::new(arg.as_str())),
             stdin,
