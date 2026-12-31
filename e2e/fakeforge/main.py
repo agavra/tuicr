@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entry point of the bin/{gh,glab,tea,bkt} wrappers: main.py <tool> <args...>.
+"""Entry point of the bin/{gh,glab,tea,bkt,az} wrappers: main.py <tool> <args...>.
 
 An adapter that raises (a missing fixture file, a bug) is a fake crash: it is logged as an UNEXPECTED call (exit 97),
 so the scenario fails even when tuicr treats the failed call as best effort."""

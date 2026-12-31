@@ -1155,6 +1155,37 @@ fn should_dispatch_async_submit_on_confirm_and_clear_modal_state() {
     assert!(app.pr_submit_rx.is_some(), "rx must be present in-flight");
 }
 
+#[test]
+fn should_confirm_azure_draft_selected_in_picker_after_resolving_comments() {
+    let mut app = make_pr_app_with_single_modified_file("img.png");
+    let DiffSource::PullRequest(pr) = &mut app.diff_source else {
+        panic!("expected a PR");
+    };
+    pr.key.repository = ForgeRepository::azure("dev.azure.com", "octo/project", "demo");
+    app.diff_files[0].is_binary = true;
+    app.session
+        .get_file_mut(&PathBuf::from("img.png"))
+        .unwrap()
+        .file_comments
+        .push(Comment::new(
+            "binary art".to_string(),
+            CommentType::from_id("note"),
+            None,
+        ));
+
+    app.start_submit_action_picker();
+    app.submit_picker_cursor_up();
+    app.submit_picker_confirm();
+
+    assert_eq!(app.input_mode, InputMode::SubmitResolver);
+    let state = app.submit_state.as_ref().unwrap();
+    assert_eq!(state.event, SubmitEvent::Draft);
+    assert!(!state.skip_confirm);
+    app.submit_resolver_advance();
+    assert_eq!(app.input_mode, InputMode::SubmitConfirm);
+    assert!(app.pr_submit_state.is_none());
+}
+
 fn make_in_flight(
     event: SubmitEvent,
     comment_ids: &[&str],
@@ -1572,6 +1603,49 @@ fn should_keep_comments_as_local_draft_on_submit_failure() {
     assert_eq!(msg.message_type, MessageType::Error);
     assert!(msg.content.contains("Submit failed"));
     assert!(msg.content.contains("pull request write permission"));
+}
+
+#[test]
+fn should_describe_azure_draft_in_flight_as_publication() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    let mut in_flight = make_in_flight(SubmitEvent::Draft, &[], "abcdef0123", 0);
+    in_flight.repository = ForgeRepository::azure("dev.azure.com", "octo/project", "demo");
+    app.pr_submit_state = Some(in_flight);
+    let mut terminal = Terminal::new(TestBackend::new(120, 1)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::status_bar::render_status_bar(frame, &app, frame.area()))
+        .unwrap();
+    let rendered: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(rendered.contains("Publishing comments…"), "{rendered}");
+}
+
+#[test]
+fn should_report_azure_draft_as_published() {
+    let _reviews_dir = TestReviewsDir::new();
+    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    let DiffSource::PullRequest(pr) = &app.diff_source else {
+        unreachable!()
+    };
+    app.session.pr_session_key = Some(pr.key.clone());
+    let mut in_flight = make_in_flight(SubmitEvent::Draft, &["comment"], "abcdef0123", 2);
+    in_flight.repository = ForgeRepository::azure("dev.azure.com", "octo/project", "demo");
+
+    app.finish_pr_submit(in_flight, Ok(make_response(42, "", "COMMENTED")));
+
+    let msg = app.message.as_ref().expect("info message");
+    assert_eq!(msg.message_type, MessageType::Info);
+    assert_eq!(
+        msg.content,
+        "Published Azure DevOps comments: 1 inline, 2 moved to summary"
+    );
 }
 
 fn deliver_submit_result(app: &mut App, in_flight: SubmitInFlightState, review_id: u64) {

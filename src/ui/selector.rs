@@ -212,9 +212,16 @@ fn pr_scope_prefix(app: &App, scope: PullRequestListScope) -> String {
 
 fn render_local_target_tab(frame: &mut Frame, app: &mut App, area: Rect) {
     // Update viewport height for scroll calculations
-    app.commit_list_viewport_height = area.height as usize;
+    let height = area.height as usize;
+    app.commit_list_viewport_height = height;
     app.commit_list_inner_area = Some(area);
     app.pr_list_inner_area = None;
+    if height > 0 {
+        let cursor = app.commit_list_cursor;
+        app.commit_list_scroll_offset = app
+            .commit_list_scroll_offset
+            .clamp(cursor.saturating_sub(height - 1), cursor);
+    }
 
     let total_commits = app.commit_list.len();
     let visible_count = app.visible_commit_count.min(total_commits);
@@ -248,7 +255,7 @@ fn render_local_target_tab(frame: &mut Frame, app: &mut App, area: Rect) {
     let visible_items: Vec<Line> = items
         .into_iter()
         .skip(app.commit_list_scroll_offset)
-        .take(area.height as usize)
+        .take(height)
         .collect();
 
     let list = Paragraph::new(visible_items).style(styles::panel_style(&app.theme));
@@ -276,6 +283,8 @@ fn render_pull_requests_tab(frame: &mut Frame, app: &mut App, area: Rect) {
     app.commit_list_inner_area = None;
     app.pr_list_inner_area = Some(area);
     app.pr_list_viewport_height = area.height as usize;
+    app.pr_tab
+        .ensure_cursor_visible(app.pr_list_viewport_height);
 
     let view = app.pr_tab.view();
     render_pr_list(frame, app, area, &view);
@@ -287,6 +296,8 @@ fn render_sessions_tab(frame: &mut Frame, app: &mut App, area: Rect) {
     app.commit_list_inner_area = None;
     app.pr_list_inner_area = None;
     app.sessions_list_viewport_height = area.height as usize;
+    app.sessions_tab
+        .ensure_cursor_visible(app.sessions_list_viewport_height);
 
     let theme = &app.theme;
     if area.height == 0 {
@@ -1348,6 +1359,24 @@ mod selector_render_snapshot_tests {
             body.contains("open"),
             "expected the active marker in body:\n{body}"
         );
+    }
+
+    #[test]
+    fn resizing_sessions_tab_keeps_the_highlighted_review_visible() {
+        let mut app = make_app(vec![]);
+        app.sessions_tab.apply_load(Ok((0..10)
+            .map(|i| session_summary(&format!("repo@review-{i}"), 1, false))
+            .collect()));
+        app.target_tab = crate::app::TargetTab::Sessions;
+        draw_at(&mut app, 100, 30);
+        for _ in 0..8 {
+            app.sessions_tab.cursor_down();
+        }
+        let before = draw_at(&mut app, 100, 30);
+        let selected = row_containing(&before, "▸");
+        assert!(selected.contains("review-8"), "{selected}");
+        let after = draw_at(&mut app, 100, 8);
+        assert!(row_containing(&after, "▸").contains("review-8"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-"""Shared core of the fake forge CLIs (gh, glab, tea, bkt).
+"""Shared core of the fake forge CLIs (gh, glab, tea, bkt, az).
 
 An adapter module (`fakeforge/<tool>.py`) exposes `handle(fake)`. The core owns
 everything that is not forge-specific:
@@ -21,7 +21,7 @@ import time
 from typing import Any, NoReturn
 
 UNEXPECTED_RC = 97
-FORGE_DIRS = {"gh": "github", "glab": "gitlab", "tea": "gitea", "bkt": "bitbucket"}
+FORGE_DIRS = {"gh": "github", "glab": "gitlab", "tea": "gitea", "bkt": "bitbucket", "az": "azure"}
 
 
 class Fake:

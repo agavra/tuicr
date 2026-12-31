@@ -230,8 +230,7 @@ impl App {
 
     /// Whether the comment navigator is currently visible and focusable.
     ///
-    /// Shares the width threshold with `ui::app_layout` so `<leader>l` and
-    /// `Tab` never focus a hidden comment navigator in narrow `Top` layouts.
+    /// Uses the layout thresholds so focus stays on visible panes.
     pub fn can_focus_comment_navigator(&self) -> bool {
         if !self.has_comment_navigator_items() {
             return false;
@@ -244,6 +243,8 @@ impl App {
             if let Some(width) = available_width {
                 return Self::top_comment_navigator_fits(width);
             }
+        } else if let Some(area) = self.diff_area {
+            return crate::ui::app_layout::side_comment_navigator_fits(area.height);
         }
         true
     }

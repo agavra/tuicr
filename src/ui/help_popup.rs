@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::ui::app_layout::centered_rect;
 use ratatui::{
     Frame,
@@ -8,7 +10,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::App;
+use crate::app::{App, InputMode};
 use crate::input::{Action as A, KeyContext as K};
 use crate::ui::styles;
 
@@ -109,24 +111,37 @@ fn key_column(keys: &str) -> String {
 
 const COMMENT_MODE_KEY_WIDTH: usize = "Shift-Enter/Alt-Enter/Ctrl-J".len();
 
-fn comment_mode_row(key: &str, description: &str) -> Line<'static> {
-    let padding = COMMENT_MODE_KEY_WIDTH.saturating_sub(key.width());
+fn help_row(
+    key: impl Into<Cow<'static, str>>,
+    description: impl Into<Cow<'static, str>>,
+) -> Line<'static> {
     Line::from(vec![
-        Span::styled(
-            format!("  {key}{}", " ".repeat(padding + 1)),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(description.to_string()),
+        Span::styled(key, Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw(description),
     ])
+}
+
+fn help_heading(text: impl Into<Cow<'static, str>>) -> Line<'static> {
+    Line::from(Span::styled(
+        text,
+        Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+    ))
+}
+
+fn comment_mode_row(key: &str, description: &'static str) -> Line<'static> {
+    let padding = COMMENT_MODE_KEY_WIDTH.saturating_sub(key.width());
+    help_row(format!("  {key}{}", " ".repeat(padding + 1)), description)
 }
 
 pub fn render_help(frame: &mut Frame, app: &mut App) {
     let theme = &app.theme;
     let leader = leader_display(app.leader_key);
-    // Center over the diff pane (matches the submit-modal anchoring) so the
-    // file list doesn't tug the popup's visual centre off to one side. Fall
-    // back to the full frame when no diff area is laid out yet.
-    let anchor = app.diff_area.unwrap_or(frame.area());
+    // The fullscreen selector can retain the review's last diff rectangle.
+    let anchor = if app.overlay_return_mode == InputMode::CommitSelect {
+        frame.area()
+    } else {
+        app.diff_area.unwrap_or(frame.area())
+    };
     let area = centered_rect(80, 90, anchor);
 
     // Clear the area behind the popup
@@ -166,222 +181,132 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
     };
     let keys = |context: K, actions: &[A]| key_column(&label(context, actions));
     let help_text = vec![
-        Line::from(Span::styled(
-            "Navigation",
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading("Navigation"),
         Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::CursorDown(1), A::CursorUp(1)]),
-                Style::default().add_modifier(Modifier::BOLD),
+        help_row(
+            keys(K::Diff, &[A::CursorDown(1), A::CursorUp(1)]),
+            "Scroll down/up",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ScrollViewDown(1), A::ScrollViewUp(1)]),
+            "Scroll view down/up",
+        ),
+        help_row(
+            keys(K::Diff, &[A::HalfPageDown, A::HalfPageUp]),
+            "Half page down/up",
+        ),
+        help_row(
+            keys(K::Diff, &[A::PageDown, A::PageUp]),
+            "Full page down/up (also PageDown/PageUp)",
+        ),
+        help_row(
+            keys(
+                K::Diff,
+                &[A::CenterCursor, A::CursorToTop, A::CursorToBottom],
             ),
-            Span::raw("Scroll down/up"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ScrollViewDown(1), A::ScrollViewUp(1)]),
-                Style::default().add_modifier(Modifier::BOLD),
+            "Center cursor / scroll it to top / bottom of screen",
+        ),
+        help_row(
+            keys(
+                K::Diff,
+                &[
+                    A::GoToViewportTop,
+                    A::GoToViewportMiddle,
+                    A::GoToViewportBottom,
+                ],
             ),
-            Span::raw("Scroll view down/up"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::HalfPageDown, A::HalfPageUp]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Half page down/up"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::PageDown, A::PageUp]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Full page down/up (also PageDown/PageUp)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(
-                    K::Diff,
-                    &[A::CenterCursor, A::CursorToTop, A::CursorToBottom],
-                ),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Center cursor / scroll it to top / bottom of screen"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(
-                    K::Diff,
-                    &[
-                        A::GoToViewportTop,
-                        A::GoToViewportMiddle,
-                        A::GoToViewportBottom,
-                    ],
-                ),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Move cursor to top/middle/bottom of viewport"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  {N}motion ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Count prefix: repeat a move, scroll or jump N times"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Global, &[A::Redraw]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Redraw the whole screen (works in every mode)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  Ctrl-c x2 ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Quit from any mode (second press within 2 seconds)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::GoToTop, A::GoToBottom]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Go to first/last file"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                key_column(&go_to_line),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Go to source line N in current file"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::PrevFile, A::NextFile]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Jump to prev/next file"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::PrevHunk, A::NextHunk]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Jump to prev/next hunk"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::NextComment, A::PrevComment]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Jump to next/previous comment"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::EnterSearchMode]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Search within diff (case-insensitive regex)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::SearchNext, A::SearchPrev]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Next/prev search match (wraps)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ClearSearchHighlight]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Clear search highlighting"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::Select]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Expand/collapse context (20 lines)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::SelectFull]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Expand/collapse all hidden context"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ToggleFocus, A::ToggleFocusReverse]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle focus next/previous panel"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::FocusPaneLeft, A::FocusPaneRight]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Move focus left/right (side-by-side: between the two sides)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::FocusPaneUp, A::FocusPaneDown]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Move focus up/down between panes"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ToggleFileList]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle file list visibility"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ToggleCommits]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle commit selector visibility (also `:set commits!`)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ToggleSingleFileView]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle single-file view (also `:focus` / `:f`)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::FilePicker]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Pick a file from a popup and jump to it (`/` filters)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ToggleRelativeNumber]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle relative line numbers (also `:set relativenumber!`)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ScrollLeft(4), A::ScrollRight(4)]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Scroll diff left/right (or ←/→)"),
-        ]),
+            "Move cursor to top/middle/bottom of viewport",
+        ),
+        help_row(
+            "  {N}motion ",
+            "Count prefix: repeat a move, scroll or jump N times",
+        ),
+        help_row(
+            keys(K::Global, &[A::Redraw]),
+            "Redraw the whole screen (works in every mode)",
+        ),
+        help_row(
+            "  Ctrl-c x2 ",
+            "Quit from any mode (second press within 2 seconds)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::GoToTop, A::GoToBottom]),
+            "Go to first/last file",
+        ),
+        help_row(
+            key_column(&go_to_line),
+            "Go to source line N in current file",
+        ),
+        help_row(
+            keys(K::Diff, &[A::PrevFile, A::NextFile]),
+            "Jump to prev/next file",
+        ),
+        help_row(
+            keys(K::Diff, &[A::PrevHunk, A::NextHunk]),
+            "Jump to prev/next hunk",
+        ),
+        help_row(
+            keys(K::Diff, &[A::NextComment, A::PrevComment]),
+            "Jump to next/previous comment",
+        ),
+        help_row(
+            keys(K::Diff, &[A::EnterSearchMode]),
+            "Search within diff (case-insensitive regex)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::SearchNext, A::SearchPrev]),
+            "Next/prev search match (wraps)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ClearSearchHighlight]),
+            "Clear search highlighting",
+        ),
+        help_row(
+            keys(K::Diff, &[A::Select]),
+            "Expand/collapse context (20 lines)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::SelectFull]),
+            "Expand/collapse all hidden context",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ToggleFocus, A::ToggleFocusReverse]),
+            "Toggle focus next/previous panel",
+        ),
+        help_row(
+            keys(K::Diff, &[A::FocusPaneLeft, A::FocusPaneRight]),
+            "Move focus left/right (side-by-side: between the two sides)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::FocusPaneUp, A::FocusPaneDown]),
+            "Move focus up/down between panes",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ToggleFileList]),
+            "Toggle file list visibility",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ToggleCommits]),
+            "Toggle commit selector visibility (also `:set commits!`)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ToggleSingleFileView]),
+            "Toggle single-file view (also `:focus` / `:f`)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::FilePicker]),
+            "Pick a file from a popup and jump to it (`/` filters)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ToggleRelativeNumber]),
+            "Toggle relative line numbers (also `:set relativenumber!`)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ScrollLeft(4), A::ScrollRight(4)]),
+            "Scroll diff left/right (or ←/→)",
+        ),
         Line::from(""),
-        Line::from(Span::styled(
-            format!("Single-file view (`:focus`, `:f`, {leader}f)"),
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading(format!("Single-file view (`:focus`, `:f`, {leader}f)")),
         Line::from(""),
         Line::from(Span::raw(
             "  One file at a time. }/{ switch files, ]/[ walk across hunks. Default in `--all-files`.",
@@ -390,268 +315,139 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
             app.supports_keyboard_enhancement,
         ))),
         Line::from(""),
-        Line::from(Span::styled(
-            "Commit Selector (multi-commit reviews)",
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading("Commit Selector (multi-commit reviews)"),
         Line::from(""),
         Line::from(Span::raw(
             "  ✓ marks commits covered by your latest submitted review.",
         )),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Commits, &[A::CursorDown(1), A::CursorUp(1)]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Navigate commits"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Commits, &[A::ToggleExpand]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle commit selection (updates diff)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Commits, &[A::Select]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Select only this commit (updates diff)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Commits, &[A::CycleCommitPrev, A::CycleCommitNext]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Cycle through individual commits"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Commits, &[A::ClearSearchHighlight]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Return focus to diff"),
-        ]),
+        help_row(
+            keys(K::Commits, &[A::CursorDown(1), A::CursorUp(1)]),
+            "Navigate commits",
+        ),
+        help_row(
+            keys(K::Commits, &[A::ToggleExpand]),
+            "Toggle commit selection (updates diff)",
+        ),
+        help_row(
+            keys(K::Commits, &[A::Select]),
+            "Select only this commit (updates diff)",
+        ),
+        help_row(
+            keys(K::Commits, &[A::CycleCommitPrev, A::CycleCommitNext]),
+            "Cycle through individual commits",
+        ),
+        help_row(
+            keys(K::Commits, &[A::ClearSearchHighlight]),
+            "Return focus to diff",
+        ),
         Line::from(""),
-        Line::from(Span::styled(
-            "Review Target Selector",
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading("Review Target Selector"),
         Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                keys(
-                    K::Targets,
-                    &[A::TargetSelectorTabNext, A::TargetSelectorTabPrev],
-                ),
-                Style::default().add_modifier(Modifier::BOLD),
+        help_row(
+            keys(
+                K::Targets,
+                &[A::TargetSelectorTabNext, A::TargetSelectorTabPrev],
             ),
-            Span::raw("Switch tabs"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Targets, &[A::CursorDown(1), A::CursorUp(1)]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Move row"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Targets, &[A::ToggleSelect]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle commit selection (Local tab only)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Targets, &[A::Select]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open selected target or load more"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Targets, &[A::EnterSearchMode]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Filter loaded PR rows (Pull Requests tab)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Targets, &[A::TogglePrReviewRequestedFilter]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Cycle PR scope: all / requested (search with pr_search) / requested (me)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Targets, &[A::SessionsTabToggleShowEmpty]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Show/hide empty saved reviews (Sessions tab)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Targets, &[A::SessionsTabDelete]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Delete saved review, with confirm (Sessions tab)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Targets, &[A::CopyUrl, A::OpenUrl]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Copy / open the highlighted PR's URL (Pull Requests tab)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Targets, &[A::ExitMode]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Return to the diff"),
-        ]),
+            "Switch tabs",
+        ),
+        help_row(
+            keys(K::Targets, &[A::CursorDown(1), A::CursorUp(1)]),
+            "Move row",
+        ),
+        help_row(
+            keys(K::Targets, &[A::ToggleSelect]),
+            "Toggle commit selection (Local tab only)",
+        ),
+        help_row(
+            keys(K::Targets, &[A::Select]),
+            "Open selected target or load more",
+        ),
+        help_row(
+            keys(K::Targets, &[A::EnterSearchMode]),
+            "Filter loaded PR rows (Pull Requests tab)",
+        ),
+        help_row(
+            keys(K::Targets, &[A::TogglePrReviewRequestedFilter]),
+            "Cycle PR scope: all / requested (search with pr_search) / requested (me)",
+        ),
+        help_row(
+            keys(K::Targets, &[A::SessionsTabToggleShowEmpty]),
+            "Show/hide empty saved reviews (Sessions tab)",
+        ),
+        help_row(
+            keys(K::Targets, &[A::SessionsTabDelete]),
+            "Delete saved review, with confirm (Sessions tab)",
+        ),
+        help_row(
+            keys(K::Targets, &[A::CopyUrl, A::OpenUrl]),
+            "Copy / open the highlighted PR's URL (Pull Requests tab)",
+        ),
+        help_row(keys(K::Targets, &[A::ExitMode]), "Return to the diff"),
         Line::from(""),
-        Line::from(Span::styled(
-            "Submit Action Picker (PR mode)",
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading("Submit Action Picker (PR mode)"),
         Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                keys(K::SubmitPicker, &[A::CursorDown(1), A::CursorUp(1)]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Navigate review events"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::SubmitPicker, &[A::Select]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Submit the selected event"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::SubmitPicker, &[A::ExitMode]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Cancel"),
-        ]),
+        help_row(
+            keys(K::SubmitPicker, &[A::CursorDown(1), A::CursorUp(1)]),
+            "Navigate review events",
+        ),
+        help_row(
+            keys(K::SubmitPicker, &[A::Select]),
+            "Submit the selected event",
+        ),
+        help_row(keys(K::SubmitPicker, &[A::ExitMode]), "Cancel"),
         Line::from(""),
-        Line::from(Span::styled(
-            "Submit Resolver and Confirm (PR mode)",
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading("Submit Resolver and Confirm (PR mode)"),
         Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                keys(K::SubmitResolver, &[A::CursorDown(1), A::CursorUp(1)]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Resolver: move between comments that cannot post inline"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::SubmitResolver, &[A::Select, A::ToggleSelect]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Resolver: toggle Move to summary / Omit"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::SubmitResolver, &[A::SubmitResolverAdvance]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Resolver: continue to the submit"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::SubmitConfirm, &[A::ConfirmYes]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Confirm: submit"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::SubmitConfirm, &[A::SubmitReloadPr]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Confirm: reload the PR when its head moved"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::SubmitConfirm, &[A::ConfirmNo]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Cancel the submit"),
-        ]),
+        help_row(
+            keys(K::SubmitResolver, &[A::CursorDown(1), A::CursorUp(1)]),
+            "Resolver: move between comments that cannot post inline",
+        ),
+        help_row(
+            keys(K::SubmitResolver, &[A::Select, A::ToggleSelect]),
+            "Resolver: toggle Move to summary / Omit",
+        ),
+        help_row(
+            keys(K::SubmitResolver, &[A::SubmitResolverAdvance]),
+            "Resolver: continue to the submit",
+        ),
+        help_row(keys(K::SubmitConfirm, &[A::ConfirmYes]), "Confirm: submit"),
+        help_row(
+            keys(K::SubmitConfirm, &[A::SubmitReloadPr]),
+            "Confirm: reload the PR when its head moved",
+        ),
+        help_row(keys(K::SubmitConfirm, &[A::ConfirmNo]), "Cancel the submit"),
         Line::from(""),
-        Line::from(Span::styled(
-            "File Tree",
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading("File Tree"),
         Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                keys(K::FileTree, &[A::ToggleExpand]),
-                Style::default().add_modifier(Modifier::BOLD),
+        help_row(
+            keys(K::FileTree, &[A::ToggleExpand]),
+            "Toggle expand directory",
+        ),
+        help_row(keys(K::FileTree, &[A::Select]), "Expand dir / Jump to file"),
+        help_row(keys(K::FileTree, &[A::ExpandAll]), "Expand all directories"),
+        help_row(
+            keys(K::FileTree, &[A::CollapseAll]),
+            "Collapse all directories",
+        ),
+        help_row(
+            keys(K::FileTree, &[A::FileTreeFilterInclude]),
+            "Filter to files matching a regex (hides others from tree + diff)",
+        ),
+        help_row(
+            keys(K::FileTree, &[A::FileTreeFilterExclude]),
+            "Filter out files matching a regex",
+        ),
+        help_row(
+            keys(
+                K::FileTree,
+                &[A::FileTreeClearInclude, A::FileTreeClearExclude],
             ),
-            Span::raw("Toggle expand directory"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::FileTree, &[A::Select]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Expand dir / Jump to file"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::FileTree, &[A::ExpandAll]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Expand all directories"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::FileTree, &[A::CollapseAll]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Collapse all directories"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::FileTree, &[A::FileTreeFilterInclude]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Filter to files matching a regex (hides others from tree + diff)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::FileTree, &[A::FileTreeFilterExclude]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Filter out files matching a regex"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(
-                    K::FileTree,
-                    &[A::FileTreeClearInclude, A::FileTreeClearExclude],
-                ),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Clear the include/exclude filter"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::FileTree, &[A::EnterSearchMode]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Search file paths; n/N step matches (selection only)"),
-        ]),
+            "Clear the include/exclude filter",
+        ),
+        help_row(
+            keys(K::FileTree, &[A::EnterSearchMode]),
+            "Search file paths; n/N step matches (selection only)",
+        ),
         Line::from(Span::raw(
             "  Patterns are case-insensitive and match the whole relative path.",
         )),
@@ -659,210 +455,102 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
             "  :set noreviewed hides files already marked reviewed.",
         )),
         Line::from(""),
-        Line::from(Span::styled(
-            "Comment Navigator",
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading("Comment Navigator"),
         Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Comments, &[A::CursorDown(1), A::CursorUp(1)]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Navigate comments"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Comments, &[A::ScrollLeft(4), A::ScrollRight(4)]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Scroll comment rows left/right"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Comments, &[A::Select]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Jump to selected comment"),
-        ]),
+        help_row(
+            keys(K::Comments, &[A::CursorDown(1), A::CursorUp(1)]),
+            "Navigate comments",
+        ),
+        help_row(
+            keys(K::Comments, &[A::ScrollLeft(4), A::ScrollRight(4)]),
+            "Scroll comment rows left/right",
+        ),
+        help_row(keys(K::Comments, &[A::Select]), "Jump to selected comment"),
         Line::from(""),
-        Line::from(Span::styled(
-            "Review Actions",
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading("Review Actions"),
         Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ToggleReviewed]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle file reviewed (PR description: collapse)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ToggleHunkReviewed]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle hunk reviewed"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ToggleExpand]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Expand / collapse the current file"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::AddLineComment]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Add line comment"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::AddFileComment]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Add file comment"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::AddReviewComment]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Add review comment"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::EditComment]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Edit comment at cursor"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::EditCommentAtEnd]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Edit comment at cursor, text cursor at end (vim mode only)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::DeleteComment]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Delete comment at cursor"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ExportToClipboard]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Yank: mouse selection if any, else review to clipboard"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::CopyCommentAtCursor]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Copy comment at cursor to clipboard"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::CopyUrl]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Copy the open PR URL to clipboard (PR mode)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::OpenUrl]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open the open PR in the default browser (PR mode)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::EditFile]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open focused file in editor config / $EDITOR"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::EnterVisualMode]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Enter visual mode for range comments"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  paste     ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Comment on cursor line/selection with the pasted text"),
-        ]),
+        help_row(
+            keys(K::Diff, &[A::ToggleReviewed]),
+            "Toggle file reviewed (PR description: collapse)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ToggleHunkReviewed]),
+            "Toggle hunk reviewed",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ToggleExpand]),
+            "Expand / collapse the current file",
+        ),
+        help_row(keys(K::Diff, &[A::AddLineComment]), "Add line comment"),
+        help_row(keys(K::Diff, &[A::AddFileComment]), "Add file comment"),
+        help_row(keys(K::Diff, &[A::AddReviewComment]), "Add review comment"),
+        help_row(keys(K::Diff, &[A::EditComment]), "Edit comment at cursor"),
+        help_row(
+            keys(K::Diff, &[A::EditCommentAtEnd]),
+            "Edit comment at cursor, text cursor at end (vim mode only)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::DeleteComment]),
+            "Delete comment at cursor",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ExportToClipboard]),
+            "Yank: mouse selection if any, else review to clipboard",
+        ),
+        help_row(
+            keys(K::Diff, &[A::CopyCommentAtCursor]),
+            "Copy comment at cursor to clipboard",
+        ),
+        help_row(
+            keys(K::Diff, &[A::CopyUrl]),
+            "Copy the open PR URL to clipboard (PR mode)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::OpenUrl]),
+            "Open the open PR in the default browser (PR mode)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::EditFile]),
+            "Open focused file in editor config / $EDITOR",
+        ),
+        help_row(
+            keys(K::Diff, &[A::EnterVisualMode]),
+            "Enter visual mode for range comments",
+        ),
+        help_row(
+            "  paste     ",
+            "Comment on cursor line/selection with the pasted text",
+        ),
         Line::from(""),
-        Line::from(Span::styled(
-            "Visual Mode",
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading("Visual Mode"),
         Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Visual, &[A::CursorDown(1), A::CursorUp(1)]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Extend selection down/up"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Visual, &[A::HalfPageDown, A::HalfPageUp]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Extend selection half page down/up"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Visual, &[A::PageDown, A::PageUp]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Extend selection a page down/up (PgDn/PgUp)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Visual, &[A::AddRangeComment]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Create comment for selected range"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Visual, &[A::AddRangeSuggestion]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Suggest changes to selected code"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Visual, &[A::CopySelection]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Copy selected source lines to clipboard"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Visual, &[A::ExitMode]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Cancel visual selection"),
-        ]),
+        help_row(
+            keys(K::Visual, &[A::CursorDown(1), A::CursorUp(1)]),
+            "Extend selection down/up",
+        ),
+        help_row(
+            keys(K::Visual, &[A::HalfPageDown, A::HalfPageUp]),
+            "Extend selection half page down/up",
+        ),
+        help_row(
+            keys(K::Visual, &[A::PageDown, A::PageUp]),
+            "Extend selection a page down/up (PgDn/PgUp)",
+        ),
+        help_row(
+            keys(K::Visual, &[A::AddRangeComment]),
+            "Create comment for selected range",
+        ),
+        help_row(
+            keys(K::Visual, &[A::AddRangeSuggestion]),
+            "Suggest changes to selected code",
+        ),
+        help_row(
+            keys(K::Visual, &[A::CopySelection]),
+            "Copy selected source lines to clipboard",
+        ),
+        help_row(keys(K::Visual, &[A::ExitMode]), "Cancel visual selection"),
         Line::from(""),
-        Line::from(Span::styled(
-            "Comment Mode",
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading("Comment Mode"),
         Line::from(""),
         comment_mode_row("Tab/S-Tab", "Cycle comment type next/previous"),
         comment_mode_row("Enter/Ctrl-Enter", "Save comment"),
@@ -895,425 +583,167 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
             },
         ),
         Line::from(""),
-        Line::from(Span::styled(
-            "Commands",
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )),
+        help_heading("Commands"),
         Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                "  :{N}      ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Jump to new-side line N in current file"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :o{N}     ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Jump to old-side line N in current file (matches deletions)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  Tab       ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Complete or cycle command names in the : prompt"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :w        ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Save review session"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :e        ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(
-                "Reload diff files and comments (in PR mode: refetch PR; may switch session)",
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :edit     ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open focused file in editor config / $EDITOR"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :clip     ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Copy review to clipboard"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :clipq    ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Copy review to clipboard and quit without saving"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :file <p> ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Write review to file <p>"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :copy-url ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Copy the open PR URL to clipboard (PR mode)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :open-url ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open the open PR in the default browser (PR mode)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :wrap     ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle line wrap in diff view (also `:set wrap!`)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set wrap ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Enable line wrap in diff view"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :vim      ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle vim comment editing (:novim disables, :set vim enables)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :help     ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open this help screen"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :messages ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open full details for the current error"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :summary  ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Pending comments; j/k select, dd delete, Enter jumps"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :stage    ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Stage reviewed files"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :diff     ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle unified/side-by-side diff view"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :theme    ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open the theme picker; :theme <name> applies directly"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :focus    ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(format!("Toggle single-file view (alias `:f`, {leader}f)")),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :targets  ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open the review target selector"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :commits  ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open the selector on Local (commits, staged/unstaged)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :prs      ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open the selector on Pull Requests"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :sessions ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Open the selector on Sessions (alias `:reviews`)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :comments unresolved",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Show unresolved remote comments (PR mode, default)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :comments all",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Show all remote comments incl. resolved/outdated"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :comments hide",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Hide remote comments in PR mode"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :submit       ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(
-                "Pick a review event from a menu (Comment / Approve / Request changes / Draft)",
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :submit comment",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Submit a COMMENT review (skips the picker, shows confirm modal)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :submit approve",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Submit an APPROVE review to the forge"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :submit request-changes",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Submit a REQUEST_CHANGES review to the forge"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :submit draft",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Push a pending (draft) review to the forge"),
-        ]),
-        Line::from(vec![
-            Span::styled("  :ready", Style::default().add_modifier(Modifier::BOLD)),
-            Span::raw("  Mark the draft PR ready for review"),
-        ]),
-        Line::from(vec![
-            Span::styled("  :draft", Style::default().add_modifier(Modifier::BOLD)),
-            Span::raw("  Convert the PR back to a draft"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set relativenumber[!]",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Enable/toggle relative rendered-row numbers"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set norelativenumber",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Disable relative rendered-row numbers"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set worddiff[!]",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Enable/toggle word-level emphasis of changed words"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set noworddiff",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Disable word-level emphasis of changed words"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set commits",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Show inline commit selector"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set nocommits",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Hide inline commit selector"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set commits!",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Toggle inline commit selector"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set reviewed",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(
-                "  Show files marked reviewed (noreviewed hides, reviewed! or :reviewed toggles)",
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set minimal",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Minimal UI (nominimal turns it off, minimal! toggles)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set generated",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Collapse files marked generated in .gitattributes"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set nogenerated",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Show generated files"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :set generated!",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  Toggle generated file collapse (alias :generated)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :clear    ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Clear all comments and reviewed marks"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :clearc   ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Clear comments only"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :q        ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Quit"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :q!       ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Force quit"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :wq/:x    ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Save and quit (asks to copy the review if comments exist)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ExportQuit]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Save, copy the review if comments exist, and quit"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Diff, &[A::ForceQuit]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Quit without saving"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :version  ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Show tuicr version"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  :update   ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Check for updates"),
-        ]),
+        help_row("  :{N}      ", "Jump to new-side line N in current file"),
+        help_row(
+            "  :o{N}     ",
+            "Jump to old-side line N in current file (matches deletions)",
+        ),
+        help_row(
+            "  Tab       ",
+            "Complete or cycle command names in the : prompt",
+        ),
+        help_row("  :w        ", "Save review session"),
+        help_row(
+            "  :e        ",
+            "Reload diff files and comments (in PR mode: refetch PR; may switch session)",
+        ),
+        help_row(
+            "  :edit     ",
+            "Open focused file in editor config / $EDITOR",
+        ),
+        help_row("  :clip     ", "Copy review to clipboard"),
+        help_row(
+            "  :clipq    ",
+            "Copy review to clipboard and quit without saving",
+        ),
+        help_row("  :file <p> ", "Write review to file <p>"),
+        help_row(
+            "  :copy-url ",
+            "Copy the open PR URL to clipboard (PR mode)",
+        ),
+        help_row(
+            "  :open-url ",
+            "Open the open PR in the default browser (PR mode)",
+        ),
+        help_row(
+            "  :wrap     ",
+            "Toggle line wrap in diff view (also `:set wrap!`)",
+        ),
+        help_row("  :set wrap ", "Enable line wrap in diff view"),
+        help_row(
+            "  :vim      ",
+            "Toggle vim comment editing (:novim disables, :set vim enables)",
+        ),
+        help_row("  :help     ", "Open this help screen"),
+        help_row("  :messages ", "Open full details for the current error"),
+        help_row(
+            "  :summary  ",
+            "Pending comments; j/k select, dd delete, Enter jumps",
+        ),
+        help_row("  :stage    ", "Stage reviewed files"),
+        help_row("  :diff     ", "Toggle unified/side-by-side diff view"),
+        help_row(
+            "  :theme    ",
+            "Open the theme picker; :theme <name> applies directly",
+        ),
+        help_row(
+            "  :focus    ",
+            format!("Toggle single-file view (alias `:f`, {leader}f)"),
+        ),
+        help_row("  :targets  ", "Open the review target selector"),
+        help_row(
+            "  :commits  ",
+            "Open the selector on Local (commits, staged/unstaged)",
+        ),
+        help_row("  :prs      ", "Open the selector on Pull Requests"),
+        help_row(
+            "  :sessions ",
+            "Open the selector on Sessions (alias `:reviews`)",
+        ),
+        help_row(
+            "  :comments unresolved",
+            "  Show unresolved remote comments (PR mode, default)",
+        ),
+        help_row(
+            "  :comments all",
+            "  Show all remote comments incl. resolved/outdated",
+        ),
+        help_row("  :comments hide", "  Hide remote comments in PR mode"),
+        help_row(
+            "  :submit       ",
+            "Pick a review event from a menu (Comment / Approve / Request changes / Draft)",
+        ),
+        help_row(
+            "  :submit comment",
+            "  Submit a COMMENT review (skips the picker, shows confirm modal)",
+        ),
+        help_row(
+            "  :submit approve",
+            "  Submit an APPROVE review to the forge",
+        ),
+        help_row(
+            "  :submit request-changes",
+            "  Submit a REQUEST_CHANGES review to the forge",
+        ),
+        help_row(
+            "  :submit draft",
+            "  Push a pending (draft) review to the forge",
+        ),
+        help_row("  :ready", "  Mark the draft PR ready for review"),
+        help_row("  :draft", "  Convert the PR back to a draft"),
+        help_row(
+            "  :set relativenumber[!]",
+            "  Enable/toggle relative rendered-row numbers",
+        ),
+        help_row(
+            "  :set norelativenumber",
+            "  Disable relative rendered-row numbers",
+        ),
+        help_row(
+            "  :set worddiff[!]",
+            "  Enable/toggle word-level emphasis of changed words",
+        ),
+        help_row(
+            "  :set noworddiff",
+            "  Disable word-level emphasis of changed words",
+        ),
+        help_row("  :set commits", "  Show inline commit selector"),
+        help_row("  :set nocommits", "  Hide inline commit selector"),
+        help_row("  :set commits!", "  Toggle inline commit selector"),
+        help_row(
+            "  :set reviewed",
+            "  Show files marked reviewed (noreviewed hides, reviewed! or :reviewed toggles)",
+        ),
+        help_row(
+            "  :set minimal",
+            "  Minimal UI (nominimal turns it off, minimal! toggles)",
+        ),
+        help_row(
+            "  :set generated",
+            "  Collapse files marked generated in .gitattributes",
+        ),
+        help_row("  :set nogenerated", "  Show generated files"),
+        help_row(
+            "  :set generated!",
+            "  Toggle generated file collapse (alias :generated)",
+        ),
+        help_row("  :clear    ", "Clear all comments and reviewed marks"),
+        help_row("  :clearc   ", "Clear comments only"),
+        help_row("  :q        ", "Quit"),
+        help_row("  :q!       ", "Force quit"),
+        help_row(
+            "  :wq/:x    ",
+            "Save and quit (asks to copy the review if comments exist)",
+        ),
+        help_row(
+            keys(K::Diff, &[A::ExportQuit]),
+            "Save, copy the review if comments exist, and quit",
+        ),
+        help_row(keys(K::Diff, &[A::ForceQuit]), "Quit without saving"),
+        help_row("  :version  ", "Show tuicr version"),
+        help_row("  :update   ", "Check for updates"),
         Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Help, &[A::EnterSearchMode]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Search within this help (case-insensitive)"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Help, &[A::SearchNext, A::SearchPrev]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Next/previous help search match"),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                keys(K::Help, &[A::ToggleHelp]),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("Toggle this help"),
-        ]),
+        help_row(
+            keys(K::Help, &[A::EnterSearchMode]),
+            "Search within this help (case-insensitive)",
+        ),
+        help_row(
+            keys(K::Help, &[A::SearchNext, A::SearchPrev]),
+            "Next/previous help search match",
+        ),
+        help_row(keys(K::Help, &[A::ToggleHelp]), "Toggle this help"),
     ];
 
     // Update help state with total lines and viewport height

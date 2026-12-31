@@ -1,15 +1,16 @@
-use crate::ui::app_layout::centered_rect;
 use ratatui::{
     Frame,
+    layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::forge::traits::ForgeKind;
+use crate::input::{Action, KeyContext};
 use crate::model::LineRange;
 use crate::theme::Theme;
 use crate::ui::styles;
@@ -626,35 +627,80 @@ pub fn format_comment_lines(
 
 pub fn render_confirm_dialog(frame: &mut Frame, app: &App, message: &str) {
     let theme = &app.theme;
-    let area = centered_rect(50, 20, frame.area());
-
-    frame.render_widget(Clear, area);
+    let frame_area = frame.area();
+    let width = (frame_area.width / 2).max(40).min(frame_area.width);
+    let area = frame_area.centered_horizontally(Constraint::Length(width));
 
     let block = Block::default()
         .title(" Confirm ")
         .borders(Borders::ALL)
         .style(styles::popup_style(theme))
         .border_style(styles::border_style(theme, true));
+    let body = Paragraph::new(message)
+        .wrap(Wrap { trim: true })
+        .alignment(Alignment::Center);
+    let controls = confirm_controls(
+        app,
+        KeyContext::Confirm,
+        &[(Action::ConfirmYes, "yes"), (Action::ConfirmNo, "no")],
+    )
+    .alignment(Alignment::Center);
+    render_confirmation(frame, area, block, body, controls);
+}
 
+pub(super) fn render_confirmation(
+    frame: &mut Frame,
+    mut area: Rect,
+    block: Block<'_>,
+    body: Paragraph<'_>,
+    controls: Paragraph<'_>,
+) {
+    let width = block.inner(area).width;
+    let control_rows = u16::try_from(controls.line_count(width)).unwrap_or(u16::MAX);
+    let height = u16::try_from(body.line_count(width)).unwrap_or(u16::MAX);
+    let height = height.saturating_add(control_rows).saturating_add(2);
+    // Use the terminal's full height if the diff pane is too short.
+    if height > area.height {
+        area.y = frame.area().y;
+        area.height = frame.area().height;
+    }
+    let area = area.centered_vertically(Constraint::Length(height.min(area.height)));
+    frame.render_widget(Clear, area);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let [body_area, control_area] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(control_rows.min(inner.height)),
+    ])
+    .areas(inner);
+    frame.render_widget(body, body_area);
+    frame.render_widget(controls, control_area);
+}
 
-    let lines = vec![
-        Line::from(""),
-        Line::from(Span::raw(message)),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("  [Y]", Style::default().add_modifier(Modifier::BOLD)),
-            Span::raw("es    "),
-            Span::styled("[N]", Style::default().add_modifier(Modifier::BOLD)),
-            Span::raw("o"),
-        ]),
-    ];
-
-    let paragraph = Paragraph::new(lines)
-        .style(styles::popup_style(theme))
-        .alignment(ratatui::layout::Alignment::Center);
-    frame.render_widget(paragraph, inner);
+pub(super) fn confirm_controls(
+    app: &App,
+    context: KeyContext,
+    choices: &[(Action, &'static str)],
+) -> Paragraph<'static> {
+    let mut spans = Vec::new();
+    for (action, label) in choices {
+        let Some(key) = app.keymap.first_key(context, action, app.leader_key) else {
+            continue;
+        };
+        if !spans.is_empty() {
+            spans.push(Span::raw("    "));
+        }
+        spans.push(Span::styled(
+            format!("[{key}] "),
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::raw(*label));
+    }
+    if spans.is_empty() {
+        Paragraph::default()
+    } else {
+        Paragraph::new(Line::from(spans)).wrap(Wrap { trim: true })
+    }
 }
 
 #[cfg(test)]
