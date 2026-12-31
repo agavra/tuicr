@@ -966,14 +966,9 @@ impl App {
     /// Whether the annotation at `idx` is a side-by-side commit-message row:
     /// these render full-width (no split into Old/New columns), so selection
     /// paint and hit-testing use the whole pane instead of the half-pane
-    /// geometry a regular side-by-side row would. Wrapped continuation rows
-    /// and horizontally-panned rows reshape the content outside the full-pane
-    /// geometry's reach, so the override only applies when neither is active.
+    /// geometry a regular side-by-side row would.
     pub(crate) fn sbs_commit_message_at(&self, idx: usize) -> bool {
         if self.diff_view_mode != DiffViewMode::SideBySide {
-            return false;
-        }
-        if self.diff_state.wrap_lines || self.diff_state.scroll_x > 0 {
             return false;
         }
         match self.line_annotations.get(idx) {
@@ -985,17 +980,70 @@ impl App {
         }
     }
 
-    /// Full-pane geometry for a side-by-side commit-message row: the message
-    /// starts just past the indicator and its two-space indent and reaches to
-    /// the inner right edge, same as [`render_commit_message_line_side_by_side`].
-    pub(crate) fn sbs_commit_message_geometry(&self, inner: ratatui::layout::Rect) -> PaneGeom {
+    /// Full-pane geometry for visual row `which_row` of a side-by-side
+    /// commit-message line. Unwrapped rows start past the 3-column lead
+    /// (indicator + two-space indent), consuming that lead first when panning
+    /// horizontally; wrapped rows start at column 3 on row 0 and at column 0 on
+    /// continuation rows, matching `wrap_spans(&line.spans, viewport_width)`.
+    pub(crate) fn sbs_commit_message_row_geometry(
+        &self,
+        inner: ratatui::layout::Rect,
+        which_row: usize,
+    ) -> PaneGeom {
         const COMMIT_MSG_LEAD: u16 = 3; // indicator + two-space indent
-        let width = inner.width.saturating_sub(COMMIT_MSG_LEAD);
+        let lead = if self.diff_state.wrap_lines {
+            if which_row == 0 { COMMIT_MSG_LEAD } else { 0 }
+        } else {
+            COMMIT_MSG_LEAD
+                .saturating_sub(self.diff_state.scroll_x.min(COMMIT_MSG_LEAD as usize) as u16)
+        };
+        let width = inner.width.saturating_sub(lead);
         PaneGeom {
-            content_x_start: inner.x + COMMIT_MSG_LEAD,
-            content_x_end: inner.x + COMMIT_MSG_LEAD + width,
+            content_x_start: inner.x + lead,
+            content_x_end: inner.x + lead + width,
             content_width: width as usize,
         }
+    }
+
+    /// Per-visual-row character ranges for a side-by-side commit-message line.
+    /// Matches `apply_horizontal_scroll` when unwrapped and `wrap_spans` (row 0
+    /// width = `inner_width - 3`, continuation width = `inner_width`) when wrapped.
+    pub(crate) fn sbs_commit_message_row_ranges(
+        &self,
+        content: &str,
+        inner_width: usize,
+    ) -> Vec<(usize, usize)> {
+        use unicode_width::UnicodeWidthChar;
+        const COMMIT_MSG_LEAD: usize = 3;
+        let total = content.chars().count();
+        if !self.diff_state.wrap_lines {
+            let char_at = |col| crate::ui::text_utils::char_at_col(content, (0, total), col);
+            let lead_left =
+                COMMIT_MSG_LEAD.saturating_sub(self.diff_state.scroll_x.min(COMMIT_MSG_LEAD));
+            let first_col = self.diff_state.scroll_x.saturating_sub(COMMIT_MSG_LEAD);
+            let visible_w = inner_width.saturating_sub(lead_left);
+            return vec![(char_at(first_col), char_at(first_col + visible_w))];
+        }
+        if inner_width == 0 {
+            return vec![(0, 0)];
+        }
+        let mut ranges = Vec::new();
+        let mut row_start = 0usize;
+        let mut row_w = 0usize;
+        let mut limit = inner_width.saturating_sub(COMMIT_MSG_LEAD);
+        for (i, ch) in content.chars().enumerate() {
+            let cw = ch.width().unwrap_or(0);
+            if limit == 0 || (row_w + cw > limit && (row_w > 0 || limit < inner_width)) {
+                ranges.push((row_start, i));
+                row_start = i;
+                row_w = cw;
+                limit = inner_width;
+            } else {
+                row_w += cw;
+            }
+        }
+        ranges.push((row_start, total));
+        ranges
     }
 
     pub fn pane_geometry(&self, inner: ratatui::layout::Rect, side: LineSide) -> PaneGeom {
@@ -1099,8 +1147,16 @@ impl App {
         let Some(content) = self.content_for_side(idx, side) else {
             return Some(zero_point);
         };
-        let geom = if self.sbs_commit_message_at(idx) {
-            self.sbs_commit_message_geometry(inner)
+        let rel = (screen_row - inner.y) as usize;
+        let mut walker = rel;
+        while walker > 0 && self.diff_row_to_annotation.get(walker - 1).copied() == Some(idx) {
+            walker -= 1;
+        }
+        let which_row = rel - walker;
+
+        let is_sbs_cm = self.sbs_commit_message_at(idx);
+        let geom = if is_sbs_cm {
+            self.sbs_commit_message_row_geometry(inner, which_row)
         } else {
             self.pane_geometry(inner, side)
         };
@@ -1111,22 +1167,25 @@ impl App {
         let col = screen_col.clamp(geom.content_x_start, last_col);
         let col_in_row = (col - geom.content_x_start) as usize;
 
-        let rel = (screen_row - inner.y) as usize;
-        let mut walker = rel;
-        while walker > 0 && self.diff_row_to_annotation.get(walker - 1).copied() == Some(idx) {
-            walker -= 1;
-        }
-        let which_row = rel - walker;
         let total_chars = content.chars().count();
         // Unwrapped, count from the start of the line: a wide character cut by
         // the pane's edge has fewer cells in view than its width.
         let (row, col) = if self.diff_state.wrap_lines {
-            let row = self
-                .content_row_char_ranges(content, geom.content_width)
+            let ranges = if is_sbs_cm {
+                self.sbs_commit_message_row_ranges(content, inner.width as usize)
+            } else {
+                self.content_row_char_ranges(content, geom.content_width)
+            };
+            let row = ranges
                 .get(which_row)
                 .copied()
                 .unwrap_or((total_chars, total_chars));
             (row, col_in_row)
+        } else if is_sbs_cm {
+            (
+                (0, total_chars),
+                self.diff_state.scroll_x.saturating_sub(3) + col_in_row,
+            )
         } else {
             ((0, total_chars), self.panned_content() + col_in_row)
         };

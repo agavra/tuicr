@@ -687,22 +687,23 @@ fn paint_annotation_group(
     paint: &OverlayPaint,
 ) {
     let (ann_idx, first_row, last_row) = group;
-    // Commit-message SBS rows are full-width prose: use their geometry so the
-    // selection highlight lands on the message text, not the empty right half.
-    let geom = if app.sbs_commit_message_at(ann_idx)
-        && let Some(inner) = app.diff_inner_area
-    {
-        app.sbs_commit_message_geometry(inner)
+    // Commit-message SBS rows are full-width prose: use per-row full-pane
+    // geometry so selection covers wrapped continuation rows and panned text.
+    let sbs_cm_inner = if app.sbs_commit_message_at(ann_idx) {
+        app.diff_inner_area
     } else {
-        paint.geom
+        None
     };
-    if geom.content_width == 0 {
+    let geom = match sbs_cm_inner {
+        Some(inner) => app.sbs_commit_message_row_geometry(inner, 0),
+        None => paint.geom,
+    };
+    if geom.content_width == 0 && sbs_cm_inner.is_none() {
         return;
     }
 
     let side = paint.sel.anchor.side;
     let group_height = (last_row - first_row) as usize + 1;
-    let pane_last_col = geom.content_x_end.saturating_sub(1).min(paint.inner_right);
 
     let Some(content) = app.content_for_side(ann_idx, side) else {
         // A side-by-side row can be empty on the selection's side; nothing
@@ -733,8 +734,22 @@ fn paint_annotation_group(
         return;
     }
 
-    let row_ranges = app.content_row_char_ranges(content, geom.content_width);
+    let row_ranges = match sbs_cm_inner {
+        Some(inner) => app.sbs_commit_message_row_ranges(content, inner.width as usize),
+        None => app.content_row_char_ranges(content, geom.content_width),
+    };
     for which_row in 0..group_height {
+        let row_geom = match sbs_cm_inner {
+            Some(inner) => app.sbs_commit_message_row_geometry(inner, which_row),
+            None => geom,
+        };
+        if row_geom.content_width == 0 {
+            continue;
+        }
+        let pane_last_col = row_geom
+            .content_x_end
+            .saturating_sub(1)
+            .min(paint.inner_right);
         let (row_char_start, row_char_end) = row_ranges
             .get(which_row)
             .copied()
@@ -746,8 +761,8 @@ fn paint_annotation_group(
         }
         let col_lo_off = col_of_char(content, row_char_start, isect_lo) as u16;
         let col_hi_off = col_of_char(content, row_char_start, isect_hi) as u16;
-        let col_lo = (geom.content_x_start + col_lo_off).min(pane_last_col);
-        let col_hi_excl = geom.content_x_start + col_hi_off;
+        let col_lo = (row_geom.content_x_start + col_lo_off).min(pane_last_col);
+        let col_hi_excl = row_geom.content_x_start + col_hi_off;
         if col_hi_excl == 0 {
             continue;
         }
@@ -975,21 +990,39 @@ pub(super) enum CommentBoxRow {
 /// next span's content — replies start with `↳`.
 pub(super) fn comment_box_row(line: &Line) -> Option<CommentBoxRow> {
     let prefix = line.spans.get(1)?.content.as_ref();
-    if prefix.starts_with("    ╭") {
+    if !prefix.starts_with("    ") {
+        return None;
+    }
+    let glyph = prefix.trim_start_matches(' ');
+    if glyph.starts_with('╭') {
         Some(CommentBoxRow::Top)
-    } else if prefix.starts_with("    ├") {
+    } else if glyph.starts_with('├') {
         let next = line.spans.get(2).map(|s| s.content.as_ref()).unwrap_or("");
         if next.starts_with("↳") {
             Some(CommentBoxRow::Divider)
         } else {
             Some(CommentBoxRow::Top)
         }
-    } else if prefix.starts_with("    │") {
+    } else if glyph.starts_with('│') {
         Some(CommentBoxRow::Middle)
-    } else if prefix.starts_with("    ╰") {
+    } else if glyph.starts_with('╰') {
         Some(CommentBoxRow::Bottom)
     } else {
         None
+    }
+}
+
+/// Shift a formatted comment-box line right by `extra` spaces so its `├`/`│`/`╰`
+/// connector aligns with the dynamic gutter column when `lineno_width > 4`.
+/// Must be called BEFORE inserting the 1-column cursor indicator at `spans[0]`.
+pub(super) fn indent_comment_box_line(line: &mut Line<'_>, extra: usize) {
+    if extra == 0 {
+        return;
+    }
+    if let Some(first) = line.spans.first_mut() {
+        let mut s = " ".repeat(extra);
+        s.push_str(first.content.as_ref());
+        first.content = std::borrow::Cow::Owned(s);
     }
 }
 
@@ -1020,15 +1053,14 @@ pub(super) struct DiffOverlayPaint<'a> {
 }
 
 /// Records that an inline comment box anchors to one or more source lines.
-/// The bar painter extends `│` from `source_line_row - height + 1` down to
-/// `source_line_row` (the row of the anchor's `range.end` source line) and
-/// caps the topmost source row with `╭`, skipping any comment-box rows in
-/// between so stacked boxes on the same anchor do not overwrite each other's
-/// borders.
+/// `bar_top_row` is the exact logical row of `range.start` on the comment's
+/// own side (resolved from the hunk's per-side line-number map so opposite-side
+/// rows and intervening comment boxes are never miscounted), and
+/// `bar_bottom_row` is the logical row of `range.end`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CommentBarAnchor {
-    pub source_line_row: usize,
-    pub height: usize,
+    pub bar_top_row: usize,
+    pub bar_bottom_row: usize,
 }
 
 /// Whether a comment box `rows` tall starting at logical row `top` overlaps the
@@ -1051,19 +1083,25 @@ pub(super) fn skip_comment_box(lines: &mut Vec<Line<'_>>, line_idx: &mut usize, 
 
 /// Per-call-site helper: record a bar anchor if the comment has a line
 /// range. No-op for file-level / review-level comments which don't anchor
-/// to a covered line span. `source_line_row` is the logical row at which
-/// the anchor's `range.end` source line was emitted; the painter walks up
-/// `height - 1` more rows from there to cap the bar.
+/// to a covered line span. `side_rows` maps source line numbers on the
+/// comment's own side to their emitted logical row indices so `range.start`
+/// resolves directly to its true row without counting opposite-side diff rows
+/// or intervening comment boxes.
 pub(super) fn push_comment_bar(
     bars: &mut Vec<CommentBarAnchor>,
-    _box_top_row: usize,
     source_line_row: usize,
     line_range: Option<crate::model::LineRange>,
+    side_rows: &std::collections::HashMap<u32, usize>,
 ) {
     if let Some(range) = line_range {
+        let bar_top_row = side_rows
+            .get(&range.start)
+            .copied()
+            .unwrap_or(source_line_row)
+            .min(source_line_row);
         bars.push(CommentBarAnchor {
-            source_line_row,
-            height: (range.end - range.start + 1) as usize,
+            bar_top_row,
+            bar_bottom_row: source_line_row,
         });
     }
 }
@@ -1203,26 +1241,8 @@ pub(super) fn paint_comment_box_bar(frame: &mut Frame, ctx: &DiffOverlayPaint) {
             .is_some()
     };
     for anchor in ctx.comment_bars {
-        if anchor.height == 0 {
-            continue;
-        }
-        // Walk backward from the anchor source row across logical rows,
-        // skipping comment-box rows, until we've visited `height - 1` more
-        // real source rows (the cap sits on the earliest one). This lets a
-        // range comment whose covered lines straddle an existing comment box
-        // still extend its bar back to the true first source line.
-        let bar_bottom = anchor.source_line_row;
-        let mut bar_top = bar_bottom;
-        let mut remaining = anchor.height.saturating_sub(1);
-        let mut cursor = bar_bottom;
-        while remaining > 0 && cursor > 0 {
-            cursor -= 1;
-            if is_box_at(cursor) {
-                continue;
-            }
-            bar_top = cursor;
-            remaining -= 1;
-        }
+        let bar_top = anchor.bar_top_row;
+        let bar_bottom = anchor.bar_bottom_row;
         for (logical, y, rows) in &row_visual {
             if *logical > bar_bottom {
                 break;
@@ -1907,19 +1927,33 @@ mod tests {
     #[test]
     fn stacked_comment_bars_share_source_row_and_single_cap() {
         let mut bars = Vec::new();
+        let mut side_rows = std::collections::HashMap::new();
+        side_rows.insert(1, 5);
+        side_rows.insert(2, 7); // row 6 is an opposite-side deletion
+        side_rows.insert(3, 12); // rows 8..=11 are an intervening comment box on L2
+        side_rows.insert(4, 15);
         let range = Some(crate::model::LineRange::single(4));
-        // Two comments on the same anchor land at different box positions but
-        // the source_line_row stays, so the painter caps `╭` on the same row.
-        push_comment_bar(&mut bars, 10, 9, range);
-        push_comment_bar(&mut bars, 13, 9, range);
+        push_comment_bar(&mut bars, 15, range, &side_rows);
+        push_comment_bar(&mut bars, 15, range, &side_rows);
         assert_eq!(bars.len(), 2);
-        assert!(bars.iter().all(|b| b.source_line_row == 9 && b.height == 1));
+        assert!(
+            bars.iter()
+                .all(|b| b.bar_top_row == 15 && b.bar_bottom_row == 15)
+        );
+
+        // Range L1-L3 with both an opposite-side deletion (row 6) and a comment box (rows 8..=11)
+        // still resolves its cap directly to L1's row (5).
+        let span = Some(crate::model::LineRange { start: 1, end: 3 });
+        push_comment_bar(&mut bars, 12, span, &side_rows);
+        assert_eq!(bars[2].bar_top_row, 5);
+        assert_eq!(bars[2].bar_bottom_row, 12);
     }
 
     #[test]
     fn file_level_comment_does_not_push_a_bar() {
         let mut bars = Vec::new();
-        push_comment_bar(&mut bars, 4, 3, None);
+        let side_rows = std::collections::HashMap::new();
+        push_comment_bar(&mut bars, 3, None, &side_rows);
         assert!(bars.is_empty());
     }
 

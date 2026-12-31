@@ -16,9 +16,9 @@ use crate::ui::comment_panel;
 use crate::ui::diff_view::{
     FileBody, append_eof_gap, append_file_preamble, append_gap_and_hunk_header,
     apply_horizontal_scroll, comment_box_visible, comment_type_presentation, cursor_indicator,
-    diff_stat_title, paint_cursor_line_highlight, paint_unified_diff_rows_with,
-    paint_visual_selection_overlay, populate_row_to_annotation, push_comment_bar,
-    scroll_comment_input_into_view, skip_comment_box, unified_line_bg_style,
+    diff_stat_title, indent_comment_box_line, paint_cursor_line_highlight,
+    paint_unified_diff_rows_with, paint_visual_selection_overlay, populate_row_to_annotation,
+    push_comment_bar, scroll_comment_input_into_view, skip_comment_box, unified_line_bg_style,
 };
 use crate::ui::line_window::{Cut, LineWindow, Panner, Visible, as_matcher};
 use crate::ui::styles;
@@ -232,6 +232,12 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
 
                 // Diff lines
                 let word_ranges = app.hunk_word_ranges(file_idx, hunk_idx);
+                let box_extra_indent = lw.saturating_sub(4);
+                let inline_comment_width = comment_width.saturating_sub(box_extra_indent);
+                let mut old_line_rows: std::collections::HashMap<u32, usize> =
+                    std::collections::HashMap::new();
+                let mut new_line_rows: std::collections::HashMap<u32, usize> =
+                    std::collections::HashMap::new();
                 for (line_in_hunk, diff_line) in hunk.lines.iter().enumerate() {
                     // Hot path: skip span/style allocation entirely for diff
                     // lines outside the viewport. Comment handling below still
@@ -374,6 +380,12 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                     // comment anchored at this line so their bars cap on the
                     // real source row, not on each other's borders.
                     let source_line_row = line_idx.saturating_sub(1);
+                    if let Some(old_ln) = diff_line.old_lineno {
+                        old_line_rows.insert(old_ln, source_line_row);
+                    }
+                    if let Some(new_ln) = diff_line.new_lineno {
+                        new_line_rows.insert(new_ln, source_line_row);
+                    }
 
                     // Show line comments for both old side (deleted lines) and new side (added/context)
                     // Old side comments (for deleted lines)
@@ -406,7 +418,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                                 app.comment_cursor,
                                                 line_range,
                                                 true,
-                                                comment_width,
+                                                inline_comment_width,
                                                 app.comment_vim_mode_label()
                                                     .as_ref()
                                                     .map(|(t, w)| (t.as_str(), *w)),
@@ -414,8 +426,8 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                             );
                                         input.cursor_logical_line =
                                             Some(line_idx + cursor_info.line_offset);
-                                        input.cursor_column = 1 + cursor_info.column;
-                                        let box_top_row = line_idx;
+                                        input.cursor_column =
+                                            1 + box_extra_indent as u16 + cursor_info.column;
                                         input.input_box_range = Some((
                                             line_idx,
                                             line_idx + input_lines.len().saturating_sub(1),
@@ -431,6 +443,10 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         ));
 
                                         for mut input_line in input_lines {
+                                            indent_comment_box_line(
+                                                &mut input_line,
+                                                box_extra_indent,
+                                            );
                                             let indicator =
                                                 cursor_indicator(line_idx, current_line_idx);
                                             input_line.spans.insert(
@@ -447,15 +463,14 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         }
                                         push_comment_bar(
                                             &mut comment_bars,
-                                            box_top_row,
                                             source_line_row,
                                             line_range,
+                                            &old_line_rows,
                                         );
                                     } else {
                                         let line_range = comment
                                             .line_range
                                             .or_else(|| Some(LineRange::single(old_ln)));
-                                        let box_top_row = line_idx;
                                         let rows = App::comment_display_lines(
                                             comment,
                                             inner.width as usize,
@@ -478,11 +493,15 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                                 ),
                                                 &comment.content,
                                                 line_range,
-                                                comment_width,
+                                                inline_comment_width,
                                                 (comment.author != app.username)
                                                     .then_some(comment.author.as_str()),
                                             );
                                             for mut comment_line in comment_lines {
+                                                indent_comment_box_line(
+                                                    &mut comment_line,
+                                                    box_extra_indent,
+                                                );
                                                 let is_current = line_idx == current_line_idx;
                                                 let indicator =
                                                     if is_current { "▶" } else { " " };
@@ -501,9 +520,9 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         }
                                         push_comment_bar(
                                             &mut comment_bars,
-                                            box_top_row,
                                             source_line_row,
                                             line_range,
+                                            &old_line_rows,
                                         );
                                     }
                                 }
@@ -521,6 +540,8 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             path,
                             old_ln,
                             LineSide::Old,
+                            box_extra_indent,
+                            &old_line_rows,
                             &mut comment_bars,
                         );
 
@@ -538,20 +559,20 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                     app.comment_cursor,
                                     line_range,
                                     false,
-                                    comment_width,
+                                    inline_comment_width,
                                     app.comment_vim_mode_label()
                                         .as_ref()
                                         .map(|(t, w)| (t.as_str(), *w)),
                                     app.supports_keyboard_enhancement,
                                 );
                             input.cursor_logical_line = Some(line_idx + cursor_info.line_offset);
-                            input.cursor_column = 1 + cursor_info.column;
-                            let box_top_row = line_idx;
+                            input.cursor_column = 1 + box_extra_indent as u16 + cursor_info.column;
                             input.input_box_range =
                                 Some((line_idx, line_idx + input_lines.len().saturating_sub(1)));
                             input.annotation_offset = Some((line_idx, input_lines.len(), 0));
 
                             for mut input_line in input_lines {
+                                indent_comment_box_line(&mut input_line, box_extra_indent);
                                 let indicator = cursor_indicator(line_idx, current_line_idx);
                                 input_line.spans.insert(
                                     0,
@@ -565,9 +586,9 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             }
                             push_comment_bar(
                                 &mut comment_bars,
-                                box_top_row,
                                 source_line_row,
                                 line_range,
+                                &old_line_rows,
                             );
                         }
                     }
@@ -602,7 +623,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                                 app.comment_cursor,
                                                 line_range,
                                                 true,
-                                                comment_width,
+                                                inline_comment_width,
                                                 app.comment_vim_mode_label()
                                                     .as_ref()
                                                     .map(|(t, w)| (t.as_str(), *w)),
@@ -610,8 +631,8 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                             );
                                         input.cursor_logical_line =
                                             Some(line_idx + cursor_info.line_offset);
-                                        input.cursor_column = 1 + cursor_info.column;
-                                        let box_top_row = line_idx;
+                                        input.cursor_column =
+                                            1 + box_extra_indent as u16 + cursor_info.column;
                                         input.input_box_range = Some((
                                             line_idx,
                                             line_idx + input_lines.len().saturating_sub(1),
@@ -627,6 +648,10 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         ));
 
                                         for mut input_line in input_lines {
+                                            indent_comment_box_line(
+                                                &mut input_line,
+                                                box_extra_indent,
+                                            );
                                             let indicator =
                                                 cursor_indicator(line_idx, current_line_idx);
                                             input_line.spans.insert(
@@ -643,15 +668,14 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         }
                                         push_comment_bar(
                                             &mut comment_bars,
-                                            box_top_row,
                                             source_line_row,
                                             line_range,
+                                            &new_line_rows,
                                         );
                                     } else {
                                         let line_range = comment
                                             .line_range
                                             .or_else(|| Some(LineRange::single(new_ln)));
-                                        let box_top_row = line_idx;
                                         let rows = App::comment_display_lines(
                                             comment,
                                             inner.width as usize,
@@ -674,11 +698,15 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                                 ),
                                                 &comment.content,
                                                 line_range,
-                                                comment_width,
+                                                inline_comment_width,
                                                 (comment.author != app.username)
                                                     .then_some(comment.author.as_str()),
                                             );
                                             for mut comment_line in comment_lines {
+                                                indent_comment_box_line(
+                                                    &mut comment_line,
+                                                    box_extra_indent,
+                                                );
                                                 let indicator =
                                                     cursor_indicator(line_idx, current_line_idx);
                                                 comment_line.spans.insert(
@@ -696,9 +724,9 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         }
                                         push_comment_bar(
                                             &mut comment_bars,
-                                            box_top_row,
                                             source_line_row,
                                             line_range,
+                                            &new_line_rows,
                                         );
                                     }
                                 }
@@ -716,6 +744,8 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             path,
                             new_ln,
                             LineSide::New,
+                            box_extra_indent,
+                            &new_line_rows,
                             &mut comment_bars,
                         );
 
@@ -733,20 +763,20 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                     app.comment_cursor,
                                     line_range,
                                     false,
-                                    comment_width,
+                                    inline_comment_width,
                                     app.comment_vim_mode_label()
                                         .as_ref()
                                         .map(|(t, w)| (t.as_str(), *w)),
                                     app.supports_keyboard_enhancement,
                                 );
                             input.cursor_logical_line = Some(line_idx + cursor_info.line_offset);
-                            input.cursor_column = 1 + cursor_info.column;
-                            let box_top_row = line_idx;
+                            input.cursor_column = 1 + box_extra_indent as u16 + cursor_info.column;
                             input.input_box_range =
                                 Some((line_idx, line_idx + input_lines.len().saturating_sub(1)));
                             input.annotation_offset = Some((line_idx, input_lines.len(), 0));
 
                             for mut input_line in input_lines {
+                                indent_comment_box_line(&mut input_line, box_extra_indent);
                                 let indicator = cursor_indicator(line_idx, current_line_idx);
                                 input_line.spans.insert(
                                     0,
@@ -760,9 +790,9 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             }
                             push_comment_bar(
                                 &mut comment_bars,
-                                box_top_row,
                                 source_line_row,
                                 line_range,
+                                &new_line_rows,
                             );
                         }
                     }
@@ -1046,6 +1076,8 @@ fn render_remote_threads_for_anchor(
     file_path: &std::path::Path,
     line: u32,
     side: LineSide,
+    box_extra_indent: usize,
+    side_rows: &std::collections::HashMap<u32, usize>,
     comment_bars: &mut Vec<crate::ui::diff_view::CommentBarAnchor>,
 ) {
     if app.forge_review_threads.is_empty() {
@@ -1065,8 +1097,8 @@ fn render_remote_threads_for_anchor(
         // single discussion unit.
         let thread_lines =
             comment_panel::format_remote_thread_lines(&app.theme, thread, muted, app.forge_kind());
-        let box_top_row = *line_idx;
         for mut comment_line in thread_lines {
+            indent_comment_box_line(&mut comment_line, box_extra_indent);
             let indicator = cursor_indicator(*line_idx, current_line_idx);
             comment_line.spans.insert(
                 0,
@@ -1080,9 +1112,9 @@ fn render_remote_threads_for_anchor(
         }
         push_comment_bar(
             comment_bars,
-            box_top_row,
             source_line_row,
             Some(crate::model::LineRange::single(line)),
+            side_rows,
         );
     }
 }

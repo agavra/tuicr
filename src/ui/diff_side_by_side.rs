@@ -380,6 +380,8 @@ struct SideBySideContext<'a> {
     // RefCell so deeply-nested rendering helpers can push without each
     // intermediate function needing a `&mut Vec` parameter threaded through.
     comment_bars: std::cell::RefCell<Vec<crate::ui::diff_view::CommentBarAnchor>>,
+    old_line_rows: std::cell::RefCell<std::collections::HashMap<u32, usize>>,
+    new_line_rows: std::cell::RefCell<std::collections::HashMap<u32, usize>>,
     sbs_meta: std::cell::RefCell<std::collections::HashMap<usize, SbsRowMeta>>,
     /// Max width (indicator-less) of any full-pane commit-message row emitted
     /// this frame. Merged into `max_content_width` so horizontal scroll can
@@ -487,6 +489,8 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         current_file_idx: app.diff_state.current_file_idx,
         remote_index: app.build_remote_thread_index(),
         comment_bars: std::cell::RefCell::new(Vec::new()),
+        old_line_rows: std::cell::RefCell::new(std::collections::HashMap::new()),
+        new_line_rows: std::cell::RefCell::new(std::collections::HashMap::new()),
         sbs_meta: std::cell::RefCell::new(std::collections::HashMap::new()),
         max_full_width_content: std::cell::RefCell::new(0),
         visible_start,
@@ -584,6 +588,8 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
                 }
 
                 // Process diff lines in side-by-side format
+                ctx.old_line_rows.borrow_mut().clear();
+                ctx.new_line_rows.borrow_mut().clear();
                 let word_ranges = app.hunk_word_ranges(file_idx, hunk_idx);
                 let (new_line_idx, cursor_info) = render_hunk_lines_side_by_side(
                     &hunk.lines,
@@ -1566,10 +1572,10 @@ fn render_commit_message_line_side_by_side(
     } else {
         lines.push(Line::default());
     }
-    // Track the message width so `max_content_width` and `scroll_right` can
-    // cap horizontal scroll at the real end of the full-width prose, not just
-    // at the half-pane limits from `sbs_meta`.
-    let msg_width = 2 + diff_line.content.width();
+    // Track the prose width so `max_content_width` and `scroll_right` can
+    // cap horizontal scroll at the real end of the full-width prose (`full_pane_viewport`
+    // already reserves the 3-column indicator + 2-space indent).
+    let msg_width = diff_line.content.width();
     let mut max_full = ctx.max_full_width_content.borrow_mut();
     if msg_width > *max_full {
         *max_full = msg_width;
@@ -1757,8 +1763,9 @@ fn add_remote_threads_to_line(
             muted,
             ctx.app.forge_kind(),
         );
-        let box_top_row = line_idx;
+        let box_extra_indent = ctx.lineno_width.saturating_sub(4);
         for mut comment_line in thread_lines {
+            crate::ui::diff_view::indent_comment_box_line(&mut comment_line, box_extra_indent);
             let indicator = cursor_indicator(line_idx, ctx.current_line_idx);
             comment_line.spans.insert(
                 0,
@@ -1767,11 +1774,15 @@ fn add_remote_threads_to_line(
             lines.push(comment_line);
             line_idx += 1;
         }
+        let side_rows = match side {
+            LineSide::Old => ctx.old_line_rows.borrow(),
+            LineSide::New => ctx.new_line_rows.borrow(),
+        };
         crate::ui::diff_view::push_comment_bar(
             &mut ctx.comment_bars.borrow_mut(),
-            box_top_row,
             source_line_row,
             Some(crate::model::LineRange::single(line_num)),
+            &side_rows,
         );
     }
     line_idx
@@ -1793,6 +1804,20 @@ fn add_comments_to_line(
         && file_idx == ctx.current_file_idx
         && ctx.comment_line == Some((line_num, side));
     let mut cursor_info_out: Option<SideBySideCursorInfo> = None;
+    match side {
+        LineSide::Old => {
+            ctx.old_line_rows
+                .borrow_mut()
+                .insert(line_num, source_line_row);
+        }
+        LineSide::New => {
+            ctx.new_line_rows
+                .borrow_mut()
+                .insert(line_num, source_line_row);
+        }
+    }
+    let box_extra_indent = ctx.lineno_width.saturating_sub(4);
+    let inline_comment_width = ctx.panel_width.saturating_sub(1 + box_extra_indent);
 
     if let Some(comments) = line_comments.get(&line_num) {
         for comment in comments {
@@ -1817,25 +1842,28 @@ fn add_comments_to_line(
                         ctx.comment_cursor,
                         line_range,
                         true,
-                        ctx.panel_width.saturating_sub(1),
+                        inline_comment_width,
                         ctx.app
                             .comment_vim_mode_label()
                             .as_ref()
                             .map(|(t, w)| (t.as_str(), *w)),
                         ctx.app.supports_keyboard_enhancement,
                     );
-                    let box_top_row = line_idx;
                     let box_end = line_idx + input_lines.len().saturating_sub(1);
                     let annotations_replaced = App::comment_display_lines(comment, ctx.panel_width);
                     cursor_info_out = Some((
                         line_idx + cursor_info.line_offset,
-                        1 + cursor_info.column,
+                        1 + box_extra_indent as u16 + cursor_info.column,
                         line_idx,
                         box_end,
                         annotations_replaced,
                     ));
 
                     for mut input_line in input_lines {
+                        crate::ui::diff_view::indent_comment_box_line(
+                            &mut input_line,
+                            box_extra_indent,
+                        );
                         let indicator = cursor_indicator(line_idx, ctx.current_line_idx);
                         input_line.spans.insert(
                             0,
@@ -1847,17 +1875,20 @@ fn add_comments_to_line(
                         lines.push(input_line);
                         line_idx += 1;
                     }
+                    let side_rows = match side {
+                        LineSide::Old => ctx.old_line_rows.borrow(),
+                        LineSide::New => ctx.new_line_rows.borrow(),
+                    };
                     crate::ui::diff_view::push_comment_bar(
                         &mut ctx.comment_bars.borrow_mut(),
-                        box_top_row,
                         source_line_row,
                         line_range,
+                        &side_rows,
                     );
                 } else {
                     let line_range = comment
                         .line_range
                         .or_else(|| Some(LineRange::single(line_num)));
-                    let box_top_row = line_idx;
                     let rows = App::comment_display_lines(comment, ctx.panel_width);
                     // The bar is recorded either way: it is painted above the
                     // box, so it can be on screen while the box itself is not.
@@ -1869,10 +1900,14 @@ fn add_comments_to_line(
                             comment_type_presentation(ctx.app, &comment.comment_type),
                             &comment.content,
                             line_range,
-                            ctx.panel_width.saturating_sub(1),
+                            inline_comment_width,
                             (comment.author != ctx.app.username).then_some(comment.author.as_str()),
                         );
                         for mut comment_line in comment_lines {
+                            crate::ui::diff_view::indent_comment_box_line(
+                                &mut comment_line,
+                                box_extra_indent,
+                            );
                             let indicator = cursor_indicator(line_idx, ctx.current_line_idx);
                             comment_line.spans.insert(
                                 0,
@@ -1885,11 +1920,15 @@ fn add_comments_to_line(
                             line_idx += 1;
                         }
                     }
+                    let side_rows = match side {
+                        LineSide::Old => ctx.old_line_rows.borrow(),
+                        LineSide::New => ctx.new_line_rows.borrow(),
+                    };
                     crate::ui::diff_view::push_comment_bar(
                         &mut ctx.comment_bars.borrow_mut(),
-                        box_top_row,
                         source_line_row,
                         line_range,
+                        &side_rows,
                     );
                 }
             }
@@ -1908,24 +1947,24 @@ fn add_comments_to_line(
             ctx.comment_cursor,
             line_range,
             false,
-            ctx.panel_width.saturating_sub(1),
+            inline_comment_width,
             ctx.app
                 .comment_vim_mode_label()
                 .as_ref()
                 .map(|(t, w)| (t.as_str(), *w)),
             ctx.app.supports_keyboard_enhancement,
         );
-        let box_top_row = line_idx;
         let box_end = line_idx + input_lines.len().saturating_sub(1);
         cursor_info_out = Some((
             line_idx + cursor_info.line_offset,
-            1 + cursor_info.column,
+            1 + box_extra_indent as u16 + cursor_info.column,
             line_idx,
             box_end,
             0,
         ));
 
         for mut input_line in input_lines {
+            crate::ui::diff_view::indent_comment_box_line(&mut input_line, box_extra_indent);
             let indicator = cursor_indicator(line_idx, ctx.current_line_idx);
             input_line.spans.insert(
                 0,
@@ -1934,11 +1973,15 @@ fn add_comments_to_line(
             lines.push(input_line);
             line_idx += 1;
         }
+        let side_rows = match side {
+            LineSide::Old => ctx.old_line_rows.borrow(),
+            LineSide::New => ctx.new_line_rows.borrow(),
+        };
         crate::ui::diff_view::push_comment_bar(
             &mut ctx.comment_bars.borrow_mut(),
-            box_top_row,
             source_line_row,
             line_range,
+            &side_rows,
         );
     }
 

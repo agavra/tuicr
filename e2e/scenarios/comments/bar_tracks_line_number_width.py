@@ -30,9 +30,14 @@ def main(s: Scenario) -> None:
     anchor_rows = [ln for ln in scr.split("\n") if "line 10048 changed" in ln]
     assert anchor_rows, f"no anchor row found after commenting\n{scr}"
     anchor = anchor_rows[0]
-    assert "10048╭" in anchor or "10048 ▌" in anchor, (
-        f"the anchor-row gutter does not show the full 5-digit line number followed by the bar cap; the comment-box "
-        f"bar stamped at a fixed column 5 and ate a digit.\n{anchor!r}"
+    assert "10048╭" in anchor, (
+        f"the anchor-row gutter does not show the full 5-digit line number followed by `╭`:\n{anchor!r}"
     )
     assert "1004╭" not in anchor, f"the gutter still shows the bar cap at col 5 (hiding the 5th digit):\n{anchor!r}"
+    box_tops = [ln for ln in scr.split("\n") if "├" in ln and "L10048" in ln]
+    assert box_tops, f"no comment box top border found for L10048\n{scr}"
+    assert anchor.index("╭") == box_tops[0].index("├"), (
+        f"comment bar cap `╭` (col {anchor.index('╭')}) is misaligned with box connector `├` "
+        f"(col {box_tops[0].index('├')}):\n{anchor!r}\n{box_tops[0]!r}"
+    )
     tui.quit()
