@@ -774,6 +774,8 @@ impl App {
     /// for example between `git commit` and the next edit. The session stays
     /// as it was, and the next non-empty reload reconciles as usual.
     pub fn show_emptied_review(&mut self) {
+        // As in `reload_diff_files`: an older watch tick must not refill it.
+        self.diff_watch_reload = None;
         self.diff_files.clear();
         self.reset_diff_state();
         self.file_list_state = FileListState::default();
@@ -1353,10 +1355,8 @@ impl App {
         if full_reload {
             self.persist_diff_reconciliation(&diff_files)?;
         }
-        if !self.revision_draft_paths().is_empty() {
-            // A watch tick that read an earlier draft must not overwrite the reload.
-            self.diff_watch_reload = None;
-        }
+        // A watch tick that read the files earlier must not overwrite the reload.
+        self.diff_watch_reload = None;
         let (count, applied_invalidated) = self.apply_diff_files(diff_files, !full_reload);
         Ok((
             count,
@@ -2166,14 +2166,31 @@ fn probe_highlighter() -> &'static SyntaxHighlighter {
 
 /// Fingerprint of one file. `content_hash` alone is insufficient: binary and
 /// too-large files all carry the same empty-hunks hash, so a file flipping to
-/// too-large would otherwise look unchanged.
+/// too-large would otherwise look unchanged, and it leaves out where each hunk
+/// sits, so lines inserted above one would keep its old line numbers on screen.
 ///
-/// Everything written after the path is fixed width, which is what keeps the
-/// variable-length path unambiguous. Adding another variable-length field here
-/// would need a delimiter.
+/// Every variable-length field is preceded by its length, which keeps the
+/// encoding unambiguous.
 fn file_fingerprint(file: &DiffFile, staged_markers: bool) -> u64 {
     let mut hasher = crate::hash::Fnv1aHasher::new();
-    hasher.write(file.display_path().to_string_lossy().as_bytes());
+    for path in [&file.old_path, &file.new_path] {
+        let bytes = path
+            .as_ref()
+            .map(|path| path.as_os_str().as_encoded_bytes());
+        hasher.write(&bytes.map_or(u64::MAX, |b| b.len() as u64).to_le_bytes());
+        hasher.write(bytes.unwrap_or_default());
+    }
+    hasher.write(&(file.hunks.len() as u64).to_le_bytes());
+    for hunk in &file.hunks {
+        for n in [
+            hunk.old_start,
+            hunk.old_count,
+            hunk.new_start,
+            hunk.new_count,
+        ] {
+            hasher.write(&n.to_le_bytes());
+        }
+    }
     hasher.write(&[
         file.status.as_char() as u8,
         file.is_binary as u8,

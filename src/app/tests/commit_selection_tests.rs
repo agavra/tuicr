@@ -1053,6 +1053,35 @@ fn space_in_inline_selector_still_toggles_commit_selection() {
     assert_eq!(app.commit_selection_range, Some((2, 5)));
 }
 
+/// Expanded context and EOF line counts read the revision the diff ends at:
+/// a commit once the pane is narrowed to commits, else the working tree.
+#[test]
+fn should_read_context_at_the_newest_commit_of_a_narrowed_combined_review() {
+    let rows = vec![
+        App::staged_commit_entry(),
+        App::unstaged_commit_entry(),
+        normal_commit("c3"),
+        normal_commit("c2"),
+        normal_commit("c1"),
+    ];
+    let mut app = build_app(rows.clone());
+    app.review_commits = rows;
+    app.diff_source =
+        DiffSource::StagedUnstagedAndCommits(["c1", "c2", "c3"].map(String::from).to_vec());
+    for (range, revision) in [
+        (Some((4, 4)), Some("c1")),
+        (Some((3, 4)), Some("c2")),
+        (Some((2, 4)), Some("c3")),
+        (Some((1, 4)), None),
+        (Some((0, 1)), None),
+        (Some((0, 4)), None),
+        (None, None),
+    ] {
+        app.commit_selection_range = range;
+        assert_eq!(app.ref_commit(), revision, "{range:?}");
+    }
+}
+
 /// A commit subset hashes differently from the cumulative diff. Narrowing the
 /// commit pane must not read that as the file changing and drop its mark.
 #[test]

@@ -2073,17 +2073,27 @@ impl ThemePickerState {
 /// candidate's index plus its match positions, ranked best-first.
 type FilteredResults = Vec<(usize, Vec<usize>)>;
 
+/// One file listed in the `<leader>p` picker.
+#[derive(Debug, Clone)]
+pub struct FilePickerCandidate {
+    /// Absolute `diff_files` index when the picker opened.
+    pub file_idx: usize,
+    /// The file's identity. `label` is lossy, so two files can share one.
+    pub path: PathBuf,
+    /// Text shown and matched against the filter.
+    pub label: String,
+}
+
 /// `<leader>p` file picker state (`InputMode::FilePicker`).
 ///
-/// `candidates` pairs each listed file's absolute `diff_files` index with its
-/// display path, captured once when the picker opens from the files that pass
-/// `App::file_passes_filter`. `draft` is the open `/` prompt, the same shape
+/// `candidates` are captured once when the picker opens, from the files that
+/// pass `App::file_passes_filter`. `draft` is the open `/` prompt, the same shape
 /// as `ThemePickerState`'s, but it narrows the list as it is typed and its
 /// `Enter` jumps straight to the selected match, so there is no committed
 /// filter to keep.
 #[derive(Default)]
 pub struct FilePickerState {
-    pub candidates: Vec<(usize, String)>,
+    pub candidates: Vec<FilePickerCandidate>,
     pub draft: Option<String>,
     /// File highlighted when the draft opened, restored if it is discarded.
     pub file_before_draft: Option<usize>,
@@ -2139,9 +2149,10 @@ impl FilePickerState {
                 .candidates
                 .iter()
                 .enumerate()
-                .filter_map(|(idx, (_, path))| {
+                .filter_map(|(idx, candidate)| {
                     let mut indices = Vec::new();
-                    atom.indices(Utf32Str::new(path, &mut buf), &mut matcher, &mut indices)
+                    let haystack = Utf32Str::new(&candidate.label, &mut buf);
+                    atom.indices(haystack, &mut matcher, &mut indices)
                         .map(|score| {
                             let positions = indices.into_iter().map(|p| p as usize).collect();
                             (score, idx, positions)
@@ -2170,15 +2181,12 @@ impl FilePickerState {
     /// The absolute `diff_files` index of the highlighted row, if any rows
     /// are visible.
     pub fn selected_file_idx(&self) -> Option<usize> {
-        self.selected_candidate().map(|(file_idx, _)| *file_idx)
+        self.selected_candidate()
+            .map(|candidate| candidate.file_idx)
     }
 
-    /// The display path of the highlighted row, if any rows are visible.
-    pub fn selected_path(&self) -> Option<&str> {
-        self.selected_candidate().map(|(_, path)| path.as_str())
-    }
-
-    fn selected_candidate(&self) -> Option<&(usize, String)> {
+    /// The highlighted file, if any rows are visible.
+    pub fn selected_candidate(&self) -> Option<&FilePickerCandidate> {
         self.filtered_indices()
             .get(self.selected())
             .and_then(|&(idx, _)| self.candidates.get(idx))

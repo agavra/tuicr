@@ -37,6 +37,17 @@ impl App {
             self.set_warning(warning);
             return;
         }
+        // Everything below anchors comments from the diff on screen to the
+        // selected commits, so the two have to agree.
+        if !self.pr_selection_is_displayed() {
+            self.set_warning(if self.pr_range_reload_state.is_some() {
+                "Cannot submit: the selected commits' diff is still loading"
+            } else {
+                "Cannot submit: the diff on screen is not the selected commits' diff. \
+                 Select the commits again to load it"
+            });
+            return;
+        }
         // When the inline commit selector shows a strict subset, comments
         // anchor to the displayed (subset) diff, so `commit_id` must be the
         // SHA the diff was computed against — otherwise GitHub rejects with
@@ -544,7 +555,9 @@ impl App {
             return;
         };
         self.apply_submit_success(&posted, &Self::partial_response());
-        let _ = self.save_current_session_merging_external();
+        if self.save_current_session_merging_external().is_err() {
+            self.dirty = true;
+        }
     }
 
     /// The part of `in_flight` that the receipts say went out, if any.
@@ -620,7 +633,7 @@ impl App {
         self.apply_submit_success(&in_flight, &response);
 
         // Post-submit save — captures the lifecycle transitions.
-        let _ = self.save_current_session_merging_external();
+        let saved = self.save_current_session_merging_external();
 
         let inline_count = in_flight.mappable.len();
         let summary_count = in_flight.moved_to_summary_count;
@@ -651,7 +664,17 @@ impl App {
         if in_flight.event != SubmitEvent::Draft {
             self.mark_pr_commits_reviewed_through(&in_flight.head_sha_snapshot);
         }
-        self.set_message(message);
+        match saved {
+            Ok(_) => self.set_message(message),
+            // The review is posted, but a reopened session would still offer
+            // its comments for submit.
+            Err(e) => {
+                self.dirty = true;
+                self.set_warning(format!(
+                    "{message}, but this could not be saved locally (:w to retry): {e}"
+                ));
+            }
+        }
 
         // Refetch remote threads so the just-submitted comments appear immediately.
         self.refetch_pr_threads();

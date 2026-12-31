@@ -447,6 +447,28 @@ fn detection_follows_the_review_repository_root() {
     assert!(collapsed(&app, "api.pb.go"));
 }
 
+/// `--all-files` from a subdirectory shows paths relative to it, while the
+/// root's patterns are relative to the root.
+#[test]
+fn detection_uses_the_repository_root_below_it() {
+    let dir = repo();
+    fs::write(
+        dir.path().join(".gitattributes"),
+        "sub/gen.rs linguist-generated\n/other.rs linguist-generated\n",
+    )
+    .expect("write .gitattributes");
+    let mut app = app_in(&dir, &["gen.rs", "other.rs"]);
+    // As at startup, the launch directory is known before the root.
+    app.vcs_info.root_path = dir.path().join("sub");
+    app.rebuild_annotations();
+    app.pristine_repo_root = Some(dir.path().to_path_buf());
+
+    app.rebuild_annotations();
+
+    assert!(app.is_generated_file(Path::new("gen.rs")));
+    assert!(!app.is_generated_file(Path::new("other.rs")));
+}
+
 #[test]
 fn gitlab_generated_files_collapse_like_linguist_generated_ones() {
     let dir = repo();

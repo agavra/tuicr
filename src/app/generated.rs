@@ -23,7 +23,7 @@ impl App {
     /// Resolve attributes in the checkout, or the forge's verified local clone in PR mode.
     fn generated_attributes_root(&self) -> Option<PathBuf> {
         if self.vcs_info.root_path.is_absolute() {
-            return Some(self.vcs_info.root_path.clone());
+            return Some(self.ignore_repo_root().to_path_buf());
         }
         self.forge_backend
             .as_deref()
@@ -61,9 +61,21 @@ impl App {
             .cloned()
             .collect();
 
-        let detected = crate::profile::time("generated.detect", || {
-            crate::vcs::detect_generated(&root, &unprobed)
-        });
+        // `--all-files` from a subdirectory displays paths relative to that
+        // directory, while attributes match paths relative to the root.
+        let prefix = self
+            .vcs_info
+            .root_path
+            .strip_prefix(&root)
+            .unwrap_or_else(|_| Path::new(""));
+        let repo_paths: Vec<PathBuf> = unprobed.iter().map(|path| prefix.join(path)).collect();
+        let detected: Vec<PathBuf> = crate::profile::time("generated.detect", || {
+            crate::vcs::detect_generated(&root, &repo_paths)
+        })
+        .iter()
+        .filter_map(|path| path.strip_prefix(prefix).ok())
+        .map(Path::to_path_buf)
+        .collect();
 
         self.generated_probed.extend(unprobed);
         let changed = root_changed || !detected.is_empty();

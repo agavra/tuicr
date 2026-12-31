@@ -311,9 +311,8 @@ impl App {
         Ok(())
     }
 
-    /// Resolve the right `ContextProvider` for the current diff source.
-    /// In PR mode (with a forge backend present), expansion goes through the
-    /// forge; otherwise it goes through the local VCS backend.
+    /// The commit whose files the local diff on screen ends at, or `None` when
+    /// it ends at the working tree.
     pub(in crate::app) fn ref_commit(&self) -> Option<&str> {
         match &self.diff_source {
             DiffSource::CommitRange(commits) => {
@@ -329,6 +328,21 @@ impl App {
                     commits.last().map(|s| s.as_str())
                 }
             }
+            // Narrowed to commits alone, the diff ends at the newest one
+            // selected. The staged and unstaged rows sit in front of every
+            // commit, so any of them in the range would be its first row.
+            DiffSource::StagedUnstagedAndCommits(_)
+                if Self::is_strict_commit_selection(
+                    self.commit_selection_range,
+                    self.review_commits.len(),
+                ) =>
+            {
+                let (start, _) = self.commit_selection_range?;
+                self.review_commits
+                    .get(start)
+                    .filter(|commit| !Self::is_special_commit(commit))
+                    .map(|commit| commit.id.as_str())
+            }
             _ => None,
         }
     }
@@ -343,6 +357,9 @@ impl App {
         )
     }
 
+    /// Resolve the right `ContextProvider` for the current diff source.
+    /// In PR mode (with a forge backend present), expansion goes through the
+    /// forge; otherwise it goes through the local VCS backend.
     pub(in crate::app) fn context_provider(&self) -> Box<dyn ContextProvider + '_> {
         if let (DiffSource::PullRequest(pr), Some(backend)) =
             (&self.diff_source, self.forge_backend.as_ref())
