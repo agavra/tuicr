@@ -493,15 +493,13 @@ impl App {
         let Some(file) = self.diff_files.get(file_idx) else {
             return false;
         };
-        match self.session.files.get(file.display_path()) {
-            Some(review) if !review.reviewed_hunks.is_empty() => {}
+        let review = match self.session.files.get(file.display_path()) {
+            Some(review) if !review.reviewed_hunks.is_empty() => review,
             _ => return false,
-        }
-
-        let Some((path, key)) = self.hunk_review_target(file_idx, hunk_idx) else {
-            return false;
         };
-        self.session.is_hunk_reviewed(&path, &key)
+        let keys = self.hunk_keys.keys(file);
+        keys.get(hunk_idx)
+            .is_some_and(|key| review.reviewed_hunks.contains(key))
     }
 
     /// Whether a file should currently hide its body, leaving only its header

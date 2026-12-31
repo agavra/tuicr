@@ -29,9 +29,10 @@ impl App {
             .iter()
             .position(|candidate| candidate.file_idx == self.diff_state.current_file_idx)
             .unwrap_or(0);
-        self.file_picker.candidates = candidates;
-        self.file_picker.draft = None;
-        self.file_picker.list_state = ratatui::widgets::ListState::default();
+        self.file_picker = FilePickerState {
+            candidates,
+            ..FilePickerState::default()
+        };
         self.file_picker.select(selected);
         self.input_mode = InputMode::FilePicker;
     }
@@ -98,14 +99,12 @@ impl App {
     pub fn begin_file_picker_filter(&mut self) {
         self.file_picker.file_before_draft = self.file_picker.selected_file_idx();
         self.file_picker.draft = Some(String::new());
-        self.file_picker.filter_cache.borrow_mut().take();
     }
 
     pub fn file_picker_filter_insert_char(&mut self, ch: char) {
         if let Some(draft) = self.file_picker.draft.as_mut() {
             draft.push(ch);
             self.file_picker.select(0);
-            self.file_picker.filter_cache.borrow_mut().take();
         }
     }
 
@@ -113,7 +112,6 @@ impl App {
         if let Some(draft) = self.file_picker.draft.as_mut() {
             draft.pop();
             self.file_picker.select(0);
-            self.file_picker.filter_cache.borrow_mut().take();
         }
     }
 
@@ -124,7 +122,6 @@ impl App {
         if let Some(draft) = self.file_picker.draft.as_mut() {
             let _ = crate::text_edit::delete_word_before(draft, draft.len());
             self.file_picker.select(0);
-            self.file_picker.filter_cache.borrow_mut().take();
         }
     }
 
@@ -132,7 +129,6 @@ impl App {
         if let Some(draft) = self.file_picker.draft.as_mut() {
             draft.clear();
             self.file_picker.select(0);
-            self.file_picker.filter_cache.borrow_mut().take();
         }
     }
 
@@ -141,7 +137,6 @@ impl App {
     /// stays open.
     pub fn cancel_file_picker_filter(&mut self) {
         self.file_picker.draft = None;
-        self.file_picker.filter_cache.borrow_mut().take();
         let previous = self.file_picker.file_before_draft.take();
         let position = self
             .file_picker

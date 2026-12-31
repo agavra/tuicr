@@ -75,8 +75,7 @@ impl App {
         self.pr_reload_rx = None;
         self.pr_range_reload_state = None;
         self.pr_range_reload_rx = None;
-        // Latest known remote head — equal to the session head at open time;
-        // refreshed by future `gh pr view` calls in PR 6.
+        // Latest known remote head — equal to the session head at open time.
         self.current_pr_head = Some(details.head_sha.clone());
         self.input_mode = InputMode::Normal;
         self.file_picker = FilePickerState::default();

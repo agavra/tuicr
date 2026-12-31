@@ -108,7 +108,10 @@ mod tests {
         assert_fresh(&file);
 
         // Explicit clear drops cached entries.
+        let cached = cache.keys(&shifted);
+        assert!(Arc::ptr_eq(&cached, &cache.keys(&shifted)));
         cache.clear();
+        assert!(!Arc::ptr_eq(&cached, &cache.keys(&shifted)));
         assert_fresh(&shifted);
     }
 

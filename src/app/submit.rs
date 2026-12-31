@@ -6,9 +6,6 @@ impl App {
     /// current PR session, map each one against the displayed diff, bucket
     /// the results, and transition into the resolver (when there are
     /// unmappable comments) or the final-confirmation modal.
-    ///
-    /// PR 5 does not call the network; `[y]` in the confirmation modal
-    /// stubs a "PR 6 will wire the network call" info message.
     pub fn start_submit(&mut self, event: crate::forge::submit::SubmitEvent) {
         self.start_submit_with(event, false);
     }
@@ -220,18 +217,13 @@ impl App {
 
     /// Move the action-picker cursor down by one row, wrapping at the end.
     pub fn submit_picker_cursor_down(&mut self) {
-        let total = SUBMIT_PICKER_EVENTS.len();
-        if total > 0 {
-            self.submit_picker_cursor = (self.submit_picker_cursor + 1) % total;
-        }
+        self.submit_picker_cursor = (self.submit_picker_cursor + 1) % SUBMIT_PICKER_EVENTS.len();
     }
 
     /// Move the action-picker cursor up by one row, wrapping at the start.
     pub fn submit_picker_cursor_up(&mut self) {
         let total = SUBMIT_PICKER_EVENTS.len();
-        if total > 0 {
-            self.submit_picker_cursor = (self.submit_picker_cursor + total - 1) % total;
-        }
+        self.submit_picker_cursor = (self.submit_picker_cursor + total - 1) % total;
     }
 
     /// Confirm the action picker selection: dispatch into preflight with the
@@ -304,9 +296,7 @@ impl App {
     }
 
     /// True iff the original review head and the latest known PR head
-    /// disagree. PR 5 cannot trigger this (the open-time head equals
-    /// `current_pr_head`), but the field is exposed so the renderer can
-    /// fold the warning in once PR 6 refreshes the remote head.
+    /// disagree.
     pub fn submit_head_is_stale(&self) -> bool {
         let Some(state) = self.submit_state.as_ref() else {
             return false;
@@ -333,7 +323,7 @@ impl App {
         })
     }
 
-    /// Confirm submit — PR 6 dispatches the async `gh api .../reviews` call.
+    /// Confirm submit and dispatch the async create-review call.
     /// Builds the body + payload on the main thread, saves the session, then
     /// hands off to `spawn_pr_submit`. The modal disappears immediately; a
     /// status-bar spinner takes over until the result lands in

@@ -25,11 +25,13 @@ use crate::review_store::{AddCommentRequest, CommentTarget, add_comment_to_sessi
 use crate::syntax::SyntaxHighlighter;
 use crate::theme::Theme;
 use crate::update::UpdateInfo;
+#[cfg(test)]
+use crate::vcs::traits::WorkingCopyModel;
 use crate::vcs::{
     ChangeKind, CommitInfo, DiffWhitespaceMode, FileBackend, GitBackendPreference, PrNoopVcs,
-    ResolvedRevisionRange, RevisionDiffTarget, VcsBackend, VcsChangeStatus, VcsInfo,
-    WorkingCopyModel, detect_vcs, eof_gap_after_hunk, first_new_line_after, first_old_line_after,
-    gap_before_hunk, last_new_line_before, last_old_line_before, offset_after_hunk,
+    ResolvedRevisionRange, RevisionDiffTarget, VcsBackend, VcsChangeStatus, VcsInfo, detect_vcs,
+    eof_gap_after_hunk, first_new_line_after, first_old_line_after, gap_before_hunk,
+    last_new_line_before, last_old_line_before, offset_after_hunk,
 };
 use crate::word_diff::ChangedRanges;
 pub(crate) use clipboard::CopyStatus;
@@ -44,21 +46,20 @@ pub const STAGED_SELECTION_ID: &str = "__tuicr_staged__";
 pub const UNSTAGED_SELECTION_ID: &str = "__tuicr_unstaged__";
 pub const GAP_EXPAND_BATCH: usize = 20;
 
-fn char_slice(s: &str, lo_char: usize, hi_char: Option<usize>) -> &str {
+fn char_slice(s: &str, lo_char: usize, hi_char: usize) -> &str {
+    if hi_char <= lo_char {
+        return "";
+    }
     let mut indices = s.char_indices();
     let lo_byte = indices
         .by_ref()
         .nth(lo_char)
         .map(|(b, _)| b)
         .unwrap_or(s.len());
-    let hi_byte = match hi_char {
-        None => s.len(),
-        Some(hi) if hi <= lo_char => return "",
-        Some(hi) => indices
-            .nth(hi - lo_char - 1)
-            .map(|(b, _)| b)
-            .unwrap_or(s.len()),
-    };
+    let hi_byte = indices
+        .nth(hi_char - lo_char - 1)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len());
     &s[lo_byte..hi_byte]
 }
 
@@ -490,64 +491,6 @@ pub fn annotation_file_idx(annotation: &AnnotatedLine) -> Option<usize> {
         | AnnotatedLine::ExpandedContext { .. }
         | AnnotatedLine::RemoteThreadLine { .. }
         | AnnotatedLine::Spacing => None,
-    }
-}
-
-/// Search `line_annotations` for the annotation whose line number on the given
-/// `side` best matches `target_lineno` within the file identified by
-/// `current_file`. `side` selects whether to compare against `new_lineno`
-/// (post-change) or `old_lineno` (pre-change).
-///
-/// Test-only entry point that exercises the core matching algorithm against
-/// `DiffLine` / `SideBySideLine` annotations. Production code goes through
-/// `App::find_source_line_in_diff`, which also resolves `ExpandedContext`
-/// lines through `get_expanded_line`.
-#[cfg(test)]
-pub fn find_source_line(
-    annotations: &[AnnotatedLine],
-    current_file: usize,
-    target_lineno: u32,
-    side: LineSide,
-) -> FindSourceLineResult {
-    let mut best: Option<(usize, u32)> = None; // (index, distance)
-
-    for (idx, annotation) in annotations.iter().enumerate() {
-        let (file_idx, old_lineno, new_lineno) = match annotation {
-            AnnotatedLine::DiffLine {
-                file_idx,
-                old_lineno,
-                new_lineno,
-                ..
-            } => (*file_idx, *old_lineno, *new_lineno),
-            AnnotatedLine::SideBySideLine {
-                file_idx,
-                old_lineno,
-                new_lineno,
-                ..
-            } => (*file_idx, *old_lineno, *new_lineno),
-            _ => continue,
-        };
-        if file_idx != current_file {
-            continue;
-        }
-        let candidate = match side {
-            LineSide::New => new_lineno,
-            LineSide::Old => old_lineno,
-        };
-        if let Some(ln) = candidate {
-            let dist = ln.abs_diff(target_lineno);
-            if dist == 0 {
-                return FindSourceLineResult::Exact(idx);
-            }
-            if best.is_none() || dist < best.unwrap().1 {
-                best = Some((idx, dist));
-            }
-        }
-    }
-
-    match best {
-        Some((idx, _)) => FindSourceLineResult::Nearest(idx),
-        None => FindSourceLineResult::NotFound,
     }
 }
 
@@ -1503,9 +1446,7 @@ pub struct App {
     /// Background-thread channel that delivers the create-review result.
     /// `Receiver` is only present while a submit is in flight.
     pub pr_submit_rx: Option<std::sync::mpsc::Receiver<PrSubmitEvent>>,
-    /// Latest known PR head SHA from the remote. PR 5 leaves this as the
-    /// open-time head so the stale-head warning never fires; PR 6 may refresh
-    /// it via a pre-submit `gh pr view` to power the warning.
+    /// Latest known PR head SHA from the remote. Powers the stale-head warning.
     pub current_pr_head: Option<String>,
     /// Extended PR metadata rendered at the top of the diff view. Populated in PR mode.
     pub pr_info: Option<crate::forge::traits::PullRequestInfo>,
@@ -1822,33 +1763,8 @@ impl FileListState {
     }
 }
 
-#[derive(Default)]
-pub struct CommentNavigatorState {
-    pub list_state: ratatui::widgets::ListState,
-    pub scroll_x: usize,
-    pub viewport_width: usize,    // Set during render
-    pub viewport_height: usize,   // Set during render
-    pub max_content_width: usize, // Set during render
-}
-
-impl CommentNavigatorState {
-    pub fn selected(&self) -> usize {
-        self.list_state.selected().unwrap_or(0)
-    }
-
-    pub fn select(&mut self, index: usize) {
-        self.list_state.select(Some(index));
-    }
-
-    pub fn scroll_left(&mut self, cols: usize) {
-        self.scroll_x = self.scroll_x.saturating_sub(cols);
-    }
-
-    pub fn scroll_right(&mut self, cols: usize) {
-        let max_scroll_x = self.max_content_width.saturating_sub(self.viewport_width);
-        self.scroll_x = (self.scroll_x.saturating_add(cols)).min(max_scroll_x);
-    }
-}
+/// The comment navigator scrolls and selects like the file list.
+pub type CommentNavigatorState = FileListState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentNavigatorKey {
@@ -2101,7 +2017,7 @@ pub struct FilePickerState {
     pub list_state: ratatui::widgets::ListState,
     /// Cached `(draft, filtered_indices)` results, recomputed only when
     /// `draft` changes. `RefCell` allows caching from the `&self`
-    /// `filtered_indices` accessor; invalidated by every draft mutation.
+    /// `filtered_indices` accessor.
     filter_cache: RefCell<Option<(String, FilteredResults)>>,
 }
 

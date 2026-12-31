@@ -26,7 +26,7 @@ impl App {
             let snippet = if let Some(content) = self.content_for_side(idx, side) {
                 let total = content.chars().count();
                 let (lo, hi) = sel.char_range(idx, total);
-                char_slice(content, lo, Some(hi)).to_string()
+                char_slice(content, lo, hi).to_string()
             } else if let Some(text) = self.atomic_text_for_annotation(idx) {
                 text
             } else {

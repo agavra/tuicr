@@ -250,17 +250,14 @@ fn row_status_widens_only_for_a_staging_index() {
         staged: true,
         unstaged: true,
     };
-    assert_eq!(
-        App::worktree_row_status(WorkingCopyModel::StagingIndex, clean),
-        both
-    );
+    assert_eq!(WorkingCopyModel::StagingIndex.worktree_rows(clean), both);
     for model in [
         WorkingCopyModel::WorkingCopyCommit,
         WorkingCopyModel::WorkingCopy,
         WorkingCopyModel::Snapshot,
     ] {
         assert_eq!(
-            App::worktree_row_status(model, clean),
+            model.worktree_rows(clean),
             clean,
             "{model:?} must keep the real status"
         );

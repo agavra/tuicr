@@ -741,10 +741,14 @@ impl App {
         }
     }
 
-    /// Like the free `find_source_line` but also resolves `ExpandedContext`
-    /// annotations through `get_expanded_line` so newly-revealed context lines
-    /// count toward the match.
-    fn find_source_line_in_diff(&self, target_lineno: u32, side: LineSide) -> FindSourceLineResult {
+    /// The annotation of the current file whose line number on `side` is
+    /// `target_lineno` or, failing that, nearest to it (the first one on a tie).
+    /// Revealed context lines count too.
+    pub(in crate::app) fn find_source_line_in_diff(
+        &self,
+        target_lineno: u32,
+        side: LineSide,
+    ) -> FindSourceLineResult {
         let current_file = self.diff_state.current_file_idx;
         let mut best: Option<(usize, u32)> = None;
 
@@ -1596,24 +1600,9 @@ impl App {
                                     i += 1;
                                 }
                                 LineOrigin::Deletion => {
-                                    // Find consecutive deletions
                                     let del_start = i;
-                                    let mut del_end = i + 1;
-                                    while del_end < lines.len()
-                                        && lines[del_end].origin == LineOrigin::Deletion
-                                    {
-                                        del_end += 1;
-                                    }
-
-                                    // Find consecutive additions following deletions
+                                    let (del_end, add_end) = Self::change_run_ends(lines, i);
                                     let add_start = del_end;
-                                    let mut add_end = add_start;
-                                    while add_end < lines.len()
-                                        && lines[add_end].origin == LineOrigin::Addition
-                                    {
-                                        add_end += 1;
-                                    }
-
                                     let del_count = del_end - del_start;
                                     let add_count = add_end - add_start;
                                     // Paired lines use max of the two counts

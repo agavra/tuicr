@@ -14,6 +14,12 @@ fn normalize_path_filter(path: &str) -> Option<String> {
     Some(path.to_string())
 }
 
+/// Whether `path` is the normalized `filter` or lies below it. An empty filter
+/// matches nothing.
+fn matches_path_filter(path: &Path, filter: &str) -> bool {
+    !filter.is_empty() && path.starts_with(filter)
+}
+
 impl App {
     pub(in crate::app) fn staged_commit_entry() -> CommitInfo {
         CommitInfo {
@@ -109,27 +115,9 @@ impl App {
         self.session.add_diff_file(&self.diff_files[0]);
     }
 
-    /// Which of the "Staged changes" and "Unstaged changes" rows a commit
-    /// list should carry, given the tree's real `status`.
-    ///
-    /// A staging index (Git) always carries both, so the two rows sit at
-    /// fixed offsets whatever the tree holds: a side emptying never shifts the
-    /// commits below it, and picking an empty side opens an empty review that
-    /// says so. Every other [`WorkingCopyModel`] keeps a row only while its
-    /// side has changes (`WorkingCopyModel::worktree_rows`).
-    ///
-    /// This decides rows only. Callers that pick a default diff source or
-    /// report "nothing to review" read the real status instead.
-    pub(in crate::app) fn worktree_row_status(
-        model: WorkingCopyModel,
-        status: VcsChangeStatus,
-    ) -> VcsChangeStatus {
-        model.worktree_rows(status)
-    }
-
     /// Where the selector cursor starts: on the first row that has something
     /// to review. Git keeps both working-tree rows even when they are empty
-    /// (`worktree_row_status`), so row 0 can be an empty side, and `Enter`
+    /// (`WorkingCopyModel::worktree_rows`), so row 0 can be an empty side, and `Enter`
     /// there would open an empty review rather than the newest commit.
     ///
     /// `status` is the tree's real status. Preference follows the row order:
@@ -200,14 +188,22 @@ impl App {
         };
         diff_files
             .into_iter()
-            .filter(|f| {
-                let display = f.display_path().to_string_lossy();
-                display == path.as_str() || display.starts_with(&format!("{path}/"))
-            })
+            .filter(|f| matches_path_filter(f.display_path(), &path))
             .collect()
     }
 
-    fn require_non_empty_diff_files(diff_files: Vec<DiffFile>) -> Result<Vec<DiffFile>> {
+    /// Drop the files `.tuicrignore` or the path filter excludes from a fetched
+    /// diff. Nothing left is `NoChanges`.
+    fn filter_fetched_diff(
+        vcs: &dyn VcsBackend,
+        repo_root: &Path,
+        path_filter: Option<&str>,
+        diff_files: Vec<DiffFile>,
+    ) -> Result<Vec<DiffFile>> {
+        let mut diff_files = Self::filter_ignored_diff_files(vcs, repo_root, diff_files);
+        if let Some(path) = path_filter {
+            diff_files = Self::filter_by_path(diff_files, path);
+        }
         if diff_files.is_empty() {
             return Err(TuicrError::NoChanges);
         }
@@ -225,13 +221,8 @@ impl App {
             || vcs.get_working_tree_diff(highlighter),
             profile_diff_result,
         )?;
-        let diff_files = Self::filter_ignored_diff_files(vcs, repo_root, diff_files);
-        let diff_files = if let Some(path) = options.path_filter {
-            Self::filter_by_path(diff_files, path)
-        } else {
-            diff_files
-        };
-        let mut diff_files = Self::require_non_empty_diff_files(diff_files)?;
+        let mut diff_files =
+            Self::filter_fetched_diff(vcs, repo_root, options.path_filter, diff_files)?;
         if options.staged_markers
             && let Some((staged, unstaged)) =
                 Self::stage_mark_side_diffs(vcs, repo_root, options.path_filter)
@@ -286,13 +277,7 @@ impl App {
             || vcs.get_staged_diff(highlighter),
             profile_diff_result,
         )?;
-        let diff_files = Self::filter_ignored_diff_files(vcs, repo_root, diff_files);
-        let diff_files = if let Some(path) = path_filter {
-            Self::filter_by_path(diff_files, path)
-        } else {
-            diff_files
-        };
-        Self::require_non_empty_diff_files(diff_files)
+        Self::filter_fetched_diff(vcs, repo_root, path_filter, diff_files)
     }
 
     pub(in crate::app) fn get_unstaged_diff_with_ignore(
@@ -314,13 +299,7 @@ impl App {
             )?,
             Err(e) => return Err(e),
         };
-        let diff_files = Self::filter_ignored_diff_files(vcs, repo_root, diff_files);
-        let diff_files = if let Some(path) = path_filter {
-            Self::filter_by_path(diff_files, path)
-        } else {
-            diff_files
-        };
-        Self::require_non_empty_diff_files(diff_files)
+        Self::filter_fetched_diff(vcs, repo_root, path_filter, diff_files)
     }
 
     pub(in crate::app) fn get_commit_range_diff_with_ignore(
@@ -335,13 +314,7 @@ impl App {
             || vcs.get_commit_range_diff(revision_range, highlighter),
             profile_diff_result,
         )?;
-        let diff_files = Self::filter_ignored_diff_files(vcs, repo_root, diff_files);
-        let diff_files = if let Some(path) = path_filter {
-            Self::filter_by_path(diff_files, path)
-        } else {
-            diff_files
-        };
-        Self::require_non_empty_diff_files(diff_files)
+        Self::filter_fetched_diff(vcs, repo_root, path_filter, diff_files)
     }
 
     pub(in crate::app) fn get_working_tree_with_commits_diff_with_ignore(
@@ -356,13 +329,7 @@ impl App {
             || vcs.get_working_tree_with_range_diff(revision_range, highlighter),
             profile_diff_result,
         )?;
-        let diff_files = Self::filter_ignored_diff_files(vcs, repo_root, diff_files);
-        let diff_files = if let Some(path) = path_filter {
-            Self::filter_by_path(diff_files, path)
-        } else {
-            diff_files
-        };
-        Self::require_non_empty_diff_files(diff_files)
+        Self::filter_fetched_diff(vcs, repo_root, path_filter, diff_files)
     }
 
     /// Resolve the staged/unstaged status the commit selector renders.
@@ -512,10 +479,7 @@ impl App {
         };
         paths
             .into_iter()
-            .filter(|p| {
-                let display = p.to_string_lossy();
-                display == pathspec.as_str() || display.starts_with(&format!("{pathspec}/"))
-            })
+            .filter(|p| matches_path_filter(p, &pathspec))
             .collect()
     }
 
@@ -742,7 +706,7 @@ impl App {
     }
 
     /// Whether `commit` is a working-tree row whose side the last status read
-    /// found empty. Git shows such rows anyway (`worktree_row_status`), and
+    /// found empty. Git shows such rows anyway (`WorkingCopyModel::worktree_rows`), and
     /// the row renderer dims them so the user can tell before pressing Enter.
     pub fn is_empty_worktree_row(&self, commit: &CommitInfo) -> bool {
         let Some(status) = self.worktree_status else {
@@ -1832,7 +1796,7 @@ impl App {
             self.worktree_status = Some(status);
             changed
         });
-        let change_status = real_status.map(|status| Self::worktree_row_status(model, status));
+        let change_status = real_status.map(|status| model.worktree_rows(status));
         let Some(rebuilt) = self.rebuilt_commit_pane(fetched, change_status) else {
             return status_changed;
         };
@@ -1966,7 +1930,7 @@ impl App {
     /// side would gain no row until the review target was reopened. A backend
     /// that cannot report status sends `None`, and the rows are left alone.
     /// For Git, `apply_fetched_commits` has already widened `status` through
-    /// `worktree_row_status`, so both rows stay put as either side empties or
+    /// `WorkingCopyModel::worktree_rows`, so both rows stay put as either side empties or
     /// fills and the rows below them never shift.
     ///
     /// Rows already on screen keep their order, and a row that appears goes
@@ -2281,16 +2245,6 @@ mod tests {
         assert_eq!(
             App::filter_paths_by_pathspec(input, ""),
             Vec::<PathBuf>::new()
-        );
-    }
-
-    #[test]
-    fn should_match_for_identical_input() {
-        let files = vec![file("a.rs"), file("b.rs")];
-        let other = files.clone();
-        assert_eq!(
-            diff_files_fingerprint(&files, false),
-            diff_files_fingerprint(&other, false)
         );
     }
 

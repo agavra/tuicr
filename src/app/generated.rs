@@ -146,7 +146,6 @@ impl App {
     /// while both features were off.
     pub fn set_collapse_generated(&mut self, collapse: bool) {
         self.collapse_generated = collapse;
-        self.detect_generated_files();
         self.rebuild_annotations();
 
         self.diff_state.cursor_line = self.diff_state.cursor_line.min(self.max_cursor_line());

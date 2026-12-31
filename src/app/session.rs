@@ -56,14 +56,13 @@ impl App {
             .as_deref()
             .filter(|path| path.exists())
             .and_then(|path| SessionFileState::from_path(path).ok());
-        let load_path = path.clone();
-        let current = self.session.clone();
-        self.observe_persisted_session(path, state, || {
-            match load_path.as_deref().filter(|path| path.exists()) {
-                Some(path) => crate::persistence::storage::load_session(path),
-                None => Ok(current),
-            }
-        })?;
+        // Track the new file before the load below can fail.
+        self.session_path = path.clone();
+        self.session_file_state = state;
+        self.persisted_session_snapshot = match path.filter(|path| path.exists()) {
+            Some(path) => crate::persistence::storage::load_session(&path)?,
+            None => self.session.clone(),
+        };
         if let Err(e) = self.ensure_ephemeral_session_file() {
             self.set_warning(format!("Failed to initialize review session file: {e}"));
         }
@@ -97,24 +96,22 @@ impl App {
         self.session_path = Some(resolved);
     }
 
-    fn mark_session_saved(&mut self, path: PathBuf, saved: ReviewSession) -> Result<()> {
+    fn mark_session_saved(&mut self, path: PathBuf, saved: ReviewSession) {
         self.session = saved.clone();
         let state = SessionFileState::from_path(&path).ok();
-        self.observe_persisted_session(Some(path), state, || Ok(saved))?;
+        self.observe_persisted_session(path, state, saved);
         self.dirty = false;
-        Ok(())
     }
 
     fn observe_persisted_session(
         &mut self,
-        path: Option<PathBuf>,
+        path: PathBuf,
         state: Option<SessionFileState>,
-        load: impl FnOnce() -> Result<ReviewSession>,
-    ) -> Result<()> {
-        self.session_path = path;
+        snapshot: ReviewSession,
+    ) {
+        self.session_path = Some(path);
         self.session_file_state = state;
-        self.persisted_session_snapshot = load()?;
-        Ok(())
+        self.persisted_session_snapshot = snapshot;
     }
 
     fn session_path_or_resolve(&mut self) -> Result<PathBuf> {
@@ -224,23 +221,20 @@ impl App {
     }
 
     pub fn save_current_session_merging_external(&mut self) -> Result<PathBuf> {
-        let identity = self.session.clone();
-        let cached = self.session_path.clone();
-        let current = self.session.clone();
-        let base = self.persisted_session_snapshot.clone();
+        let base = &self.persisted_session_snapshot;
         let (path, saved, _changed) = crate::persistence::storage::save_session_by_identity(
-            &identity,
-            cached.as_deref(),
+            &self.session,
+            self.session_path.as_deref(),
             |persisted| {
-                let mut merged = current.clone();
+                let mut merged = self.session.clone();
                 if let Some(latest) = persisted.as_ref() {
-                    Self::merge_external_session_changes(&mut merged, &base, latest);
+                    Self::merge_external_session_changes(&mut merged, base, latest);
                 }
                 merged.updated_at = Utc::now();
                 Ok((merged, ()))
             },
         )?;
-        self.mark_session_saved(path.clone(), saved)?;
+        self.mark_session_saved(path.clone(), saved);
         self.mark_current_session_active_at(&path);
         self.rebuild_annotations();
         Ok(path)
@@ -265,7 +259,7 @@ impl App {
         )?;
         Self::merge_external_session_changes(&mut self.session, &base, &saved);
         let state = SessionFileState::from_path(&path).ok();
-        self.observe_persisted_session(Some(path.clone()), state, || Ok(saved))?;
+        self.observe_persisted_session(path.clone(), state, saved);
         self.mark_current_session_active_at(&path);
         Ok(())
     }
@@ -312,7 +306,7 @@ impl App {
                 merged.updated_at = Utc::now();
                 Ok((merged, ()))
             })?;
-        self.mark_session_saved(path.clone(), saved)?;
+        self.mark_session_saved(path.clone(), saved);
         self.mark_current_session_active_at(&path);
         // Move the "created by this process" marker with the file, so an
         // empty refreshed session is still cleaned up on quit. A file that
@@ -448,7 +442,7 @@ impl App {
             &self.persisted_session_snapshot,
             &latest,
         );
-        self.observe_persisted_session(Some(path), Some(state), || Ok(latest))?;
+        self.observe_persisted_session(path, Some(state), latest);
         if changed > 0 {
             self.rebuild_annotations();
         }
