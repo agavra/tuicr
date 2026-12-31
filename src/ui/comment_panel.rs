@@ -719,27 +719,13 @@ mod tests {
     // -- wrap_segments tests --
 
     #[test]
-    fn wrap_segments_returns_single_segment_when_text_fits() {
-        // given
-        let text = "hello";
-
-        // when
-        let segments = wrap_segments(text, 80);
-
-        // then
-        assert_eq!(segments, vec!["hello"]);
-    }
-
-    #[test]
-    fn wrap_segments_returns_single_segment_for_empty_text() {
-        // given
-        let text = "";
-
-        // when
-        let segments = wrap_segments(text, 80);
-
-        // then
-        assert_eq!(segments, vec![""]);
+    fn wrap_segments_returns_single_segment_when_input_fits_width() {
+        // short text, empty text, and an exact-width boundary each stay a single segment.
+        let rows: &[(&str, usize)] = &[("hello", 80), ("", 80), ("12345", 5)];
+        for (text, width) in rows {
+            let segments = wrap_segments(text, *width);
+            assert_eq!(segments, vec![*text], "text={text:?} width={width}");
+        }
     }
 
     #[test]
@@ -830,18 +816,6 @@ mod tests {
 
         // then - the oversized cluster is emitted as one segment
         assert_eq!(segments, vec!["\u{1f469}\u{200d}\u{1f4bb}", "a"]);
-    }
-
-    #[test]
-    fn wrap_segments_handles_exact_width_boundary() {
-        // given - text exactly fills content_area
-        let text = "12345";
-
-        // when
-        let segments = wrap_segments(text, 5);
-
-        // then - single segment, no spurious empty trailing segment
-        assert_eq!(segments, vec!["12345"]);
     }
 
     #[test]
@@ -941,88 +915,38 @@ mod tests {
     }
 
     #[test]
-    fn should_return_cursor_position_for_ascii_text() {
-        // given
+    fn should_return_cursor_position_on_first_content_line() {
+        // (buffer, cursor_byte_pos, expected_column_offset_past_border)
+        // columns: border(7) + expected display-width of buffer[..cursor_pos].
+        // Keeps ASCII interior (10), end-of-text (11), Korean (9), and mixed ASCII+Korean (10).
         let theme = test_theme();
-        let buffer = "hello";
-        let cursor_pos = 3; // cursor after "hel"
-
-        // when
-        let (_, cursor_info) = format_comment_input_lines(
-            &theme,
-            CommentTypePresentation {
-                label: "NOTE".to_string(),
-                color: Color::Blue,
-            },
-            buffer,
-            cursor_pos,
-            None,
-            false,
-            80,
-            None,
-            true,
-        );
-
-        // then
-        assert_eq!(cursor_info.line_offset, 1); // first content line
-        assert_eq!(cursor_info.column, 7 + 3); // border + "hel"
-    }
-
-    #[test]
-    fn should_return_cursor_position_for_multibyte_text() {
-        // given
-        let theme = test_theme();
-        let buffer = "안녕"; // 2 multibyte chars, 6 bytes, 4 display columns
-        let cursor_pos = 3; // cursor after first multibyte char (after "안")
-
-        // when
-        let (_, cursor_info) = format_comment_input_lines(
-            &theme,
-            CommentTypePresentation {
-                label: "NOTE".to_string(),
-                color: Color::Blue,
-            },
-            buffer,
-            cursor_pos,
-            None,
-            false,
-            80,
-            None,
-            true,
-        );
-
-        // then
-        assert_eq!(cursor_info.line_offset, 1);
-        // "안" has display width 2, so cursor column = border(7) + 2 = 9
-        assert_eq!(cursor_info.column, 7 + 2);
-    }
-
-    #[test]
-    fn should_return_cursor_position_at_end_of_text() {
-        // given
-        let theme = test_theme();
-        let buffer = "test";
-        let cursor_pos = 4; // cursor at end
-
-        // when
-        let (_, cursor_info) = format_comment_input_lines(
-            &theme,
-            CommentTypePresentation {
-                label: "NOTE".to_string(),
-                color: Color::Blue,
-            },
-            buffer,
-            cursor_pos,
-            None,
-            false,
-            80,
-            None,
-            true,
-        );
-
-        // then
-        assert_eq!(cursor_info.line_offset, 1);
-        assert_eq!(cursor_info.column, 7 + 4); // border + "test"
+        let rows: &[(&str, usize, u16)] = &[
+            ("hello", 3, 7 + 3), // ASCII interior
+            ("test", 4, 7 + 4),  // ASCII end-of-text
+            ("안녕", 3, 7 + 2),  // multibyte: "안" is 2 cols
+            ("a좋b", 4, 7 + 3),  // mixed: "a" + "좋" = 1+2 cols
+        ];
+        for (buffer, cursor_pos, expected_col) in rows {
+            let (_, cursor_info) = format_comment_input_lines(
+                &theme,
+                CommentTypePresentation {
+                    label: "NOTE".to_string(),
+                    color: Color::Blue,
+                },
+                buffer,
+                *cursor_pos,
+                None,
+                false,
+                80,
+                None,
+                true,
+            );
+            assert_eq!(cursor_info.line_offset, 1, "buffer={buffer:?}");
+            assert_eq!(
+                cursor_info.column, *expected_col,
+                "buffer={buffer:?} cursor={cursor_pos}"
+            );
+        }
     }
 
     #[test]
@@ -1052,35 +976,6 @@ mod tests {
         assert_eq!(lines.len(), 4); // header + 2 content lines + footer
         assert_eq!(cursor_info.line_offset, 2); // second content line (0=header, 1=line1, 2=line2)
         assert_eq!(cursor_info.column, 7 + 2); // border + "li"
-    }
-
-    #[test]
-    fn should_return_cursor_position_for_mixed_content() {
-        // given
-        let theme = test_theme();
-        let buffer = "a좋b"; // 1 + 3 + 1 = 5 bytes, 1 + 2 + 1 = 4 display columns
-        let cursor_pos = 4; // cursor after "a좋" (1 + 3 bytes)
-
-        // when
-        let (_, cursor_info) = format_comment_input_lines(
-            &theme,
-            CommentTypePresentation {
-                label: "NOTE".to_string(),
-                color: Color::Blue,
-            },
-            buffer,
-            cursor_pos,
-            None,
-            false,
-            80,
-            None,
-            true,
-        );
-
-        // then
-        assert_eq!(cursor_info.line_offset, 1);
-        // "a" = 1 display width, "좋" = 2 display width, total = 3
-        assert_eq!(cursor_info.column, 7 + 3);
     }
 
     #[test]

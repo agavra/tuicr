@@ -260,31 +260,37 @@ mod tests {
     }
 
     #[test]
-    fn insert_mode_ctrl_w_stops_at_punctuation() {
-        let mut editor = CommentVimEditor::from_buffer(".word", 5);
+    fn insert_mode_ctrl_w_variants() {
         let ctrl_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
-        assert_eq!(editor.feed_key(ctrl_w), (".".to_string(), 1));
-    }
-
-    #[test]
-    fn insert_mode_ctrl_w_mid_word_deletes_up_to_cursor() {
-        let mut editor = CommentVimEditor::from_buffer("hello world", 9);
-        let ctrl_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
-        assert_eq!(editor.feed_key(ctrl_w), ("hello ld".to_string(), 6));
-    }
-
-    #[test]
-    fn insert_mode_ctrl_w_skips_trailing_whitespace() {
-        let mut editor = CommentVimEditor::from_buffer("hello world   ", 14);
-        let ctrl_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
-        assert_eq!(editor.feed_key(ctrl_w), ("hello ".to_string(), 6));
-    }
-
-    #[test]
-    fn insert_mode_ctrl_w_at_word_start_deletes_previous_word_and_space() {
-        let mut editor = CommentVimEditor::from_buffer("hello world", 6);
-        let ctrl_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
-        assert_eq!(editor.feed_key(ctrl_w), ("world".to_string(), 0));
+        for (label, buffer, cursor, expected) in [
+            (
+                "stops_at_punctuation",
+                ".word",
+                5usize,
+                (".".to_string(), 1usize),
+            ),
+            (
+                "mid_word_deletes_up_to_cursor",
+                "hello world",
+                9,
+                ("hello ld".to_string(), 6),
+            ),
+            (
+                "skips_trailing_whitespace",
+                "hello world   ",
+                14,
+                ("hello ".to_string(), 6),
+            ),
+            (
+                "at_word_start_deletes_previous_word_and_space",
+                "hello world",
+                6,
+                ("world".to_string(), 0),
+            ),
+        ] {
+            let mut editor = CommentVimEditor::from_buffer(buffer, cursor);
+            assert_eq!(editor.feed_key(ctrl_w), expected, "{label}");
+        }
     }
 
     #[test]
@@ -323,22 +329,13 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_ascii_multiline() {
-        let text = "hello\nworld\nfoo";
-        for byte in 0..=text.len() {
-            if text.is_char_boundary(byte) {
-                roundtrip(text, byte);
-            }
-        }
-    }
-
-    #[test]
-    fn roundtrip_multibyte() {
-        // CJK + emoji across lines.
-        let text = "héllo\n世界\n👋🏽 bye";
-        for byte in 0..=text.len() {
-            if text.is_char_boundary(byte) {
-                roundtrip(text, byte);
+    fn roundtrip_byte_boundaries() {
+        // CJK + emoji on later lines are included for multibyte coverage.
+        for text in ["hello\nworld\nfoo", "héllo\n世界\n👋🏽 bye"] {
+            for byte in 0..=text.len() {
+                if text.is_char_boundary(byte) {
+                    roundtrip(text, byte);
+                }
             }
         }
     }

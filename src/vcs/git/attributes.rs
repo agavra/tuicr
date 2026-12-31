@@ -105,14 +105,24 @@ mod tests {
     }
 
     #[test]
-    fn treats_explicit_opt_out_forms_as_not_generated() {
-        let dir = repo_with_attributes(
-            "dash.pb.go -linguist-generated\nvalue.pb.go linguist-generated=false\nbang.pb.go !linguist-generated\n",
-        );
-
-        let generated = detect(&dir, &["dash.pb.go", "value.pb.go", "bang.pb.go"]);
-
-        assert!(generated.is_empty(), "unexpected: {generated:?}");
+    fn treats_opt_out_forms_as_not_generated() {
+        // (attributes_file_body, paths_to_check): all three spellings per attribute,
+        // with the same empty-generated-set assertion.
+        let rows: &[(&str, &[&str])] = &[
+            (
+                "dash.pb.go -linguist-generated\nvalue.pb.go linguist-generated=false\nbang.pb.go !linguist-generated\n",
+                &["dash.pb.go", "value.pb.go", "bang.pb.go"],
+            ),
+            (
+                "dash.ts -gitlab-generated\nvalue.ts gitlab-generated=false\nbang.ts !gitlab-generated\n",
+                &["dash.ts", "value.ts", "bang.ts"],
+            ),
+        ];
+        for (attrs, paths) in rows {
+            let dir = repo_with_attributes(attrs);
+            let generated = detect(&dir, paths);
+            assert!(generated.is_empty(), "attrs={attrs:?} got: {generated:?}");
+        }
     }
 
     #[test]
@@ -123,17 +133,6 @@ mod tests {
             detect(&dir, &["api.ts"]),
             HashSet::from([PathBuf::from("api.ts")])
         );
-    }
-
-    #[test]
-    fn treats_gitlab_generated_opt_out_forms_as_not_generated() {
-        let dir = repo_with_attributes(
-            "dash.ts -gitlab-generated\nvalue.ts gitlab-generated=false\nbang.ts !gitlab-generated\n",
-        );
-
-        let generated = detect(&dir, &["dash.ts", "value.ts", "bang.ts"]);
-
-        assert!(generated.is_empty(), "unexpected: {generated:?}");
     }
 
     #[test]

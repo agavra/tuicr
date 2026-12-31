@@ -104,33 +104,22 @@ fn app_with_diff_lines(line_count: usize) -> App {
 }
 
 #[test]
-fn should_calculate_max_scroll() {
-    // Last line can be scrolled to the top of the viewport: total_lines - 1
-    let large = app_with_diff_lines(100);
-    // FileHeader + HunkHeader + 100 DiffLines + trailing Spacing = 103
-    assert_eq!(large.total_lines(), 103);
-    assert_eq!(large.max_scroll_offset(), 102);
-
-    let medium = app_with_diff_lines(17);
-    assert_eq!(medium.total_lines(), 20);
-    assert_eq!(medium.max_scroll_offset(), 19);
-}
-
-#[test]
-fn should_handle_small_content() {
-    // Even with few lines, can scroll last line to top
-    let small = app_with_diff_lines(10);
-    assert_eq!(small.total_lines(), 13);
-    assert_eq!(small.max_scroll_offset(), 12);
-
-    let single = app_with_diff_lines(1);
-    assert_eq!(single.total_lines(), 4);
-    assert_eq!(single.max_scroll_offset(), 3);
-}
-
-#[test]
-fn should_handle_empty_content() {
-    let empty = app_with_diff_lines(0);
-    assert_eq!(empty.total_lines(), 0);
-    assert_eq!(empty.max_scroll_offset(), 0);
+fn should_calculate_total_lines_and_max_scroll_offset() {
+    // Last line can be scrolled to the top of the viewport: total_lines - 1.
+    // Each non-empty case: FileHeader + HunkHeader + N DiffLines + trailing Spacing = N + 3.
+    for (line_count, total, max_scroll) in [
+        (100, 103, 102),
+        (17, 20, 19),
+        (10, 13, 12),
+        (1, 4, 3),
+        (0, 0, 0),
+    ] {
+        let app = app_with_diff_lines(line_count);
+        assert_eq!(app.total_lines(), total, "line_count={line_count}");
+        assert_eq!(
+            app.max_scroll_offset(),
+            max_scroll,
+            "line_count={line_count}"
+        );
+    }
 }

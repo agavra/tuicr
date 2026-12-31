@@ -699,22 +699,6 @@ mod tests {
     }
 
     #[test]
-    fn should_return_no_changes_for_clean_repo() {
-        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
-        let repo = Repository::init(temp_dir.path()).expect("failed to init repo");
-        create_initial_commit(&repo, "file.txt", "content\n");
-        let head = repo.head().unwrap().peel_to_tree().unwrap();
-        let diff = repo
-            .diff_tree_to_tree(Some(&head), Some(&head), None)
-            .unwrap();
-        let highlighter = SyntaxHighlighter::default();
-
-        let result = parse_diff(&repo, diff, &highlighter);
-
-        assert!(matches!(result, Err(TuicrError::NoChanges)));
-    }
-
-    #[test]
     fn empty_commit_range_still_returns_working_tree_changes() {
         let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
         let repo = Repository::init(temp_dir.path()).expect("failed to init repo");

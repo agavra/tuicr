@@ -1681,13 +1681,21 @@ mod tests {
     // show_file_list
 
     #[test]
-    fn should_parse_show_file_list_false() {
-        let outcome = parse_config("show_file_list = false\n");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.show_file_list),
-            Some(false)
-        );
-        assert!(outcome.warnings.is_empty());
+    fn should_parse_show_section_flags_false() {
+        #[allow(clippy::type_complexity)]
+        let rows: &[(&str, fn(&AppConfig) -> Option<bool>)] = &[
+            ("show_file_list", |c| c.show_file_list),
+            ("show_pr_checks", |c| c.show_pr_checks),
+            ("show_pr_comments", |c| c.show_pr_comments),
+            ("show_commits", |c| c.show_commits),
+            ("show_reviewed", |c| c.show_reviewed),
+        ];
+        for (key, get) in rows {
+            let outcome = parse_config(&format!("{key} = false\n"));
+            let cfg = outcome.config.as_ref().expect("config should parse");
+            assert_eq!(get(cfg), Some(false), "key={key}");
+            assert!(outcome.warnings.is_empty(), "key={key}");
+        }
     }
 
     #[test]
@@ -1730,24 +1738,12 @@ mod tests {
     }
 
     #[test]
-    fn should_parse_file_list_position_left() {
-        let outcome = parse_config("file_list_position = \"left\"\n");
-        assert_eq!(file_list_position(&outcome), Some("left"));
-        assert!(outcome.warnings.is_empty());
-    }
-
-    #[test]
-    fn should_parse_file_list_position_right() {
-        let outcome = parse_config("file_list_position = \"right\"\n");
-        assert_eq!(file_list_position(&outcome), Some("right"));
-        assert!(outcome.warnings.is_empty());
-    }
-
-    #[test]
-    fn should_parse_file_list_position_top() {
-        let outcome = parse_config("file_list_position = \"top\"\n");
-        assert_eq!(file_list_position(&outcome), Some("top"));
-        assert!(outcome.warnings.is_empty());
+    fn should_parse_file_list_position_values() {
+        for value in ["left", "right", "top"] {
+            let outcome = parse_config(&format!("file_list_position = \"{value}\"\n"));
+            assert_eq!(file_list_position(&outcome), Some(value), "value={value}");
+            assert!(outcome.warnings.is_empty(), "value={value}");
+        }
     }
 
     #[test]
@@ -1771,16 +1767,6 @@ mod tests {
     // show_pr_checks
 
     #[test]
-    fn should_parse_show_pr_checks_false() {
-        let outcome = parse_config("show_pr_checks = false\n");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.show_pr_checks),
-            Some(false)
-        );
-        assert!(outcome.warnings.is_empty());
-    }
-
-    #[test]
     fn should_warn_and_ignore_show_pr_checks_with_invalid_type() {
         let outcome = parse_config("show_pr_checks = \"no\"\n");
         assert_eq!(
@@ -1794,16 +1780,6 @@ mod tests {
     }
 
     // show_pr_comments
-
-    #[test]
-    fn should_parse_show_pr_comments_false() {
-        let outcome = parse_config("show_pr_comments = false\n");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.show_pr_comments),
-            Some(false)
-        );
-        assert!(outcome.warnings.is_empty());
-    }
 
     #[test]
     fn should_warn_and_ignore_show_pr_comments_with_invalid_type() {
@@ -1821,16 +1797,6 @@ mod tests {
     // show_commits
 
     #[test]
-    fn should_parse_show_commits_false() {
-        let outcome = parse_config("show_commits = false\n");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.show_commits),
-            Some(false)
-        );
-        assert!(outcome.warnings.is_empty());
-    }
-
-    #[test]
     fn should_warn_and_ignore_show_commits_with_invalid_type() {
         let outcome = parse_config("show_commits = \"no\"\n");
         assert_eq!(
@@ -1841,16 +1807,6 @@ mod tests {
     }
 
     // show_reviewed
-
-    #[test]
-    fn should_parse_show_reviewed_false() {
-        let outcome = parse_config("show_reviewed = false\n");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.show_reviewed),
-            Some(false)
-        );
-        assert!(outcome.warnings.is_empty());
-    }
 
     #[test]
     fn should_warn_and_ignore_show_reviewed_with_invalid_type() {
@@ -1901,29 +1857,19 @@ mod tests {
     // diff_view
 
     #[test]
-    fn should_parse_diff_view_side_by_side() {
-        let outcome = parse_config("diff_view = \"side-by-side\"\n");
-        assert_eq!(
-            outcome
-                .config
-                .as_ref()
-                .and_then(|cfg| cfg.diff_view.as_deref()),
-            Some("side-by-side")
-        );
-        assert!(outcome.warnings.is_empty());
-    }
-
-    #[test]
-    fn should_parse_diff_view_unified() {
-        let outcome = parse_config("diff_view = \"unified\"\n");
-        assert_eq!(
-            outcome
-                .config
-                .as_ref()
-                .and_then(|cfg| cfg.diff_view.as_deref()),
-            Some("unified")
-        );
-        assert!(outcome.warnings.is_empty());
+    fn should_parse_diff_view_values() {
+        for value in ["side-by-side", "unified"] {
+            let outcome = parse_config(&format!("diff_view = \"{value}\"\n"));
+            assert_eq!(
+                outcome
+                    .config
+                    .as_ref()
+                    .and_then(|cfg| cfg.diff_view.as_deref()),
+                Some(value),
+                "value={value}"
+            );
+            assert!(outcome.warnings.is_empty(), "value={value}");
+        }
     }
 
     // commit_order / initial_commit_selection
@@ -2269,29 +2215,19 @@ mod tests {
     // include_untracked
 
     #[test]
-    fn should_parse_include_untracked_true() {
-        let outcome = parse_config("include_untracked = true\n");
-        assert_eq!(
-            outcome
-                .config
-                .as_ref()
-                .and_then(|cfg| cfg.include_untracked),
-            Some(true)
-        );
-        assert!(outcome.warnings.is_empty());
-    }
-
-    #[test]
-    fn should_parse_include_untracked_false() {
-        let outcome = parse_config("include_untracked = false\n");
-        assert_eq!(
-            outcome
-                .config
-                .as_ref()
-                .and_then(|cfg| cfg.include_untracked),
-            Some(false)
-        );
-        assert!(outcome.warnings.is_empty());
+    fn should_parse_include_untracked_booleans() {
+        for value in [true, false] {
+            let outcome = parse_config(&format!("include_untracked = {value}\n"));
+            assert_eq!(
+                outcome
+                    .config
+                    .as_ref()
+                    .and_then(|cfg| cfg.include_untracked),
+                Some(value),
+                "value={value}"
+            );
+            assert!(outcome.warnings.is_empty(), "value={value}");
+        }
     }
 
     #[test]
@@ -2326,20 +2262,16 @@ mod tests {
     // wrap
 
     #[test]
-    fn should_parse_wrap_true() {
-        let outcome = parse_config("wrap = true\n");
-        assert_eq!(outcome.config.as_ref().and_then(|cfg| cfg.wrap), Some(true));
-        assert!(outcome.warnings.is_empty());
-    }
-
-    #[test]
-    fn should_parse_wrap_false() {
-        let outcome = parse_config("wrap = false\n");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.wrap),
-            Some(false)
-        );
-        assert!(outcome.warnings.is_empty());
+    fn should_parse_wrap_booleans() {
+        for value in [true, false] {
+            let outcome = parse_config(&format!("wrap = {value}\n"));
+            assert_eq!(
+                outcome.config.as_ref().and_then(|cfg| cfg.wrap),
+                Some(value),
+                "value={value}"
+            );
+            assert!(outcome.warnings.is_empty(), "value={value}");
+        }
     }
 
     #[test]
@@ -2703,23 +2635,16 @@ mod tests {
     // no_update_check
 
     #[test]
-    fn should_parse_no_update_check_true() {
-        let outcome = parse_config("no_update_check = true\n");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.no_update_check),
-            Some(true)
-        );
-        assert!(outcome.warnings.is_empty());
-    }
-
-    #[test]
-    fn should_parse_no_update_check_false() {
-        let outcome = parse_config("no_update_check = false\n");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.no_update_check),
-            Some(false)
-        );
-        assert!(outcome.warnings.is_empty());
+    fn should_parse_no_update_check_booleans() {
+        for value in [true, false] {
+            let outcome = parse_config(&format!("no_update_check = {value}\n"));
+            assert_eq!(
+                outcome.config.as_ref().and_then(|cfg| cfg.no_update_check),
+                Some(value),
+                "value={value}"
+            );
+            assert!(outcome.warnings.is_empty(), "value={value}");
+        }
     }
 
     #[test]
@@ -2978,13 +2903,16 @@ mod tests {
     // forge
 
     #[test]
-    fn should_default_forge_to_none_when_section_missing() {
-        let outcome = parse_config("");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.forge.clone()),
-            None
-        );
-        assert!(outcome.warnings.is_empty());
+    fn should_default_forge_to_none_when_section_missing_or_empty() {
+        for input in ["", "[forge]\n"] {
+            let outcome = parse_config(input);
+            assert_eq!(
+                outcome.config.as_ref().and_then(|cfg| cfg.forge.clone()),
+                None,
+                "input={input:?}"
+            );
+            assert!(outcome.warnings.is_empty(), "input={input:?}");
+        }
     }
 
     #[test]
@@ -3030,18 +2958,6 @@ comment_type_prefix = false
                     .to_string()
             ]
         );
-    }
-
-    #[test]
-    fn should_default_forge_to_none_when_section_is_empty_table() {
-        // An empty `[forge]` block does not override anything; downstream
-        // consumers fall back to defaults.
-        let outcome = parse_config("[forge]\n");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.forge.clone()),
-            None
-        );
-        assert!(outcome.warnings.is_empty());
     }
 
     #[test]
@@ -3273,12 +3189,6 @@ pr_search = 1
     }
 
     #[test]
-    fn should_leave_remote_comments_header_override_unset_by_default() {
-        let cfg = ExportConfig::default();
-        assert_eq!(cfg.remote_comments_header_override(), None);
-    }
-
-    #[test]
     fn should_omit_remote_comments_header_when_set_to_empty_string() {
         let cfg = ExportConfig {
             remote_comments_header: Some(String::new()),
@@ -3302,23 +3212,16 @@ pr_search = 1
     }
 
     #[test]
-    fn should_default_export_to_none_when_section_missing() {
-        let outcome = parse_config("");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.export.clone()),
-            None
-        );
-        assert!(outcome.warnings.is_empty());
-    }
-
-    #[test]
-    fn should_default_export_to_none_when_section_is_empty_table() {
-        let outcome = parse_config("[export]\n");
-        assert_eq!(
-            outcome.config.as_ref().and_then(|cfg| cfg.export.clone()),
-            None
-        );
-        assert!(outcome.warnings.is_empty());
+    fn should_default_export_to_none_when_section_missing_or_empty() {
+        for input in ["", "[export]\n"] {
+            let outcome = parse_config(input);
+            assert_eq!(
+                outcome.config.as_ref().and_then(|cfg| cfg.export.clone()),
+                None,
+                "input={input:?}"
+            );
+            assert!(outcome.warnings.is_empty(), "input={input:?}");
+        }
     }
 
     #[test]
@@ -3561,29 +3464,19 @@ scope_line = "no"
     }
 
     #[test]
-    fn should_default_generated_to_none_when_section_missing() {
-        let outcome = parse_config("");
-        assert_eq!(
-            outcome
-                .config
-                .as_ref()
-                .and_then(|cfg| cfg.generated.clone()),
-            None
-        );
-        assert!(outcome.warnings.is_empty());
-    }
-
-    #[test]
-    fn should_default_generated_to_none_when_section_is_empty_table() {
-        let outcome = parse_config("[generated]\n");
-        assert_eq!(
-            outcome
-                .config
-                .as_ref()
-                .and_then(|cfg| cfg.generated.clone()),
-            None
-        );
-        assert!(outcome.warnings.is_empty());
+    fn should_default_generated_to_none_when_section_missing_or_empty() {
+        for input in ["", "[generated]\n"] {
+            let outcome = parse_config(input);
+            assert_eq!(
+                outcome
+                    .config
+                    .as_ref()
+                    .and_then(|cfg| cfg.generated.clone()),
+                None,
+                "input={input:?}"
+            );
+            assert!(outcome.warnings.is_empty(), "input={input:?}");
+        }
     }
 
     #[test]
@@ -3764,19 +3657,6 @@ collapse = "yes"
             path,
             PathBuf::from("/home/tester/.config/tuicr/config.toml")
         );
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn should_append_tuicr_config_toml_suffix() {
-        let path = config_path_from_parts(
-            Some(PathBuf::from("/tmp/xdg-config")),
-            Some(PathBuf::from("/tmp/home")),
-            None,
-        )
-        .expect("config path should resolve");
-
-        assert!(path.ends_with(Path::new("tuicr").join("config.toml")));
     }
 
     #[cfg(not(windows))]

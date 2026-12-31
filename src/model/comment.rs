@@ -301,33 +301,17 @@ mod tests {
         }
 
         #[test]
-        fn contains_returns_true_for_start_line() {
+        fn contains_probes_endpoints_and_boundaries() {
             let range = LineRange::new(10, 20);
-            assert!(range.contains(10));
-        }
-
-        #[test]
-        fn contains_returns_true_for_end_line() {
-            let range = LineRange::new(10, 20);
-            assert!(range.contains(20));
-        }
-
-        #[test]
-        fn contains_returns_true_for_middle_line() {
-            let range = LineRange::new(10, 20);
-            assert!(range.contains(15));
-        }
-
-        #[test]
-        fn contains_returns_false_for_line_before_range() {
-            let range = LineRange::new(10, 20);
-            assert!(!range.contains(5));
-        }
-
-        #[test]
-        fn contains_returns_false_for_line_after_range() {
-            let range = LineRange::new(10, 20);
-            assert!(!range.contains(25));
+            for (label, line, expected) in [
+                ("start_line", 10u32, true),
+                ("end_line", 20, true),
+                ("middle_line", 15, true),
+                ("line_before_range", 5, false),
+                ("line_after_range", 25, false),
+            ] {
+                assert_eq!(range.contains(line), expected, "{label}");
+            }
         }
 
         #[test]

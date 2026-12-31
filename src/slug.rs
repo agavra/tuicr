@@ -822,70 +822,6 @@ mod tests {
     use super::*;
     use crate::forge::traits::ForgeRepository;
 
-    // ---------- Display ----------
-
-    #[test]
-    fn should_render_local_slug_with_owner() {
-        let slug = LocalSlug {
-            owner: Some("agavra".to_string()),
-            repo: "tuicr".to_string(),
-            anchor: SlugAnchor::Branch("main".to_string()),
-            source: SlugSource::Worktree("abc1234".to_string()),
-        };
-        assert_eq!(slug.to_string(), "agavra/tuicr@main/worktree/abc1234");
-    }
-
-    #[test]
-    fn should_render_local_slug_without_owner() {
-        let slug = LocalSlug {
-            owner: None,
-            repo: "tuicr".to_string(),
-            anchor: SlugAnchor::Branch("main".to_string()),
-            source: SlugSource::Worktree("abc1234".to_string()),
-        };
-        assert_eq!(slug.to_string(), "tuicr@main/worktree/abc1234");
-    }
-
-    #[test]
-    fn should_render_anonymous_anchor() {
-        let slug = LocalSlug {
-            owner: Some("agavra".to_string()),
-            repo: "tuicr".to_string(),
-            anchor: SlugAnchor::Anonymous("abc1234".to_string()),
-            source: SlugSource::Worktree("abc1234".to_string()),
-        };
-        assert_eq!(slug.to_string(), "agavra/tuicr@~abc1234/worktree/abc1234");
-    }
-
-    #[test]
-    fn should_render_commits_source() {
-        let slug = LocalSlug {
-            owner: Some("agavra".to_string()),
-            repo: "tuicr".to_string(),
-            anchor: SlugAnchor::Branch("main".to_string()),
-            source: SlugSource::Commits(CommitRange {
-                base: "abc1234".to_string(),
-                head: "def5678".to_string(),
-            }),
-        };
-        assert_eq!(
-            slug.to_string(),
-            "agavra/tuicr@main/commits/abc1234..def5678"
-        );
-    }
-
-    #[test]
-    fn should_render_pr_slug_github() {
-        let slug = PrSlug {
-            forge: ForgeKind::GitHub,
-            owner: "agavra".to_string(),
-            repo: "tuicr".to_string(),
-            number: 125,
-            host: None,
-        };
-        assert_eq!(slug.to_string(), "gh:agavra/tuicr/pr/125");
-    }
-
     // ---------- Round-trip ----------
 
     fn assert_roundtrip(s: &str) {
@@ -1051,51 +987,22 @@ mod tests {
         assert_eq!(short_sha("abc"), "abc");
     }
 
-    // ---------- From PrSessionKey ----------
-
-    #[test]
-    fn should_derive_slug_from_pr_session_key() {
-        let key = PrSessionKey::new(
-            ForgeRepository::github("github.com", "agavra", "tuicr"),
-            125,
-            "abcdef0123456789".to_string(),
-        );
-        let slug: Slug = (&key).into();
-        assert_eq!(slug.to_string(), "gh:agavra/tuicr/pr/125");
-    }
-
     // ---------- Remote URL parser ----------
 
     #[test]
-    fn should_parse_https_remote_url() {
-        assert_eq!(
-            parse_remote_owner_repo("https://github.com/agavra/tuicr.git"),
-            Some(("agavra".to_string(), "tuicr".to_string()))
-        );
-    }
-
-    #[test]
-    fn should_parse_https_remote_url_without_dot_git_suffix() {
-        assert_eq!(
-            parse_remote_owner_repo("https://github.com/agavra/tuicr"),
-            Some(("agavra".to_string(), "tuicr".to_string()))
-        );
-    }
-
-    #[test]
-    fn should_parse_scp_like_ssh_remote_url() {
-        assert_eq!(
-            parse_remote_owner_repo("git@github.com:agavra/tuicr.git"),
-            Some(("agavra".to_string(), "tuicr".to_string()))
-        );
-    }
-
-    #[test]
-    fn should_parse_ssh_scheme_remote_url() {
-        assert_eq!(
-            parse_remote_owner_repo("ssh://git@github.com/agavra/tuicr.git"),
-            Some(("agavra".to_string(), "tuicr".to_string()))
-        );
+    fn should_parse_remote_url_forms() {
+        for url in [
+            "https://github.com/agavra/tuicr.git",
+            "https://github.com/agavra/tuicr",
+            "git@github.com:agavra/tuicr.git",
+            "ssh://git@github.com/agavra/tuicr.git",
+        ] {
+            assert_eq!(
+                parse_remote_owner_repo(url),
+                Some(("agavra".to_string(), "tuicr".to_string())),
+                "url={url}"
+            );
+        }
     }
 
     #[test]

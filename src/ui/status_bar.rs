@@ -710,12 +710,34 @@ mod tests {
     }
 
     #[test]
-    fn should_style_info_message_using_theme_fields() {
+    fn should_style_messages_using_theme_fields_per_type() {
         let theme = Theme::dark();
-        let (span, width) = build_message_span(Some(&test_message(MessageType::Info)), &theme);
-        assert_eq!(span.style.fg, Some(theme.message_info_fg));
-        assert_eq!(span.style.bg, Some(theme.message_info_bg));
-        assert_eq!(width, " hello ".len());
+        let rows: [(MessageType, ratatui::style::Color, ratatui::style::Color); 3] = [
+            (
+                MessageType::Info,
+                theme.message_info_fg,
+                theme.message_info_bg,
+            ),
+            (
+                MessageType::Warning,
+                theme.message_warning_fg,
+                theme.message_warning_bg,
+            ),
+            (
+                MessageType::Error,
+                theme.message_error_fg,
+                theme.message_error_bg,
+            ),
+        ];
+        for (mt, fg, bg) in rows {
+            let is_info = matches!(mt, MessageType::Info);
+            let (span, width) = build_message_span(Some(&test_message(mt)), &theme);
+            assert_eq!(span.style.fg, Some(fg), "fg check");
+            assert_eq!(span.style.bg, Some(bg), "bg check");
+            if is_info {
+                assert_eq!(width, " hello ".len(), "info width");
+            }
+        }
     }
 
     #[test]
@@ -727,39 +749,21 @@ mod tests {
     }
 
     #[test]
-    fn should_center_completion_window_when_possible() {
-        assert_eq!(completion_window_start(5, 12, 7), 2);
-    }
-
-    #[test]
-    fn should_pin_completion_window_to_top_near_start() {
-        assert_eq!(completion_window_start(1, 12, 7), 0);
-    }
-
-    #[test]
-    fn should_pin_completion_window_to_bottom_near_end() {
-        assert_eq!(completion_window_start(10, 12, 7), 5);
-    }
-
-    #[test]
-    fn should_show_all_completion_rows_when_they_fit() {
-        assert_eq!(completion_window_start(3, 5, 7), 0);
-    }
-
-    #[test]
-    fn should_style_warning_message_using_theme_fields() {
-        let theme = Theme::dark();
-        let (span, _) = build_message_span(Some(&test_message(MessageType::Warning)), &theme);
-        assert_eq!(span.style.fg, Some(theme.message_warning_fg));
-        assert_eq!(span.style.bg, Some(theme.message_warning_bg));
-    }
-
-    #[test]
-    fn should_style_error_message_using_theme_fields() {
-        let theme = Theme::dark();
-        let (span, _) = build_message_span(Some(&test_message(MessageType::Error)), &theme);
-        assert_eq!(span.style.fg, Some(theme.message_error_fg));
-        assert_eq!(span.style.bg, Some(theme.message_error_bg));
+    fn should_place_completion_window_per_cursor_and_capacity() {
+        let rows: &[(usize, usize, usize, usize)] = &[
+            // (cursor, total, window, expected_start)
+            (5, 12, 7, 2),  // center
+            (1, 12, 7, 0),  // pin top
+            (10, 12, 7, 5), // pin bottom
+            (3, 5, 7, 0),   // all rows fit
+        ];
+        for (cursor, total, window, expected) in rows {
+            assert_eq!(
+                completion_window_start(*cursor, *total, *window),
+                *expected,
+                "cursor={cursor} total={total} window={window}"
+            );
+        }
     }
 }
 
@@ -1068,15 +1072,28 @@ mod header_snapshot_tests {
     // but don't add a `read only` chip.
 
     #[test]
-    fn should_not_show_read_only_badge_for_closed_pr() {
-        // given a closed PR
-        let app = build_pr_app(pr_source(true, false));
-        // when
-        let buffer = draw_header(&app);
-        // then
-        let line = row_text(&buffer, 0);
-        assert!(line.contains("PR Mode"), "got: {line:?}");
-        assert!(!line.contains("read only"), "got: {line:?}");
+    fn should_not_show_read_only_badge_for_any_pr_state() {
+        // (closed, merged, expect_pr_mode)
+        let rows: &[(bool, bool, bool)] = &[
+            (true, false, true),   // closed PR
+            (false, true, true),   // merged PR
+            (false, false, false), // open PR (original only checked no badge)
+        ];
+        for (closed, merged, expect_pr_mode) in rows {
+            let app = build_pr_app(pr_source(*closed, *merged));
+            let buffer = draw_header(&app);
+            let line = row_text(&buffer, 0);
+            assert!(
+                !line.contains("read only"),
+                "closed={closed} merged={merged}, got: {line:?}"
+            );
+            if *expect_pr_mode {
+                assert!(
+                    line.contains("PR Mode"),
+                    "closed={closed} merged={merged}, got: {line:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1106,29 +1123,6 @@ mod header_snapshot_tests {
         // then the header does not carry the file label
         let line = row_text(&buffer, 0);
         assert!(!line.contains("Overview"), "got: {line:?}");
-    }
-
-    #[test]
-    fn should_not_show_read_only_badge_for_merged_pr() {
-        // given a merged PR
-        let app = build_pr_app(pr_source(false, true));
-        // when
-        let buffer = draw_header(&app);
-        // then
-        let line = row_text(&buffer, 0);
-        assert!(line.contains("PR Mode"), "got: {line:?}");
-        assert!(!line.contains("read only"), "got: {line:?}");
-    }
-
-    #[test]
-    fn should_omit_read_only_badge_for_open_pr() {
-        // given
-        let app = build_pr_app(pr_source(false, false));
-        // when
-        let buffer = draw_header(&app);
-        // then
-        let line = row_text(&buffer, 0);
-        assert!(!line.contains("read only"), "got: {line:?}");
     }
 
     fn fake_pr_commit(oid: &str, summary: &str) -> crate::forge::traits::PullRequestCommit {

@@ -13,6 +13,11 @@ def main(s: Scenario) -> None:
     tui.wait_for("Files · 0/1").keys("Escape")
     tui.keys(")").wait_for(r"Commit Message \(").settle()  # c2 alone
     tui.cursor_on("two").keys("r").wait_for("Files · 1/2")
+    # #1028 part A: the c2 mark must not leak to c3 (which changes a.txt differently), and must still be visible on c2.
+    tui.keys("(").settle()
+    tui.expect("Files · 0/2").reject(r"▣ M a\.txt")
+    tui.keys(")").settle()
+    tui.expect("Files · 1/2").expect(r"▣ M a\.txt")
     tui.cmd("e").wait_for("Reloaded").settle()
     tui.keys(")").wait_for("Files · 0/1").settle()  # back to the whole range
     tui.expect("Files · 0/1").reject(r"▣ M a\.txt")

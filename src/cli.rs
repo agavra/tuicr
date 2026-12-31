@@ -902,80 +902,53 @@ mod tests {
     }
 
     #[test]
-    fn should_parse_theme_when_provided() {
-        let parsed = parse_for_test(&["tuicr", "--theme", "light"]).expect("parse should succeed");
-        assert_eq!(parsed.theme, Some("light".to_string()));
+    fn should_parse_theme_values() {
+        for (argv, expected) in [
+            (vec!["tuicr", "--theme", "light"], "light"),
+            (
+                vec!["tuicr", "--theme", "catppuccin-mocha"],
+                "catppuccin-mocha",
+            ),
+            (
+                vec!["tuicr", "--theme=catppuccin-latte"],
+                "catppuccin-latte",
+            ),
+            (vec!["tuicr", "--theme", "ayu-light"], "ayu-light"),
+            (vec!["tuicr", "--theme", "onedark"], "onedark"),
+            (vec!["tuicr", "--theme", "gruvbox-dark"], "gruvbox-dark"),
+            (vec!["tuicr", "--theme=gruvbox-light"], "gruvbox-light"),
+            (
+                vec!["tuicr", "--theme", "everforest-dark"],
+                "everforest-dark",
+            ),
+            (
+                vec!["tuicr", "--theme=everforest-light"],
+                "everforest-light",
+            ),
+            (vec!["tuicr", "--theme", "tuicr-teal"], "tuicr-teal"),
+            (vec!["tuicr", "--theme=tuicr-teal"], "tuicr-teal"),
+        ] {
+            let parsed = parse_for_test(&argv).expect("parse should succeed");
+            assert_eq!(parsed.theme, Some(expected.to_string()), "argv={argv:?}");
+        }
     }
 
     #[test]
-    fn should_parse_catppuccin_themes() {
-        let parsed = parse_for_test(&["tuicr", "--theme", "catppuccin-mocha"])
-            .expect("parse should succeed");
-        assert_eq!(parsed.theme, Some("catppuccin-mocha".to_string()));
-
-        let parsed =
-            parse_for_test(&["tuicr", "--theme=catppuccin-latte"]).expect("parse should succeed");
-        assert_eq!(parsed.theme, Some("catppuccin-latte".to_string()));
+    fn should_parse_working_tree_flag_spellings() {
+        for argv in [&["tuicr", "-w"][..], &["tuicr", "--working-tree"]] {
+            let parsed = parse_for_test(argv).expect("parse should succeed");
+            assert!(parsed.working_tree, "argv={argv:?}");
+        }
     }
 
     #[test]
-    fn should_parse_ayu_light_theme() {
-        let parsed =
-            parse_for_test(&["tuicr", "--theme", "ayu-light"]).expect("parse should succeed");
-        assert_eq!(parsed.theme, Some("ayu-light".to_string()));
-    }
-
-    #[test]
-    fn should_parse_onedark_theme() {
-        let parsed =
-            parse_for_test(&["tuicr", "--theme", "onedark"]).expect("parse should succeed");
-        assert_eq!(parsed.theme, Some("onedark".to_string()));
-    }
-
-    #[test]
-    fn should_parse_gruvbox_themes() {
-        let parsed =
-            parse_for_test(&["tuicr", "--theme", "gruvbox-dark"]).expect("parse should succeed");
-        assert_eq!(parsed.theme, Some("gruvbox-dark".to_string()));
-
-        let parsed =
-            parse_for_test(&["tuicr", "--theme=gruvbox-light"]).expect("parse should succeed");
-        assert_eq!(parsed.theme, Some("gruvbox-light".to_string()));
-    }
-
-    #[test]
-    fn should_parse_everforest_themes() {
-        let parsed =
-            parse_for_test(&["tuicr", "--theme", "everforest-dark"]).expect("parse should succeed");
-        assert_eq!(parsed.theme, Some("everforest-dark".to_string()));
-
-        let parsed =
-            parse_for_test(&["tuicr", "--theme=everforest-light"]).expect("parse should succeed");
-        assert_eq!(parsed.theme, Some("everforest-light".to_string()));
-    }
-
-    #[test]
-    fn should_leave_theme_none_when_not_provided() {
+    fn should_default_bare_argv_fields_to_none_or_false() {
         let parsed = parse_for_test(&["tuicr"]).expect("parse should succeed");
         assert_eq!(parsed.theme, None);
-    }
-
-    #[test]
-    fn should_parse_working_tree_short_flag() {
-        let parsed = parse_for_test(&["tuicr", "-w"]).expect("parse should succeed");
-        assert!(parsed.working_tree);
-    }
-
-    #[test]
-    fn should_parse_working_tree_long_flag() {
-        let parsed = parse_for_test(&["tuicr", "--working-tree"]).expect("parse should succeed");
-        assert!(parsed.working_tree);
-    }
-
-    #[test]
-    fn should_default_working_tree_to_false() {
-        let parsed = parse_for_test(&["tuicr"]).expect("parse should succeed");
         assert!(!parsed.working_tree);
+        assert_eq!(parsed.path_filter, None);
+        assert_eq!(parsed.pr_target, None);
+        assert_eq!(parsed.repo_url, None);
     }
 
     #[test]
@@ -984,20 +957,6 @@ mod tests {
             parse_for_test(&["tuicr", "-w", "-r", "HEAD~3..HEAD"]).expect("parse should succeed");
         assert!(parsed.working_tree);
         assert_eq!(parsed.revisions, Some("HEAD~3..HEAD".to_string()));
-    }
-
-    #[test]
-    fn should_allow_custom_theme_name_in_separate_arg() {
-        let parsed = parse_for_test(&["tuicr", "--theme", "tuicr-teal"])
-            .expect("custom theme parse should succeed");
-        assert_eq!(parsed.theme, Some("tuicr-teal".to_string()));
-    }
-
-    #[test]
-    fn should_allow_custom_theme_name_in_equals_arg() {
-        let parsed = parse_for_test(&["tuicr", "--theme=tuicr-teal"])
-            .expect("custom theme parse should succeed");
-        assert_eq!(parsed.theme, Some("tuicr-teal".to_string()));
     }
 
     #[test]
@@ -1022,25 +981,22 @@ mod tests {
     }
 
     #[test]
-    fn should_parse_path_short_flag() {
-        let parsed = parse_for_test(&["tuicr", "-p", "src/main.rs"]).expect("parse should succeed");
-        assert_eq!(parsed.path_filter, Some("src/main.rs".to_string()));
-    }
-
-    #[test]
-    fn should_parse_path_long_flag() {
-        let parsed = parse_for_test(&["tuicr", "--path", "src/"]).expect("parse should succeed");
-        assert_eq!(parsed.path_filter, Some("src/".to_string()));
-    }
-
-    #[test]
-    fn should_parse_path_equals_syntax() {
-        let parsed = parse_for_test(&["tuicr", "--path=plans/current-plan.md"])
-            .expect("parse should succeed");
-        assert_eq!(
-            parsed.path_filter,
-            Some("plans/current-plan.md".to_string())
-        );
+    fn should_parse_path_flag_spellings() {
+        for (argv, expected) in [
+            (vec!["tuicr", "-p", "src/main.rs"], "src/main.rs"),
+            (vec!["tuicr", "--path", "src/"], "src/"),
+            (
+                vec!["tuicr", "--path=plans/current-plan.md"],
+                "plans/current-plan.md",
+            ),
+        ] {
+            let parsed = parse_for_test(&argv).expect("parse should succeed");
+            assert_eq!(
+                parsed.path_filter,
+                Some(expected.to_string()),
+                "argv={argv:?}"
+            );
+        }
     }
 
     #[test]
@@ -1053,12 +1009,6 @@ mod tests {
     fn should_error_when_path_equals_empty() {
         let err = parse_for_test(&["tuicr", "--path="]).expect_err("parse should fail");
         assert_eq!(err.kind(), ErrorKind::ValueValidation);
-    }
-
-    #[test]
-    fn should_default_path_filter_to_none() {
-        let parsed = parse_for_test(&["tuicr"]).expect("parse should succeed");
-        assert_eq!(parsed.path_filter, None);
     }
 
     #[test]
@@ -1078,10 +1028,16 @@ mod tests {
     }
 
     #[test]
-    fn should_reject_file_combined_with_path() {
-        let err = parse_for_test(&["tuicr", "--file", "f.md", "--path", "src/"])
-            .expect_err("parse should fail");
-        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+    fn should_reject_top_level_argv_conflicts() {
+        for argv in [
+            &["tuicr", "--file", "f.md", "--path", "src/"][..],
+            &["tuicr", "--file", "f.md", "-w"],
+            &["tuicr", "-A", "--path", "src/"],
+            &["tuicr", "-A", "--file", "f.md"],
+        ] {
+            let err = parse_for_test(argv).expect_err("parse should fail");
+            assert_eq!(err.kind(), ErrorKind::ArgumentConflict, "argv={argv:?}");
+        }
     }
 
     #[test]
@@ -1093,36 +1049,11 @@ mod tests {
     }
 
     #[test]
-    fn should_reject_file_combined_with_working_tree() {
-        let err =
-            parse_for_test(&["tuicr", "--file", "f.md", "-w"]).expect_err("parse should fail");
-        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
-    }
-
-    #[test]
-    fn should_reject_all_files_combined_with_path() {
-        let err =
-            parse_for_test(&["tuicr", "-A", "--path", "src/"]).expect_err("parse should fail");
-        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
-    }
-
-    #[test]
-    fn should_reject_all_files_combined_with_file() {
-        let err =
-            parse_for_test(&["tuicr", "-A", "--file", "f.md"]).expect_err("parse should fail");
-        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
-    }
-
-    #[test]
-    fn should_parse_all_files_short_flag() {
-        let parsed = parse_for_test(&["tuicr", "-A"]).expect("parse should succeed");
-        assert!(parsed.all_files);
-    }
-
-    #[test]
-    fn should_parse_all_files_long_flag() {
-        let parsed = parse_for_test(&["tuicr", "--all-files"]).expect("parse should succeed");
-        assert!(parsed.all_files);
+    fn should_parse_all_files_flag_spellings() {
+        for argv in [&["tuicr", "-A"][..], &["tuicr", "--all-files"]] {
+            let parsed = parse_for_test(argv).expect("parse should succeed");
+            assert!(parsed.all_files, "argv={argv:?}");
+        }
     }
 
     #[test]
@@ -1192,21 +1123,15 @@ mod tests {
     }
 
     #[test]
-    fn should_parse_pr_target_as_bare_number() {
-        let parsed = parse_for_test(&["tuicr", "pr", "125"]).expect("parse should succeed");
-        assert_eq!(parsed.pr_target, Some("125".to_string()));
-    }
-
-    #[test]
-    fn should_parse_mr_alias_like_pr() {
-        let parsed = parse_for_test(&["tuicr", "mr", "125"]).expect("parse should succeed");
-        assert_eq!(parsed.pr_target, Some("125".to_string()));
-    }
-
-    #[test]
-    fn should_parse_tui_mr_alias_like_pr() {
-        let parsed = parse_for_test(&["tuicr", "tui", "mr", "125"]).expect("parse should succeed");
-        assert_eq!(parsed.pr_target, Some("125".to_string()));
+    fn should_parse_pr_target_aliases_as_bare_number() {
+        for argv in [
+            &["tuicr", "pr", "125"][..],
+            &["tuicr", "mr", "125"],
+            &["tuicr", "tui", "mr", "125"],
+        ] {
+            let parsed = parse_for_test(argv).expect("parse should succeed");
+            assert_eq!(parsed.pr_target, Some("125".to_string()), "argv={argv:?}");
+        }
     }
 
     #[test]
@@ -1303,43 +1228,28 @@ mod tests {
     }
 
     #[test]
-    fn should_leave_pr_target_none_when_no_pr_subcommand() {
-        let parsed = parse_for_test(&["tuicr"]).expect("parse should succeed");
-        assert_eq!(parsed.pr_target, None);
-    }
-
-    #[test]
-    fn should_parse_repo_url_https() {
-        let parsed = parse_for_test(&["tuicr", "--repo-url", "https://github.com/slatedb/slatedb"])
-            .expect("parse should succeed");
-        assert_eq!(
-            parsed.repo_url,
-            Some("https://github.com/slatedb/slatedb".to_string())
-        );
-    }
-
-    #[test]
-    fn should_parse_repo_url_equals_form() {
-        let parsed = parse_for_test(&["tuicr", "--repo-url=git@github.com:slatedb/slatedb.git"])
-            .expect("parse should succeed");
-        assert_eq!(
-            parsed.repo_url,
-            Some("git@github.com:slatedb/slatedb.git".to_string())
-        );
-    }
-
-    #[test]
-    fn should_parse_repo_url_ssh_scheme() {
-        let parsed = parse_for_test(&[
-            "tuicr",
-            "--repo-url",
-            "ssh://git@github.com/slatedb/slatedb.git",
-        ])
-        .expect("parse should succeed");
-        assert_eq!(
-            parsed.repo_url,
-            Some("ssh://git@github.com/slatedb/slatedb.git".to_string())
-        );
+    fn should_parse_repo_url_forms() {
+        for (argv, expected) in [
+            (
+                vec!["tuicr", "--repo-url", "https://github.com/slatedb/slatedb"],
+                "https://github.com/slatedb/slatedb",
+            ),
+            (
+                vec!["tuicr", "--repo-url=git@github.com:slatedb/slatedb.git"],
+                "git@github.com:slatedb/slatedb.git",
+            ),
+            (
+                vec![
+                    "tuicr",
+                    "--repo-url",
+                    "ssh://git@github.com/slatedb/slatedb.git",
+                ],
+                "ssh://git@github.com/slatedb/slatedb.git",
+            ),
+        ] {
+            let parsed = parse_for_test(&argv).expect("parse should succeed");
+            assert_eq!(parsed.repo_url, Some(expected.to_string()), "argv={argv:?}");
+        }
     }
 
     #[test]
@@ -1385,12 +1295,6 @@ mod tests {
     fn should_error_when_repo_url_equals_empty() {
         let err = parse_for_test(&["tuicr", "--repo-url="]).expect_err("parse should fail");
         assert_eq!(err.kind(), ErrorKind::ValueValidation);
-    }
-
-    #[test]
-    fn should_leave_repo_url_none_when_not_provided() {
-        let parsed = parse_for_test(&["tuicr"]).expect("parse should succeed");
-        assert_eq!(parsed.repo_url, None);
     }
 
     #[test]

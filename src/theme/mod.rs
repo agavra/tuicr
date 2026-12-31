@@ -3093,57 +3093,38 @@ mode_bg = "#82aaff"
     }
 
     #[test]
-    fn should_resolve_catppuccin_mocha_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::CatppuccinMocha);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::CatppuccinMocha)
-        );
-    }
-
-    #[test]
-    fn should_resolve_catppuccin_latte_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::CatppuccinLatte);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::CatppuccinLatte)
-        );
-    }
-
-    #[test]
-    fn should_resolve_nord_dark_to_nord_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::NordDark);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::Nord)
-        );
-    }
-
-    #[test]
-    fn should_resolve_nord_light_to_ocean_light_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::NordLight);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::Base16OceanLight)
-        );
-    }
-
-    #[test]
-    fn should_resolve_nord_dark_high_contrast_to_nord_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::NordDarkHighContrast);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::Nord)
-        );
-    }
-
-    #[test]
-    fn should_resolve_nord_light_high_contrast_to_ocean_light_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::NordLightHighContrast);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::Base16OceanLight)
-        );
+    fn should_resolve_theme_to_embedded_syntect_theme() {
+        let rows = [
+            (
+                ThemeArg::CatppuccinMocha,
+                EmbeddedThemeName::CatppuccinMocha,
+            ),
+            (
+                ThemeArg::CatppuccinLatte,
+                EmbeddedThemeName::CatppuccinLatte,
+            ),
+            (ThemeArg::NordDark, EmbeddedThemeName::Nord),
+            (ThemeArg::NordLight, EmbeddedThemeName::Base16OceanLight),
+            (ThemeArg::NordDarkHighContrast, EmbeddedThemeName::Nord),
+            (
+                ThemeArg::NordLightHighContrast,
+                EmbeddedThemeName::Base16OceanLight,
+            ),
+            (ThemeArg::EverforestDark, EmbeddedThemeName::GruvboxDark),
+            (ThemeArg::EverforestLight, EmbeddedThemeName::GruvboxLight),
+            (ThemeArg::GruvboxDark, EmbeddedThemeName::GruvboxDark),
+            (ThemeArg::GruvboxLight, EmbeddedThemeName::GruvboxLight),
+            (ThemeArg::AyuLight, EmbeddedThemeName::OneHalfLight),
+            (ThemeArg::Onedark, EmbeddedThemeName::OneHalfDark),
+        ];
+        for (arg, expected) in rows {
+            let theme = resolve_theme(arg);
+            assert_eq!(
+                theme.embedded_syntax_theme_name(),
+                Some(expected),
+                "arg={arg:?}"
+            );
+        }
     }
 
     #[test]
@@ -3175,24 +3156,6 @@ mode_bg = "#82aaff"
     }
 
     #[test]
-    fn should_resolve_everforest_dark_to_gruvbox_dark_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::EverforestDark);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::GruvboxDark)
-        );
-    }
-
-    #[test]
-    fn should_resolve_everforest_light_to_gruvbox_light_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::EverforestLight);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::GruvboxLight)
-        );
-    }
-
-    #[test]
     fn should_use_medium_variant_bg0_for_everforest_dark() {
         // Pin the medium-variant bg0 so a hard/medium swap can't slip in.
         let theme = Theme::everforest_dark();
@@ -3205,42 +3168,6 @@ mode_bg = "#82aaff"
         // backgrounds — using bg0 would produce near-white on near-white.
         let theme = Theme::everforest_light();
         assert_eq!(theme.mode_fg, Color::Rgb(92, 106, 114)); // #5c6a72
-    }
-
-    #[test]
-    fn should_resolve_gruvbox_dark_to_dark_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::GruvboxDark);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::GruvboxDark)
-        );
-    }
-
-    #[test]
-    fn should_resolve_gruvbox_light_to_light_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::GruvboxLight);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::GruvboxLight)
-        );
-    }
-
-    #[test]
-    fn should_resolve_ayu_light_to_onehalf_light_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::AyuLight);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::OneHalfLight)
-        );
-    }
-
-    #[test]
-    fn should_resolve_onedark_to_onehalf_dark_syntect_theme() {
-        let theme = resolve_theme(ThemeArg::Onedark);
-        assert_eq!(
-            theme.embedded_syntax_theme_name(),
-            Some(EmbeddedThemeName::OneHalfDark)
-        );
     }
 
     #[test]

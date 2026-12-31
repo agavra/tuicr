@@ -41,6 +41,9 @@ jobs:
           sudo locale-gen en_US.UTF-8
       - name: Tools (macOS)
         if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install tmux mercurial
       - name: Cache Jujutsu (Linux)
         if: runner.os == 'Linux'

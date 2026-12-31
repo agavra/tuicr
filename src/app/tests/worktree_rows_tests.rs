@@ -190,57 +190,54 @@ fn message(app: &App) -> Option<&str> {
 }
 
 #[test]
-fn git_selector_shows_both_rows_on_a_clean_tree() {
-    let _reviews = TestReviewsDir::new();
-    let (mut app, _root) = build_app(VcsType::Git, vec![], vec![]);
+#[allow(clippy::type_complexity)]
+fn selector_shows_the_right_rows_per_backend_and_status() {
+    let cases: &[(&str, VcsType, Vec<DiffFile>, Vec<DiffFile>, Vec<&str>)] = &[
+        (
+            "git_clean",
+            VcsType::Git,
+            vec![],
+            vec![],
+            vec![UNSTAGED_SELECTION_ID, STAGED_SELECTION_ID, "c2", "c1"],
+        ),
+        (
+            "git_one_side_empty",
+            VcsType::Git,
+            vec![diff_file("staged.rs")],
+            vec![],
+            vec![UNSTAGED_SELECTION_ID, STAGED_SELECTION_ID, "c2", "c1"],
+        ),
+        (
+            "mercurial_only_rows_with_changes",
+            VcsType::Mercurial,
+            vec![],
+            vec![diff_file("edit.rs")],
+            vec![UNSTAGED_SELECTION_ID, "c2", "c1"],
+        ),
+        (
+            "mercurial_clean",
+            VcsType::Mercurial,
+            vec![],
+            vec![],
+            vec!["c2", "c1"],
+        ),
+    ];
+    for (label, vcs_type, staged, unstaged, expected) in cases {
+        let _reviews = TestReviewsDir::new();
+        let (mut app, _root) = build_app(*vcs_type, staged.clone(), unstaged.clone());
 
-    app.enter_target_selector(TargetTab::Local).unwrap();
+        app.enter_target_selector(TargetTab::Local).unwrap();
 
-    assert_eq!(app.input_mode, InputMode::CommitSelect);
-    assert_eq!(
-        row_ids(&app),
-        [UNSTAGED_SELECTION_ID, STAGED_SELECTION_ID, "c2", "c1"],
-        "both rows stay put even with nothing staged or unstaged"
-    );
-    assert_eq!(app.special_commit_count(), 2);
-}
-
-#[test]
-fn git_selector_shows_both_rows_when_one_side_is_empty() {
-    let _reviews = TestReviewsDir::new();
-    let (mut app, _root) = build_app(VcsType::Git, vec![diff_file("staged.rs")], vec![]);
-
-    app.enter_target_selector(TargetTab::Local).unwrap();
-
-    assert_eq!(
-        row_ids(&app),
-        [UNSTAGED_SELECTION_ID, STAGED_SELECTION_ID, "c2", "c1"],
-        "the empty unstaged side keeps its row"
-    );
-}
-
-#[test]
-fn mercurial_selector_shows_only_rows_with_changes() {
-    let _reviews = TestReviewsDir::new();
-    let (mut app, _root) = build_app(VcsType::Mercurial, vec![], vec![diff_file("edit.rs")]);
-
-    app.enter_target_selector(TargetTab::Local).unwrap();
-
-    assert_eq!(
-        row_ids(&app),
-        [UNSTAGED_SELECTION_ID, "c2", "c1"],
-        "non-Git backends keep showing a row only while its side has changes"
-    );
-}
-
-#[test]
-fn mercurial_selector_shows_no_rows_on_a_clean_tree() {
-    let _reviews = TestReviewsDir::new();
-    let (mut app, _root) = build_app(VcsType::Mercurial, vec![], vec![]);
-
-    app.enter_target_selector(TargetTab::Local).unwrap();
-
-    assert_eq!(row_ids(&app), ["c2", "c1"]);
+        assert_eq!(app.input_mode, InputMode::CommitSelect, "{label}");
+        assert_eq!(row_ids(&app), expected.as_slice(), "{label}");
+        if *label == "git_clean" {
+            assert_eq!(
+                app.special_commit_count(),
+                2,
+                "{label}: clean Git keeps both special rows"
+            );
+        }
+    }
 }
 
 #[test]
@@ -273,45 +270,78 @@ fn pick_rows(app: &mut App, start: usize, end: usize) {
 }
 
 #[test]
-fn picking_the_empty_staged_row_opens_an_empty_review_that_says_so() {
-    let _reviews = TestReviewsDir::new();
-    let (mut app, _root) = build_app(VcsType::Git, vec![], vec![diff_file("edit.rs")]);
+fn picking_empty_rows_opens_an_empty_review_that_says_so() {
+    // Rows: [Unstaged, Staged, c2, c1]. Each row keeps its original fixture,
+    // selection range, source, message, and (for the staged-only case) the
+    // SessionDiffSource and empty-review placeholder checks.
+    struct Row {
+        label: &'static str,
+        staged: Vec<DiffFile>,
+        unstaged: Vec<DiffFile>,
+        range: (usize, usize),
+        expected_source: DiffSource,
+        expected_message: &'static str,
+        check_staged_only: bool,
+    }
+    let rows = [
+        Row {
+            label: "empty_staged",
+            staged: vec![],
+            unstaged: vec![diff_file("edit.rs")],
+            range: (1, 1),
+            expected_source: DiffSource::Staged,
+            expected_message: "No staged changes",
+            check_staged_only: true,
+        },
+        Row {
+            label: "empty_unstaged",
+            staged: vec![diff_file("staged.rs")],
+            unstaged: vec![],
+            range: (0, 0),
+            expected_source: DiffSource::Unstaged,
+            expected_message: "No unstaged changes",
+            check_staged_only: false,
+        },
+        Row {
+            label: "both_empty",
+            staged: vec![],
+            unstaged: vec![],
+            range: (0, 1),
+            expected_source: DiffSource::StagedAndUnstaged,
+            expected_message: "No staged or unstaged changes",
+            check_staged_only: false,
+        },
+    ];
+    for row in rows {
+        let _reviews = TestReviewsDir::new();
+        let (mut app, _root) = build_app(VcsType::Git, row.staged, row.unstaged);
 
-    // Rows: [Unstaged, Staged, c2, c1]
-    pick_rows(&mut app, 1, 1);
+        pick_rows(&mut app, row.range.0, row.range.1);
 
-    assert_eq!(app.input_mode, InputMode::Normal, "the selector closes");
-    assert_eq!(app.diff_source, DiffSource::Staged);
-    assert!(app.diff_files.is_empty());
-    assert_eq!(app.session.diff_source, SessionDiffSource::Staged);
-    assert_eq!(message(&app), Some("No staged changes"));
-    assert_eq!(app.empty_review_placeholder(), Some("No staged changes"));
-}
-
-#[test]
-fn picking_the_empty_unstaged_row_opens_an_empty_review_that_says_so() {
-    let _reviews = TestReviewsDir::new();
-    let (mut app, _root) = build_app(VcsType::Git, vec![diff_file("staged.rs")], vec![]);
-
-    pick_rows(&mut app, 0, 0);
-
-    assert_eq!(app.input_mode, InputMode::Normal);
-    assert_eq!(app.diff_source, DiffSource::Unstaged);
-    assert!(app.diff_files.is_empty());
-    assert_eq!(message(&app), Some("No unstaged changes"));
-}
-
-#[test]
-fn picking_both_empty_rows_opens_an_empty_review_that_says_so() {
-    let _reviews = TestReviewsDir::new();
-    let (mut app, _root) = build_app(VcsType::Git, vec![], vec![]);
-
-    pick_rows(&mut app, 0, 1);
-
-    assert_eq!(app.input_mode, InputMode::Normal);
-    assert_eq!(app.diff_source, DiffSource::StagedAndUnstaged);
-    assert!(app.diff_files.is_empty());
-    assert_eq!(message(&app), Some("No staged or unstaged changes"));
+        assert_eq!(
+            app.input_mode,
+            InputMode::Normal,
+            "{}: the selector closes",
+            row.label
+        );
+        assert_eq!(app.diff_source, row.expected_source, "{}", row.label);
+        assert!(app.diff_files.is_empty(), "{}", row.label);
+        assert_eq!(message(&app), Some(row.expected_message), "{}", row.label);
+        if row.check_staged_only {
+            assert_eq!(
+                app.session.diff_source,
+                SessionDiffSource::Staged,
+                "{}",
+                row.label
+            );
+            assert_eq!(
+                app.empty_review_placeholder(),
+                Some(row.expected_message),
+                "{}",
+                row.label
+            );
+        }
+    }
 }
 
 #[test]

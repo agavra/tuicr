@@ -2324,43 +2324,34 @@ mod tests {
     }
 
     #[test]
-    fn should_differ_when_status_changes() {
-        let before = vec![make_file("a.rs", FileStatus::Modified, 1, false, false)];
-        let after = vec![make_file("a.rs", FileStatus::Added, 1, false, false)];
-        assert_ne!(
-            diff_files_fingerprint(&before, false),
-            diff_files_fingerprint(&after, false)
-        );
-    }
-
-    #[test]
-    fn should_differ_when_path_changes() {
-        let before = vec![file("a.rs")];
-        let after = vec![file("z.rs")];
-        assert_ne!(
-            diff_files_fingerprint(&before, false),
-            diff_files_fingerprint(&after, false)
-        );
-    }
-
-    #[test]
-    fn should_differ_when_a_file_is_added() {
-        let before = vec![file("a.rs")];
-        let after = vec![file("a.rs"), file("b.rs")];
-        assert_ne!(
-            diff_files_fingerprint(&before, false),
-            diff_files_fingerprint(&after, false)
-        );
-    }
-
-    #[test]
-    fn should_differ_when_a_file_is_removed() {
-        let before = vec![file("a.rs"), file("b.rs")];
-        let after = vec![file("a.rs")];
-        assert_ne!(
-            diff_files_fingerprint(&before, false),
-            diff_files_fingerprint(&after, false)
-        );
+    fn should_differ_when_file_lists_change() {
+        // Staging stays off (`false`): status, path, added, removed are all
+        // content-side differences; the separate staging test keeps the
+        // marks-only path.
+        for (label, before, after) in [
+            (
+                "status",
+                vec![make_file("a.rs", FileStatus::Modified, 1, false, false)],
+                vec![make_file("a.rs", FileStatus::Added, 1, false, false)],
+            ),
+            ("path", vec![file("a.rs")], vec![file("z.rs")]),
+            (
+                "added",
+                vec![file("a.rs")],
+                vec![file("a.rs"), file("b.rs")],
+            ),
+            (
+                "removed",
+                vec![file("a.rs"), file("b.rs")],
+                vec![file("a.rs")],
+            ),
+        ] {
+            assert_ne!(
+                diff_files_fingerprint(&before, false),
+                diff_files_fingerprint(&after, false),
+                "{label}"
+            );
+        }
     }
 
     #[test]

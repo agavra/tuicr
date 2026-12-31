@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# :theme opens the picker; j previews live (colours change), Esc reverts, Enter keeps; :theme <name> applies directly
-# (the same colours as starting with --theme <name>); an unknown name is an error.
+# :theme opens the picker; Enter on the first row (no movement) applies that row (not just announcing it, #901);
+# j previews live (colours change), Esc reverts, Enter keeps; :theme <name> applies directly (the same colours as
+# starting with --theme <name>); an unknown name is an error.
 from e2e import Scenario, Tui, because, scenario, wait_cmd
 
 # Rows above the picker popup (centred in the diff pane) and clear of the status line: header, file tree, diff.
@@ -21,9 +22,16 @@ def wait_colours(tui: Tui, ok: object, what: str) -> int:
 
 @scenario
 def main(s: Scenario) -> None:
-    # an explicit start theme: the default follows the terminal's appearance (light on some hosts)
-    tui = s.open("--theme", "dark", "-r", "HEAD~2..HEAD").wait_for("Files · 0/8").keys("Escape").settle()
-    base = colours(tui)
+    # Start on --theme light; the first picker row is `dark`.
+    tui = s.open("--theme", "light", "-r", "HEAD~2..HEAD").wait_for("Files · 0/8").keys("Escape").settle()
+    light_start = colours(tui)
+
+    # #901: :theme then Enter without moving must apply the selected (first) row.
+    tui.cmd("theme").wait_for("Switch Theme")
+    tui.keys("Enter").wait_gone("Switch Theme").wait_for(r"Theme: dark \(this session").settle()
+    assert colours(tui) != light_start, "Enter on the first picker row did not apply that theme"
+
+    base = colours(tui)  # dark baseline for the rest of the flow
     tui.cmd("theme")
     tui.wait_for("Switch Theme").expect("gruvbox-dark").expect("nord-dark")
     assert colours(tui) == base, "opening the picker changed the colours outside it before any preview"

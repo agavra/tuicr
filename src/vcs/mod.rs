@@ -817,47 +817,34 @@ mod tests {
     }
 
     #[test]
-    fn should_omit_commit_body_for_a_subject_only() {
-        // given / when / then
-        assert_eq!(body_of("Subject"), None);
-        assert_eq!(body_of("Subject\n\n \t\n"), None);
-    }
-
-    #[test]
-    fn should_preserve_paragraphs_inside_commit_body() {
-        // given
-        let message = "Subject\n\nFirst paragraph.\nContinued.\n\nSecond paragraph.";
-        // when
-        let body = body_of(message);
-        // then
-        assert_eq!(
-            body.as_deref(),
-            Some("First paragraph.\nContinued.\n\nSecond paragraph.")
-        );
-    }
-
-    #[test]
-    fn should_skip_multiple_blank_commit_message_separators() {
-        // given / when
-        let body = body_of("Subject\n\n \t\n\n  Indented body.");
-        // then
-        assert_eq!(body.as_deref(), Some("  Indented body."));
-    }
-
-    #[test]
-    fn should_trim_trailing_commit_body_whitespace() {
-        // given / when
-        let body = body_of("Subject\n\nBody. \t\n\n");
-        // then
-        assert_eq!(body.as_deref(), Some("Body."));
-    }
-
-    #[test]
-    fn should_normalize_crlf_commit_message_lines() {
-        // given / when
-        let body = body_of("Subject\r\n\r\nFirst.\r\n\r\nSecond.\r\n");
-        // then
-        assert_eq!(body.as_deref(), Some("First.\n\nSecond."));
+    fn should_derive_commit_body_from_message() {
+        // (message, expected_body): subject-only with/without trailing blanks → None;
+        // paragraphs inside the body are kept, multiple blank separators collapse,
+        // trailing whitespace is trimmed, CRLF is normalized.
+        let rows: &[(&str, Option<&str>)] = &[
+            ("Subject", None),
+            ("Subject\n\n \t\n", None),
+            (
+                "Subject\n\nFirst paragraph.\nContinued.\n\nSecond paragraph.",
+                Some("First paragraph.\nContinued.\n\nSecond paragraph."),
+            ),
+            (
+                "Subject\n\n \t\n\n  Indented body.",
+                Some("  Indented body."),
+            ),
+            ("Subject\n\nBody. \t\n\n", Some("Body.")),
+            (
+                "Subject\r\n\r\nFirst.\r\n\r\nSecond.\r\n",
+                Some("First.\n\nSecond."),
+            ),
+        ];
+        for (message, expected) in rows {
+            assert_eq!(
+                body_of(message).as_deref(),
+                *expected,
+                "message={message:?}"
+            );
+        }
     }
 
     #[test]
@@ -1335,57 +1322,24 @@ mod tests {
     }
 
     #[test]
-    fn should_calculate_gap_before_first_hunk() {
-        // given
-        let current_start = 10;
-
-        // when
-        let gap = calculate_gap(None, current_start);
-
-        // then
-        assert_eq!(gap, 9); // Lines 1-9 are hidden
-    }
-
-    #[test]
-    fn should_calculate_gap_between_hunks() {
-        // given
-        let prev_start = 5;
-        let prev_count = 3; // Hunk covers lines 5-7
-        let current_start = 15;
-
-        // when
-        let gap = calculate_gap(Some((&prev_start, &prev_count)), current_start);
-
-        // then
-        assert_eq!(gap, 7); // Lines 8-14 are hidden
-    }
-
-    #[test]
-    fn should_return_zero_for_adjacent_hunks() {
-        // given
-        let prev_start = 5;
-        let prev_count = 3; // Hunk covers lines 5-7
-        let current_start = 8; // Starts immediately after
-
-        // when
-        let gap = calculate_gap(Some((&prev_start, &prev_count)), current_start);
-
-        // then
-        assert_eq!(gap, 0);
-    }
-
-    #[test]
-    fn should_handle_overlapping_hunks() {
-        // given
-        let prev_start = 5;
-        let prev_count = 10; // Hunk covers lines 5-14
-        let current_start = 12; // Overlaps (shouldn't happen in practice)
-
-        // when
-        let gap = calculate_gap(Some((&prev_start, &prev_count)), current_start);
-
-        // then
-        assert_eq!(gap, 0); // saturating_sub prevents underflow
+    #[allow(clippy::type_complexity)]
+    fn should_calculate_gap_between_or_before_hunks() {
+        // (prev_start, prev_count, current_start, expected_gap):
+        // None before the first hunk → 9 lines hidden; a separated gap, zero on
+        // adjacent hunks, and saturating_sub for an overlap (shouldn't happen).
+        let rows: &[(Option<(u32, u32)>, u32, u32)] = &[
+            (None, 10, 9),
+            (Some((5, 3)), 15, 7),
+            (Some((5, 3)), 8, 0),
+            (Some((5, 10)), 12, 0),
+        ];
+        for (prev, current_start, expected) in rows {
+            let gap = match prev {
+                Some((ps, pc)) => calculate_gap(Some((ps, pc)), *current_start),
+                None => calculate_gap(None, *current_start),
+            };
+            assert_eq!(gap, *expected, "prev={prev:?} current={current_start}");
+        }
     }
 
     fn header_hunk(old_start: u32, old_count: u32, new_start: u32, new_count: u32) -> DiffHunk {

@@ -1669,28 +1669,24 @@ mod tests {
     }
 
     #[test]
-    fn parity_unified_wrap_off_all_ones() {
-        let mut app = make_app();
-        app.set_diff_wrap(false);
-        render_diff(&mut app, DiffViewMode::Unified, 40, 200);
-        for (_, h) in observed_heights(&app) {
-            assert_eq!(h, 1);
-        }
-        for i in 0..app.line_annotations.len() {
-            assert_eq!(annotation_row_height(&app, i), 1);
-        }
-    }
-
-    #[test]
-    fn parity_side_by_side_wrap_off_all_ones() {
-        let mut app = make_app();
-        app.set_diff_wrap(false);
-        render_diff(&mut app, DiffViewMode::SideBySide, 60, 200);
-        for (_, h) in observed_heights(&app) {
-            assert_eq!(h, 1);
-        }
-        for i in 0..app.line_annotations.len() {
-            assert_eq!(annotation_row_height(&app, i), 1);
+    fn parity_wrap_off_all_ones_across_modes() {
+        // (mode, width): rendered at height 200 with wrap disabled.
+        let rows: &[(DiffViewMode, u16)] =
+            &[(DiffViewMode::Unified, 40), (DiffViewMode::SideBySide, 60)];
+        for (mode, width) in rows {
+            let mut app = make_app();
+            app.set_diff_wrap(false);
+            render_diff(&mut app, *mode, *width, 200);
+            for (_, h) in observed_heights(&app) {
+                assert_eq!(h, 1, "mode={mode:?} width={width}");
+            }
+            for i in 0..app.line_annotations.len() {
+                assert_eq!(
+                    annotation_row_height(&app, i),
+                    1,
+                    "mode={mode:?} width={width} i={i}"
+                );
+            }
         }
     }
 

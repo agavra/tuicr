@@ -13,7 +13,7 @@ def main(s: Scenario) -> None:
     tui = s.start(cwd=repo, keep=True, env={"E2E_LIST_ROWS": "45"})
     tui.wait_for("Pull Requests").settle().keys("Tab").wait_for("Row 1 ")
     tui.wait_for("r search")  # the hint names the configured search scope, not "requested"
-    tui.keys("r").wait_for("search · 30 loaded").wait_for("Row 1 ")
+    tui.settle().keys("r").wait_for("search · 30 loaded").wait_for("Row 1 ").settle()
     # first page of the review scope: the configured search, not the default query
     tui.wait_forge_log(f'"--limit", "31", "--json", "[^"]*", "--search", "{SEARCH}"')
     for _ in range(30):

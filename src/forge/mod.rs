@@ -1107,14 +1107,6 @@ mod tests {
         (repo.kind, repo.host, parsed.number)
     }
 
-    #[test]
-    fn parse_any_pull_request_target_routes_bitbucket_pull_requests_url() {
-        assert_eq!(
-            parsed_pr("https://bitbucket.org/ws/repo/pull-requests/3"),
-            (ForgeKind::Bitbucket, "bitbucket.org".to_string(), 3)
-        );
-    }
-
     // GitLab's parser also accepts `owner/repo#N` and `host/owner/repo#N`, so
     // the Gitea and GitHub parsers must run before it (ordering pins).
     #[test]
@@ -1149,27 +1141,39 @@ mod tests {
     }
 
     #[test]
-    fn parse_any_pull_request_target_routes_gitlab_merge_request() {
-        assert_eq!(
-            parsed_pr("https://gitlab.com/group/project/-/merge_requests/4"),
-            (ForgeKind::GitLab, "gitlab.com".to_string(), 4)
-        );
-    }
-
-    #[test]
-    fn parse_any_pull_request_target_routes_azure_pull_request() {
-        assert_eq!(
-            parsed_pr("https://dev.azure.com/org/project/_git/repo/pullrequest/7"),
-            (ForgeKind::AzureDevOps, "dev.azure.com".to_string(), 7)
-        );
-    }
-
-    #[test]
-    fn parse_any_pull_request_target_routes_gerrit_change() {
-        assert_eq!(
-            parsed_pr("https://gerrit.example.com/c/platform/base/+/42"),
-            (ForgeKind::Gerrit, "gerrit.example.com".to_string(), 42)
-        );
+    fn parse_any_pull_request_target_routes_known_forge_urls() {
+        for (url, kind, host, number) in [
+            (
+                "https://bitbucket.org/ws/repo/pull-requests/3",
+                ForgeKind::Bitbucket,
+                "bitbucket.org",
+                3,
+            ),
+            (
+                "https://gitlab.com/group/project/-/merge_requests/4",
+                ForgeKind::GitLab,
+                "gitlab.com",
+                4,
+            ),
+            (
+                "https://dev.azure.com/org/project/_git/repo/pullrequest/7",
+                ForgeKind::AzureDevOps,
+                "dev.azure.com",
+                7,
+            ),
+            (
+                "https://gerrit.example.com/c/platform/base/+/42",
+                ForgeKind::Gerrit,
+                "gerrit.example.com",
+                42,
+            ),
+        ] {
+            assert_eq!(
+                parsed_pr(url),
+                (kind, host.to_string(), number),
+                "url={url}"
+            );
+        }
     }
 
     #[test]

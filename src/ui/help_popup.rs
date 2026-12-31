@@ -1399,56 +1399,40 @@ mod tests {
     use unicode_width::UnicodeWidthChar;
 
     #[test]
-    fn should_substitute_a_visible_glyph_for_a_whitespace_leader() {
-        // given
-        let leader = ' ';
-        // when
-        let displayed = leader_display(leader);
-        // then
-        assert_eq!(displayed, '\u{2423}');
+    fn should_display_leaders_with_width_preserving_substitution() {
+        // (leader, expected_char, expected_display_width_when_set)
+        // Space is substituted for a visible open-box glyph, comma is unchanged,
+        // tab substitutes to a single-column glyph (width check for tab only).
+        let rows: &[(char, char, Option<usize>)] = &[
+            (' ', '\u{2423}', None),
+            (',', ',', None),
+            ('\t', leader_display('\t'), Some(1)),
+        ];
+        for (leader, expected_char, expected_width) in rows {
+            let displayed = leader_display(*leader);
+            assert_eq!(displayed, *expected_char, "leader={leader:?}");
+            if let Some(w) = expected_width {
+                assert_eq!(displayed.width(), Some(*w), "leader={leader:?}");
+            }
+        }
     }
 
     #[test]
-    fn should_leave_an_ordinary_leader_unchanged() {
-        // given
-        let leader = ',';
-        // when
-        let displayed = leader_display(leader);
-        // then
-        assert_eq!(displayed, ',');
-    }
-
-    #[test]
-    fn should_keep_the_substitute_one_display_column_wide() {
-        // given
-        let leader = '\t';
-        // when
-        let displayed = leader_display(leader);
-        // then
-        assert_eq!(displayed.width(), Some(1));
-    }
-
-    #[test]
-    fn should_mention_the_walk_to_the_next_file_when_key_releases_are_reported() {
-        // given
-        let supports_keyboard_enhancement = true;
-        // when
-        let help = single_file_edge_help(supports_keyboard_enhancement);
-        // then
-        assert_eq!(
-            help,
-            "  j/k stop at the file's edges. Release and press again to walk on."
-        );
-    }
-
-    #[test]
-    fn should_not_mention_the_walk_when_key_releases_are_not_reported() {
-        // given
-        let supports_keyboard_enhancement = false;
-        // when
-        let help = single_file_edge_help(supports_keyboard_enhancement);
-        // then
-        assert_eq!(help, "  j/k stop at the file's edges.");
+    fn should_render_single_file_edge_help_per_keyboard_enhancement() {
+        let rows: &[(bool, &str)] = &[
+            (
+                true,
+                "  j/k stop at the file's edges. Release and press again to walk on.",
+            ),
+            (false, "  j/k stop at the file's edges."),
+        ];
+        for (supports, expected) in rows {
+            assert_eq!(
+                single_file_edge_help(*supports),
+                *expected,
+                "supports={supports}"
+            );
+        }
     }
 
     #[test]

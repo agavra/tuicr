@@ -1254,43 +1254,50 @@ impl VcsBackend for NoChangesRangeVcs {
 }
 
 #[test]
-fn should_keep_wrap_preference_when_confirming_a_commit_range() {
-    let _reviews = TestReviewsDir::new();
-    let (mut app, _calls) = build_app(vec![commit("bbb"), commit("aaa")]);
-    app.diff_state.wrap_lines = true;
-    app.commit_selection_range = Some((0, 1));
+fn should_keep_wrap_preference_across_selection_loaders() {
+    enum Row {
+        ConfirmCommitRange,
+        LocalSelection,
+        StagedUnstagedAndCommits,
+    }
+    for row in [
+        Row::ConfirmCommitRange,
+        Row::LocalSelection,
+        Row::StagedUnstagedAndCommits,
+    ] {
+        let _reviews = TestReviewsDir::new();
+        let (mut app, _calls) = match row {
+            Row::ConfirmCommitRange => build_app(vec![commit("bbb"), commit("aaa")]),
+            Row::LocalSelection | Row::StagedUnstagedAndCommits => build_app(vec![commit("aaa")]),
+        };
+        app.diff_state.wrap_lines = true;
 
-    app.confirm_commit_selection().expect("confirm range");
-
-    assert!(matches!(app.diff_source, DiffSource::CommitRange(_)));
-    assert!(app.diff_state.wrap_lines, "commit-range load reset wrap");
-}
-
-#[test]
-fn should_keep_wrap_preference_when_loading_a_local_selection() {
-    let _reviews = TestReviewsDir::new();
-    let (mut app, _calls) = build_app(vec![commit("aaa")]);
-    app.diff_state.wrap_lines = true;
-
-    assert!(app.load_working_tree_selection().expect("load worktree"));
-
-    assert!(app.diff_state.wrap_lines, "local selection reset wrap");
-}
-
-#[test]
-fn should_keep_wrap_preference_when_loading_staged_unstaged_and_commits() {
-    let _reviews = TestReviewsDir::new();
-    let (mut app, _calls) = build_app(vec![commit("aaa")]);
-    app.diff_state.wrap_lines = true;
-
-    let loaded = app
-        .load_staged_unstaged_and_commits_selection(vec!["aaa".to_string()], vec![commit("aaa")])
-        .expect("load -r -w");
-
-    assert!(loaded);
-    assert!(
-        matches!(app.diff_source, DiffSource::StagedUnstagedAndCommits(_)),
-        "wrong source"
-    );
-    assert!(app.diff_state.wrap_lines, "-r -w load reset wrap");
+        let label = match row {
+            Row::ConfirmCommitRange => {
+                app.commit_selection_range = Some((0, 1));
+                app.confirm_commit_selection().expect("confirm range");
+                assert!(matches!(app.diff_source, DiffSource::CommitRange(_)));
+                "commit-range load"
+            }
+            Row::LocalSelection => {
+                assert!(app.load_working_tree_selection().expect("load worktree"));
+                "local selection"
+            }
+            Row::StagedUnstagedAndCommits => {
+                let loaded = app
+                    .load_staged_unstaged_and_commits_selection(
+                        vec!["aaa".to_string()],
+                        vec![commit("aaa")],
+                    )
+                    .expect("load -r -w");
+                assert!(loaded);
+                assert!(
+                    matches!(app.diff_source, DiffSource::StagedUnstagedAndCommits(_)),
+                    "wrong source"
+                );
+                "-r -w load"
+            }
+        };
+        assert!(app.diff_state.wrap_lines, "{label} reset wrap");
+    }
 }

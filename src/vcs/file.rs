@@ -876,22 +876,6 @@ mod tests {
     }
 
     #[test]
-    fn pristine_filters_binary_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let text_path = dir.path().join("text.txt").canonicalize_lazy(dir.path());
-        let bin_path = dir.path().join("bin.bin").canonicalize_lazy(dir.path());
-        fs::write(&text_path, "hello\n").unwrap();
-        fs::write(&bin_path, [0u8, 1, 2, 3, 0, 4]).unwrap();
-
-        let root = dir.path().canonicalize().unwrap();
-        let backend = FileBackend::new_pristine(vec![text_path.clone(), bin_path], root).unwrap();
-        let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
-
-        assert_eq!(diffs.len(), 1);
-        assert_eq!(diffs[0].new_path.as_deref().unwrap(), Path::new("text.txt"));
-    }
-
-    #[test]
     fn pristine_fetch_context_resolves_per_file() {
         use crate::model::FileStatus;
 

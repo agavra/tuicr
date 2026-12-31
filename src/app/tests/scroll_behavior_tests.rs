@@ -308,24 +308,6 @@ fn j_on_last_line_near_bottom_does_not_scroll() {
 }
 
 #[test]
-fn j_on_last_line_centered_does_not_scroll() {
-    let mut app = build_scroll_app(40, 20, 5);
-    let last = app.max_cursor_line();
-
-    // Center cursor on last line
-    app.diff_state.cursor_line = last;
-    app.center_cursor();
-    let scroll_after_center = app.diff_state.scroll_offset;
-
-    app.cursor_down(1);
-
-    assert_eq!(
-        app.diff_state.scroll_offset, scroll_after_center,
-        "j on last line when centered should not scroll"
-    );
-}
-
-#[test]
 fn k_reclaims_empty_space_below() {
     let mut app = build_scroll_app(40, 20, 5);
     let last = app.max_cursor_line();

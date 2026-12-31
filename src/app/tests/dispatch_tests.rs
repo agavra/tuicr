@@ -157,17 +157,43 @@ fn should_repeat_file_jumps_by_the_count() {
 }
 
 #[test]
-fn should_turn_a_counted_go_to_bottom_into_a_line_jump() {
-    let mut counted = three_files();
-    let mut manual = three_files();
-
-    dispatch_action(&mut counted, Invocation::new(Action::GoToBottom, Some(7)));
-    manual.go_to_source_line(7, LineSide::New);
-
-    assert_eq!(
-        counted.diff_state.cursor_line,
-        manual.diff_state.cursor_line
-    );
+fn counted_and_typed_jumps_land_on_the_same_line() {
+    // Rows:
+    //   counted_invocation_7: dispatch GoToBottom(7) vs direct source-line move to 7
+    //   command_entry_12:     `:12` + SubmitInput vs counted GoToBottom(12)
+    //   typed_12G:            typed "12G" vs direct source-line move to 12
+    enum Row {
+        CountedInvocation,
+        CommandEntry,
+        Typed,
+    }
+    for row in [Row::CountedInvocation, Row::CommandEntry, Row::Typed] {
+        let mut actual = three_files();
+        let mut reference = three_files();
+        match row {
+            Row::CountedInvocation => {
+                dispatch_action(&mut actual, Invocation::new(Action::GoToBottom, Some(7)));
+                reference.go_to_source_line(7, LineSide::New);
+            }
+            Row::CommandEntry => {
+                actual.enter_command_mode();
+                actual.command_buffer = "12".into();
+                crate::handler::handle_command_action(&mut actual, Action::SubmitInput);
+                dispatch_action(
+                    &mut reference,
+                    Invocation::new(Action::GoToBottom, Some(12)),
+                );
+            }
+            Row::Typed => {
+                press(&mut actual, "12G");
+                reference.go_to_source_line(12, LineSide::New);
+            }
+        }
+        assert_eq!(
+            actual.diff_state.cursor_line,
+            reference.diff_state.cursor_line
+        );
+    }
 }
 
 #[test]
@@ -366,37 +392,10 @@ fn should_run_the_same_action_for_a_command_and_a_key() {
     assert!(by_key.relative_line_numbers);
 }
 
-#[test]
-fn should_run_a_line_number_command_as_a_counted_jump() {
-    let mut by_command = three_files();
-    by_command.enter_command_mode();
-    by_command.command_buffer = "12".into();
-    crate::handler::handle_command_action(&mut by_command, Action::SubmitInput);
-
-    let mut by_key = three_files();
-    dispatch_action(&mut by_key, Invocation::new(Action::GoToBottom, Some(12)));
-
-    assert_eq!(
-        by_command.diff_state.cursor_line,
-        by_key.diff_state.cursor_line
-    );
-}
-
 fn press(app: &mut App, keys: &str) {
     for c in keys.chars() {
         handle_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
-}
-
-#[test]
-fn should_jump_to_a_line_with_a_typed_count_and_g() {
-    let mut typed = three_files();
-    let mut manual = three_files();
-
-    press(&mut typed, "12G");
-    manual.go_to_source_line(12, LineSide::New);
-
-    assert_eq!(typed.diff_state.cursor_line, manual.diff_state.cursor_line);
 }
 
 #[test]

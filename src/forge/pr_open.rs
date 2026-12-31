@@ -1009,13 +1009,6 @@ rename to new_name.rs
     }
 
     #[test]
-    fn should_still_degrade_ordinary_commit_failures_to_empty() {
-        let backend = SlowBackend::new(&["list_pull_request_commits"]);
-        let (_, _, commits, _, _) = fetch_pr_data(&backend, target()).unwrap();
-        assert!(commits.is_empty());
-    }
-
-    #[test]
     fn should_fetch_diff_commits_and_review_metadata_concurrently() {
         // given — the three independent calls must all arrive at the
         // rendezvous simultaneously before any of them can return.

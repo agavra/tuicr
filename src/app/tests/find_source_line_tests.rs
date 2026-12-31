@@ -62,45 +62,51 @@ fn should_find_exact_match() {
 }
 
 #[test]
-fn should_find_nearest_when_no_exact_match() {
+fn should_find_nearest_on_either_side_of_target() {
     let annotations = vec![
         make_diff_line(0, Some(10)),
         make_diff_line(0, Some(15)),
         make_diff_line(0, Some(20)),
     ];
 
-    // Target 12 is closest to line 10 (dist=2) vs 15 (dist=3) vs 20 (dist=8)
-    let result = find_source_line(&annotations, 0, 12, LineSide::New);
-    assert_eq!(result, FindSourceLineResult::Nearest(0));
+    // Target 12 is closest to line 10 (dist=2) vs 15 (dist=3) vs 20 (dist=8).
+    // Target 18 is closest to line 20 (dist=2) vs 15 (dist=3) vs 10 (dist=8).
+    for (target, expected_idx) in [(12, 0), (18, 2)] {
+        let result = find_source_line(&annotations, 0, target, LineSide::New);
+        assert_eq!(
+            result,
+            FindSourceLineResult::Nearest(expected_idx),
+            "target={target}"
+        );
+    }
 }
 
 #[test]
-fn should_find_nearest_above_target() {
-    let annotations = vec![
-        make_diff_line(0, Some(10)),
-        make_diff_line(0, Some(15)),
-        make_diff_line(0, Some(20)),
+fn should_return_not_found_when_file_has_no_diff_lines() {
+    let cases: Vec<(&str, Vec<AnnotatedLine>, u32)> = vec![
+        ("empty_annotations", vec![], 42),
+        (
+            "no_lines_in_current_file",
+            vec![make_diff_line(1, Some(10)), make_diff_line(1, Some(20))],
+            10,
+        ),
+        (
+            "only_non_line_annotations",
+            vec![
+                AnnotatedLine::FileHeader { file_idx: 0 },
+                AnnotatedLine::Spacing,
+                AnnotatedLine::HunkHeader {
+                    file_idx: 0,
+                    hunk_idx: 0,
+                },
+            ],
+            42,
+        ),
     ];
-
-    // Target 18 is closest to line 20 (dist=2) vs 15 (dist=3) vs 10 (dist=8)
-    let result = find_source_line(&annotations, 0, 18, LineSide::New);
-    assert_eq!(result, FindSourceLineResult::Nearest(2));
-}
-
-#[test]
-fn should_return_not_found_for_empty_annotations() {
-    let annotations: Vec<AnnotatedLine> = vec![];
-    let result = find_source_line(&annotations, 0, 42, LineSide::New);
-    assert_eq!(result, FindSourceLineResult::NotFound);
-}
-
-#[test]
-fn should_return_not_found_when_no_lines_in_current_file() {
-    let annotations = vec![make_diff_line(1, Some(10)), make_diff_line(1, Some(20))];
-
-    // File 0 has no lines
-    let result = find_source_line(&annotations, 0, 10, LineSide::New);
-    assert_eq!(result, FindSourceLineResult::NotFound);
+    for (label, annotations, target) in cases {
+        let result = find_source_line(&annotations, 0, target, LineSide::New);
+        assert_eq!(result, FindSourceLineResult::NotFound, "{label}");
+    }
 }
 
 #[test]
@@ -164,21 +170,6 @@ fn should_handle_mixed_diff_and_sbs_lines() {
     let result = find_source_line(&annotations, 0, 25, LineSide::New);
     // Nearest is line 20 (dist=5) or line 30 (dist=5), first match wins
     assert_eq!(result, FindSourceLineResult::Nearest(1));
-}
-
-#[test]
-fn should_return_not_found_when_only_non_line_annotations() {
-    let annotations = vec![
-        AnnotatedLine::FileHeader { file_idx: 0 },
-        AnnotatedLine::Spacing,
-        AnnotatedLine::HunkHeader {
-            file_idx: 0,
-            hunk_idx: 0,
-        },
-    ];
-
-    let result = find_source_line(&annotations, 0, 42, LineSide::New);
-    assert_eq!(result, FindSourceLineResult::NotFound);
 }
 
 #[test]

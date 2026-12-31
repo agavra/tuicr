@@ -185,24 +185,51 @@ mod tests {
     }
 
     #[test]
-    fn filters_matching_files() {
-        let dir = tempdir().expect("failed to create temp dir");
-        let ignore_path = dir.path().join(".tuicrignore");
-        fs::write(&ignore_path, "target/\n*.lock\n").expect("failed to write .tuicrignore");
-
-        let files = vec![
-            make_diff_file("src/main.rs"),
-            make_diff_file("target/debug/app"),
-            make_diff_file("Cargo.lock"),
+    fn filters_matching_files_by_rule_file() {
+        struct Row {
+            name: &'static str,
+            rule_file: &'static str,
+            rules: &'static str,
+            files: &'static [&'static str],
+            kept: &'static [&'static str],
+        }
+        let rows = [
+            Row {
+                name: "tuicrignore",
+                rule_file: ".tuicrignore",
+                rules: "target/\n*.lock\n",
+                files: &["src/main.rs", "target/debug/app", "Cargo.lock"],
+                kept: &["src/main.rs"],
+            },
+            Row {
+                name: "gitignore",
+                rule_file: ".gitignore",
+                rules: "target/\n*.log\n",
+                files: &["src/main.rs", "target/debug/app", "build.log"],
+                kept: &["src/main.rs"],
+            },
+            Row {
+                name: "gitignore_alone",
+                rule_file: ".gitignore",
+                rules: "dist/\n",
+                files: &["src/index.ts", "dist/bundle.js"],
+                kept: &["src/index.ts"],
+            },
         ];
+        for row in rows {
+            let dir = tempdir().expect("failed to create temp dir");
+            let rule_path = dir.path().join(row.rule_file);
+            fs::write(&rule_path, row.rules).expect("failed to write rule file");
 
-        let filtered = filter_diff_files(dir.path(), files);
-        let kept_paths: Vec<String> = filtered
-            .iter()
-            .map(|f| f.display_path().display().to_string())
-            .collect();
-
-        assert_eq!(kept_paths, vec!["src/main.rs"]);
+            let files: Vec<_> = row.files.iter().map(|p| make_diff_file(p)).collect();
+            let filtered = filter_diff_files(dir.path(), files);
+            let kept: Vec<String> = filtered
+                .iter()
+                .map(|f| f.display_path().display().to_string())
+                .collect();
+            let expected: Vec<String> = row.kept.iter().map(|s| (*s).to_string()).collect();
+            assert_eq!(kept, expected, "row={}", row.name);
+        }
     }
 
     #[test]
@@ -228,27 +255,6 @@ mod tests {
     }
 
     #[test]
-    fn respects_gitignore() {
-        let dir = tempdir().expect("failed to create temp dir");
-        let gitignore = dir.path().join(".gitignore");
-        fs::write(&gitignore, "target/\n*.log\n").expect("failed to write .gitignore");
-
-        let files = vec![
-            make_diff_file("src/main.rs"),
-            make_diff_file("target/debug/app"),
-            make_diff_file("build.log"),
-        ];
-
-        let filtered = filter_diff_files(dir.path(), files);
-        let kept: Vec<String> = filtered
-            .iter()
-            .map(|f| f.display_path().display().to_string())
-            .collect();
-
-        assert_eq!(kept, vec!["src/main.rs"]);
-    }
-
-    #[test]
     fn tuicrignore_overrides_gitignore() {
         let dir = tempdir().expect("failed to create temp dir");
         let gitignore = dir.path().join(".gitignore");
@@ -270,26 +276,6 @@ mod tests {
 
         // Cargo.lock is un-ignored by .tuicrignore, yarn.lock stays ignored
         assert_eq!(kept, vec!["Cargo.lock", "src/lib.rs"]);
-    }
-
-    #[test]
-    fn gitignore_alone_filters_without_tuicrignore() {
-        let dir = tempdir().expect("failed to create temp dir");
-        let gitignore = dir.path().join(".gitignore");
-        fs::write(&gitignore, "dist/\n").expect("failed to write .gitignore");
-
-        let files = vec![
-            make_diff_file("src/index.ts"),
-            make_diff_file("dist/bundle.js"),
-        ];
-
-        let filtered = filter_diff_files(dir.path(), files);
-        let kept: Vec<String> = filtered
-            .iter()
-            .map(|f| f.display_path().display().to_string())
-            .collect();
-
-        assert_eq!(kept, vec!["src/index.ts"]);
     }
 
     #[test]

@@ -19,5 +19,5 @@ def main(s: Scenario) -> None:
     tui = s.start(cwd=repo, env={"HGENCODING": "latin1"})
     with because("tuicr did not start with commits by a non-ASCII author"):
         tui.wait_for("Unstaged changes")
-    tui.check("tidy the café.* andré", "the commit is not listed with its author")
+    tui.expect(r"tidy the café.* andré")
     tui.quit()

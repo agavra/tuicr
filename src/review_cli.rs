@@ -938,44 +938,34 @@ mod tests {
     }
 
     #[test]
-    fn should_reject_inferred_nested_line_target_without_file() {
-        let result = build_add_request_parts(AddCommentOptions {
-            input: Some(r#"{"content":"mis-scoped","target":{"line":42}}"#.to_string()),
-            comment_type: "note".to_string(),
-            file: None,
-            line: None,
-            end_line: None,
-            side: LineSideArg::New,
-            username: None,
-            content: None,
-        });
-
-        assert!(
-            matches!(result, Err(TuicrError::InvalidInput(message)) if message.contains("target.file")),
-            "malformed nested target was accepted or returned the wrong error"
-        );
-    }
-
-    #[test]
-    fn should_reject_inferred_nested_end_line_without_start_line() {
-        let result = build_add_request_parts(AddCommentOptions {
-            input: Some(
-                r#"{"content":"mis-scoped","target":{"file":"src/main.rs","end_line":42}}"#
-                    .to_string(),
+    fn should_reject_malformed_inferred_nested_targets() {
+        for (label, input, needle) in [
+            (
+                "line_without_file",
+                r#"{"content":"mis-scoped","target":{"line":42}}"#,
+                "target.file",
             ),
-            comment_type: "note".to_string(),
-            file: None,
-            line: None,
-            end_line: None,
-            side: LineSideArg::New,
-            username: None,
-            content: None,
-        });
-
-        assert!(
-            matches!(result, Err(TuicrError::InvalidInput(message)) if message.contains("target.end_line")),
-            "malformed nested target was accepted or returned the wrong error"
-        );
+            (
+                "end_line_without_start_line",
+                r#"{"content":"mis-scoped","target":{"file":"src/main.rs","end_line":42}}"#,
+                "target.end_line",
+            ),
+        ] {
+            let result = build_add_request_parts(AddCommentOptions {
+                input: Some(input.to_string()),
+                comment_type: "note".to_string(),
+                file: None,
+                line: None,
+                end_line: None,
+                side: LineSideArg::New,
+                username: None,
+                content: None,
+            });
+            assert!(
+                matches!(&result, Err(TuicrError::InvalidInput(message)) if message.contains(needle)),
+                "{label}: malformed nested target was accepted or returned the wrong error"
+            );
+        }
     }
 
     #[test]

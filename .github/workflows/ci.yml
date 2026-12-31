@@ -8,17 +8,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  JJ_VERSION: 0.47.0
 
 jobs:
-  check:
-    name: Check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo check
-
   fmt:
     name: Format
     runs-on: ubuntu-latest
@@ -40,7 +32,6 @@ jobs:
 
   clippy:
     name: Clippy
-    needs: [check, fmt]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,7 +44,6 @@ jobs:
   static-linux:
     name: Static Linux binary
     if: github.event_name == 'pull_request'
-    needs: [check, fmt]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -83,7 +73,6 @@ jobs:
 
   test:
     name: Test
-    needs: [check, fmt]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -91,8 +80,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Mercurial (if missing)
         run: command -v hg || (sudo apt-get update && sudo apt-get install -y mercurial)
-      - name: Install cargo-binstall
-        uses: cargo-bins/cargo-binstall@main
+      - name: Cache Jujutsu
+        id: jj-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tuicr-ci-jj
+          key: jj-${{ runner.os }}-${{ runner.arch }}-${{ env.JJ_VERSION }}
       - name: Install Jujutsu (if missing)
-        run: command -v jj || cargo binstall --strategies crate-meta-data jj-cli --no-confirm
+        run: |
+          jj_root="$HOME/.cache/tuicr-ci-jj"
+          if [ ! -x "$jj_root/bin/jj" ]; then
+            cargo install --locked --root "$jj_root" jj-cli --version "$JJ_VERSION"
+          fi
+          echo "$jj_root/bin" >> "$GITHUB_PATH"
       - run: cargo test
