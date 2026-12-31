@@ -338,11 +338,13 @@ where
         if request.comments.is_empty() {
             return Ok(GlabDiffRefs::default());
         }
+        let selected_left_base = request.base_commit_id.filter(|_| {
+            request.comments.iter().any(|comment| {
+                comment.side == GhSide::Left || comment.start_side == Some(GhSide::Left)
+            })
+        });
         let matches_base = |base: &str| {
-            !base.is_empty()
-                && request
-                    .base_commit_id
-                    .is_none_or(|selected_base| selected_base == base)
+            !base.is_empty() && selected_left_base.is_none_or(|selected_base| selected_base == base)
         };
         if request.commit_id == pr.head_sha && matches_base(&pr.base_sha) {
             return Ok(GlabDiffRefs {
@@ -2222,6 +2224,46 @@ mod tests {
             calls[0].1.is_none(),
             "a failed position lookup must precede every POST"
         );
+    }
+
+    #[test]
+    fn should_use_the_historical_version_for_a_right_side_subset_with_a_newer_parent() {
+        let repo = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
+        let pr = make_pr_details(repo.clone());
+        let runner = RecordingRunner::new_with_responses(vec![
+            r#"[{"head_commit_sha":"subset-head","base_commit_sha":"merge-base","start_commit_sha":"base-tip"}]"#
+                .to_string(),
+            r#"{"id":"discussion","notes":[{"id":73}]}"#.to_string(),
+        ]);
+        let backend = GitLabGlabBackend::with_runner(Some(repo), runner);
+        let inline = InlineComment {
+            path: "src/lib.rs".into(),
+            line: 3,
+            side: GhSide::Right,
+            counterpart_line: None,
+            start_line: None,
+            start_side: None,
+            range_anchors: None,
+            old_path: None,
+            body: "subset inline".to_string(),
+            comment_id: "c1".to_string(),
+        };
+        let request = CreateReviewRequest {
+            event: SubmitEvent::Comment,
+            commit_id: "subset-head",
+            base_commit_id: Some("selected-parent"),
+            body: "",
+            comments: &[inline],
+        };
+        assert_eq!(backend.create_review(&pr, request).unwrap().id, 73);
+        let calls = backend.runner.calls.borrow();
+        let payload: serde_json::Value =
+            serde_json::from_str(calls[1].1.as_deref().unwrap()).unwrap();
+        let position = &payload["position"];
+        assert_eq!(position["base_sha"], "merge-base");
+        assert_eq!(position["start_sha"], "base-tip");
+        assert_eq!(position["head_sha"], "subset-head");
+        assert_eq!(position["new_line"], 3);
     }
 
     #[test]

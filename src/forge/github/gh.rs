@@ -381,10 +381,7 @@ where
             let received = rows.len();
             commits.extend(rows.into_iter().map(GhPrCommit::into_pull_request_commit));
             if commits.len() >= COMMIT_LIMIT {
-                if commits
-                    .last()
-                    .is_some_and(|commit| commit.oid == pr.head_sha)
-                {
+                if commits.iter().any(|commit| commit.oid == pr.head_sha) {
                     return Ok(commits);
                 }
                 break;
@@ -864,14 +861,35 @@ pub fn parse_github_remote_url(remote_url: &str) -> Option<ForgeRepository> {
         return None;
     }
 
+    if let Some(without_scheme) = strip_scheme(trimmed) {
+        let (authority, path) = without_scheme.split_once('/')?;
+        let host = strip_port(strip_userinfo(authority));
+        return repository_from_path(normalize_ssh_transport_host(host), path);
+    }
+
+    // The scheme-less form has a DNS name and exactly an owner and repo.
+    // This keeps ordinary relative paths out of the GitHub catch-all.
+    if let Some((authority, path)) = trimmed.split_once('/') {
+        let host = strip_port(authority);
+        if host.trim_end_matches('.').contains('.')
+            && !host.starts_with('.')
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            && path.split_once('/').is_some_and(|(owner, repo)| {
+                !owner.is_empty() && !repo.is_empty() && !repo.contains(['/', '\\'])
+            })
+        {
+            return repository_from_path(host, path);
+        }
+    }
+
     if let Some((host, path)) = parse_scp_like_remote(trimmed) {
         let resolved = resolve_ssh_hostname(host);
         return repository_from_path(&resolved, path);
     }
 
-    let (authority, path) = strip_scheme(trimmed)?.split_once('/')?;
-    let host = strip_port(strip_userinfo(authority));
-    repository_from_path(normalize_ssh_transport_host(host), path)
+    None
 }
 
 fn parse_numeric_target(target: &str) -> Option<PullRequestTarget> {
@@ -1591,11 +1609,20 @@ index 1111111..2222222 100644
         for remote in [
             "/srv/git/owner/repo.git",
             "file:///srv/git/owner/repo.git",
+            "./ghe.example.com/owner/repo.git",
             "../mirrors/owner/repo.git",
             "mirrors/owner/repo.git",
             "C:/mirrors/owner/repo.git",
         ] {
             assert_eq!(parse_github_remote_url(remote), None, "{remote}");
+        }
+    }
+
+    #[test]
+    fn parses_schemeless_github_and_enterprise_repo_urls() {
+        for host in ["github.com", "ghe.example.com"] {
+            let repository = parse_github_remote_url(&format!("{host}/owner/repo.git")).unwrap();
+            assert_eq!(repository, ForgeRepository::github(host, "owner", "repo"));
         }
     }
 

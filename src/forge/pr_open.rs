@@ -94,15 +94,17 @@ pub fn fetch_pr_data(
 ) -> Result<PrFetchData> {
     for _ in 0..2 {
         let info = backend.get_pull_request_info(target.clone())?;
-        // Compare the two forge responses before merge-base refinement.
         let reported_base = info.details.base_sha.clone();
         let data = fetch_pr_data_once(backend, info)?;
         let current = backend.get_pull_request_info(target.clone())?.details;
         let before = &data.0;
         if current.head_sha == before.head_sha
             && current.base_ref_name == before.base_ref_name
-            && current.base_sha == reported_base
-            && current.diff_start_sha == before.diff_start_sha
+            && (current.base_sha == reported_base
+                || backend
+                    .resolve_diff_base_sha(&current)
+                    .unwrap_or(current.base_sha)
+                    == before.base_sha)
         {
             return Ok(data);
         }
@@ -448,9 +450,25 @@ index 1111111..2222222 100644
     }
 
     #[test]
-    fn should_retry_when_the_reported_base_moves_at_a_stable_head() {
+    fn should_retry_when_the_merge_base_moves_at_a_stable_head() {
         let backend = StaticBackend::new(details(), SIMPLE_PATCH)
-            .with_reported_bases(&["original", "new-base", "new-base", "new-base"])
+            .with_reported_bases(&["original", "new-base", "new-base", "new-base"]);
+        let (opened, ..) = fetch_pr_data(&backend, target()).unwrap();
+        assert_eq!(opened.base_sha, "new-base");
+        let calls = backend.calls.lock().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| **c == "get_pull_request_diff")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn should_keep_the_first_patch_when_only_the_base_tip_moves() {
+        let backend = StaticBackend::new(details(), SIMPLE_PATCH)
+            .with_reported_bases(&["old-tip", "new-tip"])
             .with_diff_base_sha("merge-base");
         let (opened, ..) = fetch_pr_data(&backend, target()).unwrap();
         assert_eq!(opened.base_sha, "merge-base");
@@ -460,7 +478,7 @@ index 1111111..2222222 100644
                 .iter()
                 .filter(|c| **c == "get_pull_request_diff")
                 .count(),
-            2
+            1
         );
     }
 

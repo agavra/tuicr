@@ -125,6 +125,9 @@ def pr_view(f: Fake) -> None:
         f.out(json.dumps(f.load_json("pr_view.json") | oids) + "\n")
     if os.environ.get("E2E_GH_RETARGET") and data_calls_so_far(f):
         f.out(f.load_json("pr_view.json") | {"baseRefName": "release", "baseRefOid": "5" * 40})
+    if os.environ.get("E2E_GH_MOVING_BASE_TIP"):
+        n = data_calls_so_far(f)
+        f.out(f.load_json("pr_view.json") | {"baseRefOid": f"{n:040x}"})
     if not mode:
         f.serve("pr_view.json")
     # once: head A (2222..) until the first data call, then 4444..;
@@ -206,7 +209,11 @@ def rest(f: Fake, endpoint: str) -> None:
         if os.environ.get("E2E_GH_CAPPED_COMMITS"):
             start = (int(f.page(query)) - 1) * 100
             row = f.load_json("commits.json")[0]
-            f.out([row | {"sha": f"{n:040x}"} for n in range(start, min(start + 100, 250))])
+            head_index = 248 if os.environ.get("E2E_GH_CAPPED_COMMITS") == "includes-head" else -1
+            head = f.load_json("pr_view.json")["headRefOid"]
+            f.out(
+                [row | {"sha": head if n == head_index else f"{n:040x}"} for n in range(start, min(start + 100, 250))]
+            )
         f.serve("commits.json") if first_page else f.out("[]\n")
     if base.startswith("compare/"):
         # Range-specific answers: <variant>/compare_end_<end-sha>.{json,patch}; fallback to the PR-wide files.

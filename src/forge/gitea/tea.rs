@@ -241,6 +241,7 @@ fn tea_logins() -> &'static [TeaLoginHost] {
             .into_iter()
             .filter_map(|login| {
                 let host = host_of_url(&login.url)?;
+                let host = implicit_http_authority(&login.url, &host).to_string();
                 (!login.name.is_empty()).then_some(TeaLoginHost {
                     host,
                     is_default: login.is_default(),
@@ -267,38 +268,59 @@ fn host_of_url(url: &str) -> Option<String> {
         .map_or(authority, |(_, host)| host);
     let host = if url.starts_with("ssh://") {
         strip_port(host)
-    } else if url.starts_with("https://") {
-        host.strip_suffix(":443").unwrap_or(host)
-    } else if url.starts_with("http://") {
-        host.strip_suffix(":80").unwrap_or(host)
     } else {
         host
     };
     (!host.is_empty()).then(|| crate::slug::normalized_host(host))
 }
 
-/// The `tea` login name configured for `host`, if any.
-pub fn tea_login_for_host(host: &str) -> Option<&'static str> {
-    select_login(tea_logins(), host)
+fn implicit_http_authority<'a>(url: &str, host: &'a str) -> &'a str {
+    if url.starts_with("https://") {
+        host.strip_suffix(":443").unwrap_or(host)
+    } else if url.starts_with("http://") {
+        host.strip_suffix(":80").unwrap_or(host)
+    } else {
+        host
+    }
 }
 
-/// Pick the login to use for `host`.
+/// The `tea` login name configured for `host`, if any.
+pub fn tea_login_for_host(host: &str) -> Option<&'static str> {
+    select_login(tea_logins(), host).map(|login| login.name.as_str())
+}
+
+/// Pick a login for the exact authority, or for an unambiguous hostname when
+/// no HTTP port is specified.
 ///
 /// Nothing stops a user from having two accounts on the same instance. Taking
 /// whichever `tea` happened to list first would make the choice depend on
 /// config file order, so the one marked default wins and first-listed is only
 /// the tiebreak.
-fn select_login<'a>(logins: &'a [TeaLoginHost], host: &str) -> Option<&'a str> {
-    let host = host.trim_end_matches('.');
-    let mut matching = logins
+fn select_login<'a>(logins: &'a [TeaLoginHost], host: &str) -> Option<&'a TeaLoginHost> {
+    let host = crate::slug::normalized_host(host);
+    let for_authority = |authority: &str| {
+        let mut matching = logins.iter().filter(|login| login.host == authority);
+        let first = matching.next()?;
+        if first.is_default {
+            Some(first)
+        } else {
+            matching.find(|login| login.is_default).or(Some(first))
+        }
+    };
+    if let Some(exact) = for_authority(&host) {
+        return Some(exact);
+    }
+    if strip_port(&host) != host {
+        return None;
+    }
+    let mut hostname_matches = logins
         .iter()
-        .filter(|login| login.host.trim_end_matches('.').eq_ignore_ascii_case(host))
-        .peekable();
-    let first = matching.peek().copied()?;
-    matching
-        .find(|login| login.is_default)
-        .or(Some(first))
-        .map(|login| login.name.as_str())
+        .filter(|login| strip_port(&login.host) == host);
+    let authority = &hostname_matches.next()?.host;
+    if hostname_matches.any(|login| login.host != *authority) {
+        return None;
+    }
+    for_authority(authority)
 }
 
 /// Whether `host` should route to the Gitea backend.
@@ -330,6 +352,26 @@ pub fn is_gitea_host(host: &str) -> bool {
     tea_login_for_host(host).is_some()
 }
 
+fn gitea_authority(host: &str) -> Option<String> {
+    is_gitea_host(host).then(|| {
+        select_login(tea_logins(), host).map_or_else(
+            || crate::slug::normalized_host(host),
+            |login| login.host.clone(),
+        )
+    })
+}
+
+fn gitea_http_authority(url: &str, host: &str) -> Option<String> {
+    let implicit = implicit_http_authority(url, host);
+    if implicit != host {
+        let logins = tea_logins();
+        if logins.is_empty() || logins.iter().any(|login| login.host == implicit) {
+            return gitea_authority(implicit);
+        }
+    }
+    gitea_authority(host)
+}
+
 // ----- Remote / target parsing -----
 
 /// Parse a git remote URL into a Gitea repository, or `None` when the host is
@@ -349,31 +391,27 @@ fn parse_gitea_remote_url_with(
 
     if let Some((host, path)) = parse_scp_like_remote(trimmed) {
         let resolved = resolve(host);
-        let gitea_host = scp_gitea_host(host, &resolved)?;
-        return gitea_repository_from_path(gitea_host, path);
+        let authority = ssh_gitea_host(host, &resolved)?;
+        return gitea_repository_from_path(&authority, path);
     }
 
     let without_scheme = strip_scheme(trimmed).unwrap_or(trimmed);
     let (_, path) = without_scheme.split_once('/')?;
     let host = host_of_url(trimmed)?;
-    if !is_gitea_host(&host) {
-        return None;
-    }
-    gitea_repository_from_path(&host, path)
+    let authority = if trimmed.starts_with("ssh://") {
+        ssh_gitea_host(&host, &resolve(&host))?
+    } else {
+        gitea_http_authority(trimmed, &host)?
+    };
+    gitea_repository_from_path(&authority, path)
 }
 
-/// Pick the host for an SCP-style remote. The resolved `HostName` wins when it
+/// Pick the host for an SSH remote. The resolved `HostName` wins when it
 /// is a Gitea host, so `tea` logins and URL matching see the real endpoint
 /// rather than the alias. A recognizable literal host still counts when the
 /// resolved one is opaque (a config mapping a Gitea name onto a bastion).
-fn scp_gitea_host<'a>(host: &'a str, resolved: &'a str) -> Option<&'a str> {
-    if is_gitea_host(resolved) {
-        Some(resolved)
-    } else if is_gitea_host(host) {
-        Some(host)
-    } else {
-        None
-    }
+fn ssh_gitea_host(host: &str, resolved: &str) -> Option<String> {
+    gitea_authority(resolved).or_else(|| gitea_authority(host))
 }
 
 /// Gitea repositories are always exactly `<owner>/<repo>` — no nested groups,
@@ -427,11 +465,9 @@ fn parse_gitea_url_target(target: &str) -> Option<PullRequestTarget> {
     if number == 0 {
         return None;
     }
-    if !is_gitea_host(&host) {
-        return None;
-    }
+    let authority = gitea_http_authority(trimmed, &host)?;
     Some(PullRequestTarget::with_repository(
-        ForgeRepository::gitea(host, owner, strip_git_suffix(repo)),
+        ForgeRepository::gitea(authority, owner, strip_git_suffix(repo)),
         number,
         target,
     ))
@@ -452,11 +488,9 @@ fn parse_gitea_repo_hash_target(target: &str) -> Option<PullRequestTarget> {
     let [host, owner, repo] = parts.as_slice() else {
         return None;
     };
-    if !is_gitea_host(host) {
-        return None;
-    }
+    let authority = gitea_authority(host)?;
     Some(PullRequestTarget::with_repository(
-        ForgeRepository::gitea(*host, *owner, strip_git_suffix(repo)),
+        ForgeRepository::gitea(authority, *owner, strip_git_suffix(repo)),
         number,
         target,
     ))
@@ -567,7 +601,7 @@ where
         let mut args = vec!["api".to_string(), "-i".to_string()];
         let logins = tea_logins();
         if let Some(login) = select_login(logins, &repo.host) {
-            args.extend(["--login".to_string(), login.to_string()]);
+            args.extend(["--login".to_string(), login.name.clone()]);
         } else if !logins.is_empty() {
             return Err(TeaCommandError::NoMatchingLogin);
         }
@@ -622,7 +656,7 @@ where
             let received = rows.len();
             collected.extend(rows);
 
-            if collected.len() >= want {
+            if received == 0 || collected.len() >= want {
                 break;
             }
             total_count = response.total_count.or(total_count);
@@ -630,16 +664,10 @@ where
                 if collected.len() >= total {
                     break;
                 }
-                if received == 0 {
-                    return Err(TuicrError::ForgeLimit(format!(
-                        "Gitea/Forgejo reported {total} items but pagination stopped after {}",
-                        collected.len()
-                    )));
-                }
             } else {
                 // The first page reveals the server's effective page size.
                 let effective = *page_size.get_or_insert(received);
-                if received == 0 || received < effective {
+                if received < effective {
                     break;
                 }
             }
@@ -1559,11 +1587,11 @@ mod tests {
     #[test]
     fn scp_host_prefers_resolved_gitea_host_over_alias() {
         assert_eq!(
-            super::scp_gitea_host("gitea-work", "code.gitea.example.com"),
+            super::ssh_gitea_host("gitea-work", "code.gitea.example.com").as_deref(),
             Some("code.gitea.example.com")
         );
         assert_eq!(
-            super::scp_gitea_host("gitea-work", "bastion.example.com"),
+            super::ssh_gitea_host("gitea-work", "bastion.example.com").as_deref(),
             Some("gitea-work")
         );
     }
@@ -1812,7 +1840,7 @@ mod tests {
         ];
         assert_eq!(
             select_login(&logins, "gitea.example.com"),
-            Some("work"),
+            Some(&logins[1]),
             "the default account must win over config file order"
         );
     }
@@ -1823,10 +1851,13 @@ mod tests {
             login("gitea.example.com", "first", false),
             login("gitea.example.com", "second", false),
         ];
-        assert_eq!(select_login(&logins, "gitea.example.com"), Some("first"));
+        assert_eq!(select_login(&logins, "gitea.example.com"), Some(&logins[0]));
         assert_eq!(select_login(&logins, "nope.example.com"), None);
         // Trailing-dot FQDN matches the same login.
-        assert_eq!(select_login(&logins, "gitea.example.com."), Some("first"));
+        assert_eq!(
+            select_login(&logins, "gitea.example.com."),
+            Some(&logins[0])
+        );
     }
 
     #[test]
@@ -1845,12 +1876,31 @@ mod tests {
             login("gitea.example.com:3000", "instance-3000", false),
         ];
         let repo = parse_gitea_remote_url("https://gitea.example.com:3000/team/service").unwrap();
-        assert_eq!(select_login(&logins, &repo.host), Some("instance-3000"));
+        assert_eq!(select_login(&logins, &repo.host), Some(&logins[1]));
         assert_eq!(select_login(&logins, "gitea.example.com:3001"), None);
         let target =
             parse_pull_request_target_gitea("https://gitea.example.com:3000/team/service/pulls/42")
                 .unwrap();
         assert_eq!(target.repository.unwrap(), repo);
+    }
+
+    #[test]
+    fn should_infer_the_authority_only_for_an_unambiguous_unported_host() {
+        let logins = [
+            login("git.corp.example:3000", "first-account", false),
+            login("git.corp.example:3000", "default-account", true),
+            login("git.corp.example:4000", "other-instance", false),
+        ];
+        assert_eq!(
+            select_login(&logins[..2], "git.corp.example"),
+            Some(&logins[1])
+        );
+        assert_eq!(select_login(&logins, "git.corp.example"), None);
+        assert_eq!(
+            select_login(&logins, "git.corp.example:4000"),
+            Some(&logins[2])
+        );
+        assert_eq!(select_login(&logins, "git.corp.example:443"), None);
     }
 
     // ----- PR target parsing -----

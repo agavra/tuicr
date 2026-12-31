@@ -56,6 +56,12 @@ a Gitea or Forgejo server at `git.example.com` looks like nothing in
 particular from its hostname alone, so a configured `tea` login is the signal.
 Add the login before opening a PR and the remote is recognized.
 
+For HTTP clone and PR URLs, tuicr looks for a login with the same host and
+port. For an SSH clone or a URL without a port, it tries the hostname first.
+If there is no exact match, it uses the login's HTTP port when all matching
+logins point to one instance. If the hostname serves several instances on
+different ports, specify the instance's HTTP clone or PR URL with its port.
+
 ## Forgejo and Codeberg
 
 Forgejo is supported through this backend, Codeberg included. It serves a

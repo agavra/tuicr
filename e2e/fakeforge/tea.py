@@ -30,6 +30,8 @@ def handle(f: Fake) -> None:
     argv = f.argv
     f.start(read_stdin="@-" in argv)
     if argv[:2] == ["logins", "list"]:
+        if os.environ.get("E2E_GT_SSH_LOGIN"):
+            f.out([{"name": "work", "url": "https://git.corp.example:3000", "default": True}])
         if os.environ.get("E2E_GT_PORT_LOGINS"):
             f.out(
                 [
@@ -70,7 +72,8 @@ def handle(f: Fake) -> None:
                 "2": [{"id": 3, "state": "COMMENT"}],
                 "3": [{"id": 4, "state": "COMMENT", "body": "review from page three", "user": {"login": "alice"}}],
             }
-            reply(f, page_reviews.get(page, []), total=4)
+            total = 5 if os.environ.get("E2E_GT_HIDDEN_REVIEW") else 4
+            reply(f, page_reviews.get(page, []), total=total)
         reply(f, reviews if first_page else [], total=len(reviews))
     if match := re.fullmatch(PULL + r"/reviews/(\d+)/comments", base):
         reply(f, f.state_json(f"review-{match[1]}-comments.json", []))

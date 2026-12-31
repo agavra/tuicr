@@ -1146,7 +1146,12 @@ fn parse_azure_remote_url_with(
     if !is_cloud_host(host) && !is_server(host) {
         return None;
     }
-    if trimmed.starts_with("ssh://") && is_cloud_host(host) {
+    if trimmed.starts_with("ssh://")
+        && is_cloud_host(host)
+        && path
+            .split_once('/')
+            .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case("v3"))
+    {
         azure_from_ssh_path(path)
     } else {
         azure_from_https_path(host, path)
@@ -1442,6 +1447,14 @@ mod tests {
             assert_eq!(repo.owner, "myorg/v3", "{url}");
             assert_eq!(repo.name, "v3", "{url}");
         }
+    }
+
+    #[test]
+    fn parses_the_legacy_visual_studio_ssh_path() {
+        let repo =
+            parse_azure_remote_url("ssh://myorg@myorg.visualstudio.com:22/myproject/_git/myrepo")
+                .unwrap();
+        assert_eq!(repo, azure_repo());
     }
 
     #[cfg(unix)]
