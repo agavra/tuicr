@@ -82,6 +82,7 @@ fn app_with_diff_lines(line_count: usize) -> App {
             }],
             is_binary: false,
             is_too_large: false,
+            is_unavailable: false,
             is_commit_message: false,
             content_hash: 0,
         }]

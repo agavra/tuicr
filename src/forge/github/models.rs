@@ -6,7 +6,7 @@ use crate::error::{Result, TuicrError};
 use crate::forge::traits::{
     ForgeRepository, PullRequestCommit, PullRequestDetails, PullRequestSummary,
 };
-use crate::model::FileStatus;
+use crate::model::{FilePatch, FileStatus};
 use crate::vcs::git::raw::FileMetadata;
 use crate::vcs::split_commit_message;
 
@@ -17,6 +17,10 @@ pub struct GhPullRequestFile {
     pub status: String,
     #[serde(default)]
     pub previous_filename: Option<String>,
+    /// Blob id of the file at the PR head (of the removed blob for a deletion).
+    /// `null` for some rows, such as mode-only changes.
+    #[serde(default)]
+    pub sha: Option<String>,
     /// Hunks for this file. GitHub omits it for binary files and for files
     /// whose own diff is too large, so absent does not mean unchanged.
     #[serde(default)]
@@ -41,6 +45,20 @@ pub struct GhComparisonCommit {
 }
 
 impl GhPullRequestFile {
+    pub(crate) fn into_file_patch(mut self) -> Result<FilePatch> {
+        let patch = self.patch.take().unwrap_or_default();
+        let sha = self.sha.take().unwrap_or_default();
+        let metadata = self.into_metadata()?;
+        let mut file = FilePatch::new(metadata.old_path, metadata.new_path, metadata.status, patch);
+        // GitHub does not say whether an omitted patch is binary or too large.
+        if file.patch.is_empty() {
+            file.is_unavailable = true;
+            // Hashed as the file's identity, so a reviewed mark drops when the content changes.
+            file.patch = sha;
+        }
+        Ok(file)
+    }
+
     pub(crate) fn into_metadata(self) -> Result<FileMetadata> {
         let new_path = PathBuf::from(&self.filename);
         let metadata = match self.status.as_str() {
@@ -254,117 +272,96 @@ fn require_field(value: &str, field: &str) -> Result<()> {
     }
 }
 
-/// Rebuilds a unified diff from `pulls/<n>/files` rows.
-///
-/// `gh pr diff` refuses any pull request touching more than 300 files, but
-/// the files endpoint paginates and carries each file's hunks, so the diff
-/// can be reassembled client side. Emits exactly one `diff --git` block per
-/// row, including rows with no patch, because the caller pairs blocks with
-/// metadata positionally.
-pub(crate) fn synthesize_patch(files: &[GhPullRequestFile]) -> String {
-    let mut out = String::new();
-    for f in files {
-        let new_path = f.filename.as_str();
-        let old_path = match f.status.as_str() {
-            "renamed" => f.previous_filename.as_deref().unwrap_or(new_path),
-            _ => new_path,
-        };
-        out.push_str(&format!("diff --git a/{old_path} b/{new_path}\n"));
-        match f.status.as_str() {
-            "added" => {
-                out.push_str("--- /dev/null\n");
-                out.push_str(&format!("+++ b/{new_path}\n"));
-            }
-            "removed" => {
-                out.push_str(&format!("--- a/{old_path}\n"));
-                out.push_str("+++ /dev/null\n");
-            }
-            _ => {
-                out.push_str(&format!("--- a/{old_path}\n"));
-                out.push_str(&format!("+++ b/{new_path}\n"));
-            }
-        }
-        if let Some(patch) = f.patch.as_deref() {
-            out.push_str(patch);
-            if !patch.ends_with('\n') {
-                out.push('\n');
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-
-    /// `gh pr diff` refuses a pull request over 300 files, so the diff is
-    /// rebuilt from the files endpoint. The caller pairs blocks with metadata
-    /// positionally, so every row must produce exactly one block, including
-    /// binary files, which carry no patch at all.
-    #[test]
-    fn should_emit_one_block_per_file_including_patchless_ones() {
-        let files = vec![
-            GhPullRequestFile {
-                filename: "a.rs".into(),
-                status: "modified".into(),
-                previous_filename: None,
-                patch: Some("@@ -1 +1 @@\n-a\n+b".into()),
-            },
-            GhPullRequestFile {
-                filename: "logo.png".into(),
-                status: "modified".into(),
-                previous_filename: None,
-                patch: None,
-            },
-        ];
-
-        let out = synthesize_patch(&files);
-
-        assert_eq!(out.matches("diff --git ").count(), 2);
-        assert!(out.contains("diff --git a/logo.png b/logo.png"));
-        assert!(out.ends_with('\n'));
-    }
-
-    #[test]
-    fn should_use_dev_null_for_added_and_removed_files() {
-        let files = vec![
-            GhPullRequestFile {
-                filename: "new.rs".into(),
-                status: "added".into(),
-                previous_filename: None,
-                patch: Some("@@ -0,0 +1 @@\n+x\n".into()),
-            },
-            GhPullRequestFile {
-                filename: "gone.rs".into(),
-                status: "removed".into(),
-                previous_filename: None,
-                patch: Some("@@ -1 +0,0 @@\n-y\n".into()),
-            },
-        ];
-
-        let out = synthesize_patch(&files);
-
-        assert!(out.contains("--- /dev/null\n+++ b/new.rs"));
-        assert!(out.contains("--- a/gone.rs\n+++ /dev/null"));
-    }
-
-    #[test]
-    fn should_name_both_sides_of_a_rename() {
-        let files = vec![GhPullRequestFile {
-            filename: "after.rs".into(),
-            status: "renamed".into(),
-            previous_filename: Some("before.rs".into()),
-            patch: None,
-        }];
-
-        let out = synthesize_patch(&files);
-
-        assert!(out.contains("diff --git a/before.rs b/after.rs"));
-        assert!(out.contains("--- a/before.rs\n+++ b/after.rs"));
-    }
     use super::*;
     use std::path::Path;
 
+    #[test]
+    fn fallback_preserves_metadata_and_hunks() {
+        for (status, previous, old, new) in [
+            ("added", None, None, Some("新 b/file.txt")),
+            ("removed", None, Some("新 b/file.txt"), None),
+            (
+                "modified",
+                None,
+                Some("新 b/file.txt"),
+                Some("新 b/file.txt"),
+            ),
+            (
+                "renamed",
+                Some("旧 a/file.txt"),
+                Some("旧 a/file.txt"),
+                Some("新 b/file.txt"),
+            ),
+            (
+                "copied",
+                Some("旧 a/file.txt"),
+                Some("旧 a/file.txt"),
+                Some("新 b/file.txt"),
+            ),
+        ] {
+            let file = GhPullRequestFile {
+                filename: "新 b/file.txt".into(),
+                status: status.into(),
+                previous_filename: previous.map(str::to_owned),
+                sha: None,
+                patch: Some("@@ -1 +1 @@\n-a\n+b".into()),
+            }
+            .into_file_patch()
+            .unwrap();
+            assert_eq!(file.old_path.as_deref(), old.map(Path::new));
+            assert_eq!(file.new_path.as_deref(), new.map(Path::new));
+            assert_eq!(file.patch, "@@ -1 +1 @@\n-a\n+b");
+            assert!(!file.is_unavailable);
+        }
+    }
+
+    #[test]
+    fn fallback_marks_missing_and_empty_patches_without_guessing_the_cause() {
+        for patch in [None, Some(String::new())] {
+            let file = GhPullRequestFile {
+                filename: "logo.png".into(),
+                status: "modified".into(),
+                previous_filename: None,
+                sha: None,
+                patch,
+            }
+            .into_file_patch()
+            .unwrap();
+            assert!(file.is_unavailable);
+            assert!(!file.is_binary);
+            assert!(!file.is_too_large);
+        }
+    }
+
+    #[test]
+    fn patchless_file_hash_follows_its_blob() {
+        let hash = |sha: Option<&str>| {
+            let row = serde_json::json!({"filename": "logo.png", "status": "modified", "sha": sha});
+            let file: GhPullRequestFile = serde_json::from_value(row).unwrap();
+            let patches = vec![file.into_file_patch().unwrap()];
+            crate::vcs::diff_parser::parse_file_patches(patches).unwrap()[0].content_hash
+        };
+        assert_eq!(hash(Some("aaa")), hash(Some("aaa")));
+        assert_ne!(hash(Some("aaa")), hash(Some("bbb")));
+        // GitHub sends `"sha": null` for mode-only changes
+        assert_ne!(hash(None), hash(Some("aaa")));
+    }
+
+    #[test]
+    fn fallback_validates_metadata() {
+        for status in ["renamed", "copied", "unknown"] {
+            let file = GhPullRequestFile {
+                filename: "after.rs".into(),
+                status: status.into(),
+                previous_filename: None,
+                sha: None,
+                patch: None,
+            };
+            assert!(file.into_file_patch().is_err());
+        }
+    }
     #[test]
     fn should_read_commit_body_from_the_nested_message() {
         // given

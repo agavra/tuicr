@@ -1012,6 +1012,7 @@ pub(super) fn build_untracked_diff_file(path: &Path, full_path: &Path) -> Option
     let content_hash = DiffFile::compute_content_hash(&hunks);
 
     Some(DiffFile {
+        is_unavailable: false,
         old_path: None,
         new_path: Some(path.to_path_buf()),
         status: FileStatus::Added,
@@ -1031,6 +1032,7 @@ fn diff_file_without_hunks(
 ) -> DiffFile {
     let path_bytes = path.to_string_lossy().into_owned().into_bytes();
     DiffFile {
+        is_unavailable: false,
         old_path: None,
         new_path: Some(path.to_path_buf()),
         status: FileStatus::Added,

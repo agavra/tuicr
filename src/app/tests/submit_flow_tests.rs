@@ -75,6 +75,7 @@ fn make_pr_app_with_single_modified_file(file_path: &str) -> App {
         SessionDiffSource::PullRequest,
     );
     let diff_file = DiffFile {
+        is_unavailable: false,
         old_path: Some(PathBuf::from(file_path)),
         new_path: Some(PathBuf::from(file_path)),
         status: FileStatus::Modified,
@@ -193,6 +194,7 @@ fn register_commit_message_file(app: &mut App, short_id: &str) -> DiffFile {
         }],
         is_binary: false,
         is_too_large: false,
+        is_unavailable: false,
         is_commit_message: true,
         content_hash: 0,
     };

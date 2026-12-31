@@ -478,6 +478,7 @@ fn parse_diff(
             DiffFile::compute_content_hash(&hunks)
         };
         files.push(DiffFile {
+            is_unavailable: false,
             old_path,
             new_path,
             status,

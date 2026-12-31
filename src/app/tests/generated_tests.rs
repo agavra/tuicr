@@ -71,6 +71,7 @@ fn file(path: &str) -> DiffFile {
         hunks,
         is_binary: false,
         is_too_large: false,
+        is_unavailable: false,
         is_commit_message: false,
         content_hash,
     }

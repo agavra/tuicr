@@ -2091,6 +2091,7 @@ mod remote_comments_side_by_side_snapshot_tests {
         let hunks = vec![hunk];
         let content_hash = DiffFile::compute_content_hash(&hunks);
         DiffFile {
+            is_unavailable: false,
             old_path: Some(PathBuf::from("src/lib.rs")),
             new_path: Some(PathBuf::from("src/lib.rs")),
             status: FileStatus::Modified,
@@ -2222,6 +2223,7 @@ mod remote_comments_side_by_side_snapshot_tests {
         let content_hash = DiffFile::compute_content_hash(&hunks);
         let path = PathBuf::from("src/lib.rs");
         let file = DiffFile {
+            is_unavailable: false,
             old_path: Some(path.clone()),
             new_path: Some(path.clone()),
             status: FileStatus::Modified,
@@ -2290,6 +2292,7 @@ mod remote_comments_side_by_side_snapshot_tests {
             hunks,
             is_binary: false,
             is_too_large: false,
+            is_unavailable: false,
             is_commit_message: false,
             content_hash,
         };
@@ -2439,6 +2442,7 @@ mod remote_comments_side_by_side_snapshot_tests {
         }];
         let content_hash = DiffFile::compute_content_hash(&hunks);
         DiffFile {
+            is_unavailable: false,
             old_path: Some(PathBuf::from("src/lib.rs")),
             new_path: Some(PathBuf::from("src/lib.rs")),
             status: FileStatus::Modified,
@@ -2470,6 +2474,7 @@ mod remote_comments_side_by_side_snapshot_tests {
         }];
         let content_hash = DiffFile::compute_content_hash(&hunks);
         DiffFile {
+            is_unavailable: false,
             old_path: Some(PathBuf::from("src/lib.rs")),
             new_path: Some(PathBuf::from("src/lib.rs")),
             status: FileStatus::Modified,
@@ -2828,6 +2833,7 @@ mod remote_comments_side_by_side_snapshot_tests {
         }];
         let content_hash = DiffFile::compute_content_hash(&hunks);
         DiffFile {
+            is_unavailable: false,
             old_path: None,
             new_path: Some(PathBuf::from("Commit Message (abc1234)")),
             status: FileStatus::Added,
@@ -2967,6 +2973,7 @@ mod remote_comments_side_by_side_snapshot_tests {
         }];
         let content_hash = DiffFile::compute_content_hash(&hunks);
         DiffFile {
+            is_unavailable: false,
             old_path: None,
             new_path: Some(PathBuf::from("src/lib.rs")),
             status: FileStatus::Added,
@@ -3079,6 +3086,7 @@ mod remote_comments_side_by_side_snapshot_tests {
         }];
         let content_hash = DiffFile::compute_content_hash(&hunks);
         DiffFile {
+            is_unavailable: false,
             old_path: Some(PathBuf::from("src/lib.rs")),
             new_path: Some(PathBuf::from("src/lib.rs")),
             status: FileStatus::Modified,

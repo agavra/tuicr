@@ -102,6 +102,7 @@ impl App {
         }];
         let content_hash = DiffFile::compute_content_hash(&hunks);
         let commit_msg_file = DiffFile {
+            is_unavailable: false,
             old_path: None,
             new_path: Some(DiffFile::commit_message_path(&commit.short_id)),
             status: FileStatus::Added,
@@ -2177,6 +2178,7 @@ fn file_fingerprint(file: &DiffFile, staged_markers: bool) -> u64 {
         file.status.as_char() as u8,
         file.is_binary as u8,
         file.is_too_large as u8,
+        file.is_unavailable as u8,
     ]);
     hasher.write(&file.content_hash.to_le_bytes());
     if staged_markers {
@@ -2218,6 +2220,7 @@ mod tests {
         is_too_large: bool,
     ) -> DiffFile {
         DiffFile {
+            is_unavailable: false,
             old_path: None,
             new_path: Some(PathBuf::from(path)),
             status,
@@ -2361,6 +2364,17 @@ mod tests {
         assert_ne!(
             diff_files_fingerprint(&before, false),
             diff_files_fingerprint(&after, false)
+        );
+    }
+
+    #[test]
+    fn should_differ_when_unavailable_flag_flips_despite_equal_content_hash() {
+        let before = file("a.rs");
+        let mut after = before.clone();
+        after.is_unavailable = true;
+        assert_ne!(
+            file_fingerprint(&before, false),
+            file_fingerprint(&after, false)
         );
     }
 

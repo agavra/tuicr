@@ -1,0 +1,4 @@
+[
+  {"filename": "README.md", "status": "modified", "sha": "2222222", "patch": "@@ -1,2 +1,2 @@\n # demo\n-old line\n+line from the file list"},
+  {"filename": "logo.png", "status": "modified", "sha": "3333333"}
+]
