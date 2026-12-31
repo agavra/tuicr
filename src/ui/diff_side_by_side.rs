@@ -570,6 +570,8 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
                 .map(|r| &r.line_comments)
                 .unwrap_or(&crate::ui::diff_view::EMPTY_LINE_COMMENTS);
 
+            ctx.old_line_rows.borrow_mut().clear();
+            ctx.new_line_rows.borrow_mut().clear();
             for (hunk_idx, hunk) in file.hunks.iter().enumerate() {
                 if append_gap_and_hunk_header(
                     app,
@@ -588,8 +590,6 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
                 }
 
                 // Process diff lines in side-by-side format
-                ctx.old_line_rows.borrow_mut().clear();
-                ctx.new_line_rows.borrow_mut().clear();
                 let word_ranges = app.hunk_word_ranges(file_idx, hunk_idx);
                 let (new_line_idx, cursor_info) = render_hunk_lines_side_by_side(
                     &hunk.lines,
@@ -1817,7 +1817,7 @@ fn add_comments_to_line(
         }
     }
     let box_extra_indent = ctx.lineno_width.saturating_sub(4);
-    let inline_comment_width = ctx.panel_width.saturating_sub(1 + box_extra_indent);
+    let inline_comment_width = ctx.panel_width.saturating_sub(1);
 
     if let Some(comments) = line_comments.get(&line_num) {
         for comment in comments {

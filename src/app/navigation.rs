@@ -981,21 +981,20 @@ impl App {
     }
 
     /// Full-pane geometry for visual row `which_row` of a side-by-side
-    /// commit-message line. Unwrapped rows start past the 3-column lead
-    /// (indicator + two-space indent), consuming that lead first when panning
-    /// horizontally; wrapped rows start at column 3 on row 0 and at column 0 on
-    /// continuation rows, matching `wrap_spans(&line.spans, viewport_width)`.
+    /// commit-message line. Unwrapped rows keep the 1-column indicator fixed
+    /// and consume the 2-space indent first when panning horizontally (matching
+    /// `apply_horizontal_scroll`); wrapped rows start at column 3 on row 0 and
+    /// at column 0 on continuation rows, matching `wrap_spans`.
     pub(crate) fn sbs_commit_message_row_geometry(
         &self,
         inner: ratatui::layout::Rect,
         which_row: usize,
     ) -> PaneGeom {
-        const COMMIT_MSG_LEAD: u16 = 3; // indicator + two-space indent
+        const COMMIT_MSG_LEAD: u16 = 3; // indicator(1) + two-space indent(2)
         let lead = if self.diff_state.wrap_lines {
             if which_row == 0 { COMMIT_MSG_LEAD } else { 0 }
         } else {
-            COMMIT_MSG_LEAD
-                .saturating_sub(self.diff_state.scroll_x.min(COMMIT_MSG_LEAD as usize) as u16)
+            1 + 2u16.saturating_sub(self.diff_state.scroll_x.min(2) as u16)
         };
         let width = inner.width.saturating_sub(lead);
         PaneGeom {
@@ -1006,43 +1005,44 @@ impl App {
     }
 
     /// Per-visual-row character ranges for a side-by-side commit-message line.
-    /// Matches `apply_horizontal_scroll` when unwrapped and `wrap_spans` (row 0
-    /// width = `inner_width - 3`, continuation width = `inner_width`) when wrapped.
+    /// Matches `apply_horizontal_scroll` (indicator fixed, 2-space indent panned
+    /// first) when unwrapped, and delegates to `wrap_spans` (word-wrap aware)
+    /// when wrapped so selection and hit-testing match rendered cells identically.
     pub(crate) fn sbs_commit_message_row_ranges(
         &self,
         content: &str,
         inner_width: usize,
     ) -> Vec<(usize, usize)> {
-        use unicode_width::UnicodeWidthChar;
-        const COMMIT_MSG_LEAD: usize = 3;
         let total = content.chars().count();
         if !self.diff_state.wrap_lines {
             let char_at = |col| crate::ui::text_utils::char_at_col(content, (0, total), col);
-            let lead_left =
-                COMMIT_MSG_LEAD.saturating_sub(self.diff_state.scroll_x.min(COMMIT_MSG_LEAD));
-            let first_col = self.diff_state.scroll_x.saturating_sub(COMMIT_MSG_LEAD);
+            let lead_left = 1 + 2usize.saturating_sub(self.diff_state.scroll_x.min(2));
+            let first_col = self.diff_state.scroll_x.saturating_sub(2);
             let visible_w = inner_width.saturating_sub(lead_left);
             return vec![(char_at(first_col), char_at(first_col + visible_w))];
         }
         if inner_width == 0 {
             return vec![(0, 0)];
         }
-        let mut ranges = Vec::new();
-        let mut row_start = 0usize;
-        let mut row_w = 0usize;
-        let mut limit = inner_width.saturating_sub(COMMIT_MSG_LEAD);
-        for (i, ch) in content.chars().enumerate() {
-            let cw = ch.width().unwrap_or(0);
-            if limit == 0 || (row_w + cw > limit && (row_w > 0 || limit < inner_width)) {
-                ranges.push((row_start, i));
-                row_start = i;
-                row_w = cw;
-                limit = inner_width;
-            } else {
-                row_w += cw;
+        let spans = [
+            ratatui::text::Span::raw("   "),
+            ratatui::text::Span::raw(content),
+        ];
+        let wrapped = crate::ui::text_utils::wrap_spans(&spans, inner_width);
+        let mut ranges = Vec::with_capacity(wrapped.len());
+        let mut offset = 0usize;
+        for (row_idx, row_spans) in wrapped.into_iter().enumerate() {
+            let mut row_chars: usize = row_spans.iter().map(|s| s.content.chars().count()).sum();
+            if row_idx == 0 {
+                row_chars = row_chars.saturating_sub(3);
             }
+            let end = (offset + row_chars).min(total);
+            ranges.push((offset, end));
+            offset = end;
         }
-        ranges.push((row_start, total));
+        if ranges.is_empty() {
+            ranges.push((0, total));
+        }
         ranges
     }
 
@@ -1184,7 +1184,7 @@ impl App {
         } else if is_sbs_cm {
             (
                 (0, total_chars),
-                self.diff_state.scroll_x.saturating_sub(3) + col_in_row,
+                self.diff_state.scroll_x.saturating_sub(2) + col_in_row,
             )
         } else {
             ((0, total_chars), self.panned_content() + col_in_row)

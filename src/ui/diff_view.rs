@@ -1013,7 +1013,10 @@ pub(super) fn comment_box_row(line: &Line) -> Option<CommentBoxRow> {
 }
 
 /// Shift a formatted comment-box line right by `extra` spaces so its `├`/`│`/`╰`
-/// connector aligns with the dynamic gutter column when `lineno_width > 4`.
+/// connector aligns with the dynamic gutter column when `lineno_width > 4`,
+/// trimming `extra` trailing `─` rule characters from border lines so total
+/// width stays within the viewport without narrowing body text wrapping (which
+/// must remain identical to `App::comment_display_lines`).
 /// Must be called BEFORE inserting the 1-column cursor indicator at `spans[0]`.
 pub(super) fn indent_comment_box_line(line: &mut Line<'_>, extra: usize) {
     if extra == 0 {
@@ -1023,6 +1026,18 @@ pub(super) fn indent_comment_box_line(line: &mut Line<'_>, extra: usize) {
         let mut s = " ".repeat(extra);
         s.push_str(first.content.as_ref());
         first.content = std::borrow::Cow::Owned(s);
+    }
+    if let Some(last) = line.spans.last_mut()
+        && last.content.ends_with('─')
+    {
+        let mut trimmed = last.content.as_ref();
+        for _ in 0..extra {
+            let Some(rest) = trimmed.strip_suffix('─') else {
+                break;
+            };
+            trimmed = rest;
+        }
+        last.content = std::borrow::Cow::Owned(trimmed.to_string());
     }
 }
 

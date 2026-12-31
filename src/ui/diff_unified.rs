@@ -198,6 +198,10 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                 .map(|r| &r.line_comments)
                 .unwrap_or(&crate::ui::diff_view::EMPTY_LINE_COMMENTS);
 
+            let mut old_line_rows: std::collections::HashMap<u32, usize> =
+                std::collections::HashMap::new();
+            let mut new_line_rows: std::collections::HashMap<u32, usize> =
+                std::collections::HashMap::new();
             for (hunk_idx, hunk) in file.hunks.iter().enumerate() {
                 if append_gap_and_hunk_header(
                     app,
@@ -233,11 +237,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                 // Diff lines
                 let word_ranges = app.hunk_word_ranges(file_idx, hunk_idx);
                 let box_extra_indent = lw.saturating_sub(4);
-                let inline_comment_width = comment_width.saturating_sub(box_extra_indent);
-                let mut old_line_rows: std::collections::HashMap<u32, usize> =
-                    std::collections::HashMap::new();
-                let mut new_line_rows: std::collections::HashMap<u32, usize> =
-                    std::collections::HashMap::new();
+                let inline_comment_width = comment_width;
                 for (line_in_hunk, diff_line) in hunk.lines.iter().enumerate() {
                     // Hot path: skip span/style allocation entirely for diff
                     // lines outside the viewport. Comment handling below still
