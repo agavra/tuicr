@@ -2126,125 +2126,51 @@ mod tests {
     }
 
     #[test]
-    fn should_fail_generate_export_content_when_no_comments() {
-        // given
-        let session = ReviewSession::new(
-            PathBuf::from("/tmp/test-repo"),
-            "abc1234def".to_string(),
-            Some("main".to_string()),
-            SessionDiffSource::WorkingTree,
-        );
-        let diff_source = DiffSource::WorkingTree;
-
-        // when
-        let result = generate_export_content(
-            &session,
-            &diff_source,
-            &comment_types(),
-            &ExportConfig::default(),
-            &[],
-            None,
-            &ExportDiff::default(),
-        );
-
-        // then
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), TuicrError::NoComments));
+    fn should_include_commits_in_markdown_header() {
+        for (label, commits, expected) in [
+            (
+                "single",
+                vec!["abc1234567890".to_string()],
+                "Reviewing commit: abc1234",
+            ),
+            (
+                "range",
+                vec!["abc1234567890".to_string(), "def4567890123".to_string()],
+                "Reviewing commits: abc1234, def4567",
+            ),
+        ] {
+            let session = create_test_session();
+            let diff_source = DiffSource::CommitRange(commits);
+            let markdown = generate_markdown(
+                &session,
+                &diff_source,
+                &comment_types(),
+                &ExportConfig::default(),
+                &[],
+                None,
+                &ExportDiff::default(),
+            );
+            assert!(markdown.contains(expected), "{label}: missing /{expected}/");
+        }
     }
 
     #[test]
-    fn should_include_commit_range_in_markdown() {
-        // given
-        let session = create_test_session();
-        let diff_source = DiffSource::CommitRange(vec![
-            "abc1234567890".to_string(),
-            "def4567890123".to_string(),
-        ]);
-
-        // when
-        let markdown = generate_markdown(
-            &session,
-            &diff_source,
-            &comment_types(),
-            &ExportConfig::default(),
-            &[],
-            None,
-            &ExportDiff::default(),
-        );
-
-        // then
-        assert!(markdown.contains("Reviewing commits: abc1234, def4567"));
-    }
-
-    #[test]
-    fn should_include_single_commit_in_markdown() {
-        // given
-        let session = create_test_session();
-        let diff_source = DiffSource::CommitRange(vec!["abc1234567890".to_string()]);
-
-        // when
-        let markdown = generate_markdown(
-            &session,
-            &diff_source,
-            &comment_types(),
-            &ExportConfig::default(),
-            &[],
-            None,
-            &ExportDiff::default(),
-        );
-
-        // then
-        assert!(markdown.contains("Reviewing commit: abc1234"));
-    }
-
-    #[test]
-    fn should_write_osc52_escape_sequence() {
-        // given
-        let text = "Hello, World!";
-        let mut buffer: Vec<u8> = Vec::new();
-
-        // when
-        write_osc52(&mut buffer, text).unwrap();
-
-        // then
-        let output = String::from_utf8(buffer).unwrap();
-        // OSC 52 format: ESC ] 52 ; c ; <base64> BEL
-        assert!(output.starts_with("\x1b]52;c;"));
-        assert!(output.ends_with("\x07"));
-        // Verify the base64 content
-        let base64_content = &output[7..output.len() - 1];
-        assert_eq!(BASE64.encode(text), base64_content);
-    }
-
-    #[test]
-    fn should_encode_empty_string_in_osc52() {
-        // given
-        let text = "";
-        let mut buffer: Vec<u8> = Vec::new();
-
-        // when
-        write_osc52(&mut buffer, text).unwrap();
-
-        // then
-        let output = String::from_utf8(buffer).unwrap();
-        assert_eq!(output, "\x1b]52;c;\x07");
-    }
-
-    #[test]
-    fn should_encode_unicode_in_osc52() {
-        // given
-        let text = "こんにちは 🦀";
-        let mut buffer: Vec<u8> = Vec::new();
-
-        // when
-        write_osc52(&mut buffer, text).unwrap();
-
-        // then
-        let output = String::from_utf8(buffer).unwrap();
-        let base64_content = &output[7..output.len() - 1];
-        // Decode and verify it matches original
-        let decoded = String::from_utf8(BASE64.decode(base64_content).unwrap()).unwrap();
-        assert_eq!(decoded, text);
+    fn should_write_osc52_escape_sequence_for_each_input() {
+        // Full framing is ESC ] 52 ; c ; <base64> BEL. Exact payload comparison
+        // also enforces a Unicode round trip.
+        for (label, text) in [
+            ("ascii", "Hello, World!"),
+            ("empty", ""),
+            ("unicode", "こんにちは 🦀"),
+        ] {
+            let mut buffer: Vec<u8> = Vec::new();
+            write_osc52(&mut buffer, text).unwrap();
+            let output = String::from_utf8(buffer).unwrap();
+            assert!(output.starts_with("\x1b]52;c;"), "{label}: prefix");
+            assert!(output.ends_with('\x07'), "{label}: terminator");
+            let base64_content = &output[7..output.len() - 1];
+            assert_eq!(BASE64.encode(text), base64_content, "{label}: payload");
+        }
     }
 
     #[test]

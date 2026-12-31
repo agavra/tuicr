@@ -477,29 +477,29 @@ mod tests {
     }
 
     #[test]
-    fn picker_renders_all_events_and_cursor_marker() {
-        let mut app = make_pr_app();
-        app.submit_picker_cursor = 0;
-        let buffer = draw_picker(&app);
-        let text = buffer_text(&buffer);
-        assert!(text.contains("Submit review to GitHub?"));
-        assert!(text.contains("Comment"));
-        assert!(text.contains("Approve"));
-        assert!(text.contains("Request changes"));
-        assert!(text.contains("Draft"));
-        assert!(text.contains("Enter: submit"));
-        assert!(text.contains("Esc: cancel"));
-        assert!(text.contains("> Comment"));
-    }
-
-    #[test]
-    fn picker_cursor_moves_with_marker() {
-        let mut app = make_pr_app();
-        app.submit_picker_cursor = 2;
-        let buffer = draw_picker(&app);
-        let text = buffer_text(&buffer);
-        assert!(text.contains("> Request changes"));
-        assert!(!text.contains("> Comment"));
+    fn picker_renders_events_and_cursor_marker_at_each_row() {
+        // (cursor, expected_marker, also_check_full_labels_on_cursor_0)
+        let rows: &[(usize, &str, bool)] =
+            &[(0, "> Comment", true), (2, "> Request changes", false)];
+        for (cursor, expected_marker, check_full) in rows {
+            let mut app = make_pr_app();
+            app.submit_picker_cursor = *cursor;
+            let buffer = draw_picker(&app);
+            let text = buffer_text(&buffer);
+            assert!(text.contains(expected_marker), "cursor={cursor}");
+            if *check_full {
+                assert!(text.contains("Submit review to GitHub?"));
+                assert!(text.contains("Comment"));
+                assert!(text.contains("Approve"));
+                assert!(text.contains("Request changes"));
+                assert!(text.contains("Draft"));
+                assert!(text.contains("Enter: submit"));
+                assert!(text.contains("Esc: cancel"));
+            } else {
+                // Row-2 case: the old Comment marker must no longer be present.
+                assert!(!text.contains("> Comment"), "cursor={cursor}");
+            }
+        }
     }
 
     #[test]

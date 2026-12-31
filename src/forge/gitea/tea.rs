@@ -2536,32 +2536,33 @@ mod tests {
     const ONE_ISSUE_COMMENT: &str = r#"[{"id":1,"body":"hi","user":{"login":"a"},"html_url":"u","created_at":"2026-08-20T10:00:00Z"}]"#;
 
     #[test]
-    fn should_surface_the_page_bound_from_reviews_in_pull_request_info() {
-        // 1 row/page and a total past MAX_PAGES: the reviews list is partial.
-        let runner = FakeTeaRunner::default()
-            .route("/pulls/42", PR_JSON)
-            .route_counted("/pulls/42/reviews", ONE_REVIEW, 201)
-            .route("/issues/42/comments", "[]");
-        let backend = GiteaTeaBackend::with_runner(Some(repo()), runner);
-        let result = backend.get_pull_request_info(PullRequestTarget::number(42, "42"));
-        assert!(
-            matches!(result, Err(TuicrError::ForgeLimit(_))),
-            "{result:?}"
-        );
-    }
-
-    #[test]
-    fn should_surface_the_page_bound_from_issue_comments_in_pull_request_info() {
-        let runner = FakeTeaRunner::default()
-            .route("/pulls/42", PR_JSON)
-            .route("/pulls/42/reviews", "[]")
-            .route_counted("/issues/42/comments", ONE_ISSUE_COMMENT, 201);
-        let backend = GiteaTeaBackend::with_runner(Some(repo()), runner);
-        let result = backend.get_pull_request_info(PullRequestTarget::number(42, "42"));
-        assert!(
-            matches!(result, Err(TuicrError::ForgeLimit(_))),
-            "{result:?}"
-        );
+    fn should_surface_the_page_bound_in_pull_request_info() {
+        // 1 row/page and a total past MAX_PAGES: each list overflows while the other is
+        // empty, both must surface ForgeLimit independently.
+        type Routing = fn() -> FakeTeaRunner;
+        let reviews_overflow: Routing = || {
+            FakeTeaRunner::default()
+                .route("/pulls/42", PR_JSON)
+                .route_counted("/pulls/42/reviews", ONE_REVIEW, 201)
+                .route("/issues/42/comments", "[]")
+        };
+        let issue_comments_overflow: Routing = || {
+            FakeTeaRunner::default()
+                .route("/pulls/42", PR_JSON)
+                .route("/pulls/42/reviews", "[]")
+                .route_counted("/issues/42/comments", ONE_ISSUE_COMMENT, 201)
+        };
+        for (name, routing) in [
+            ("reviews", reviews_overflow),
+            ("issue_comments", issue_comments_overflow),
+        ] {
+            let backend = GiteaTeaBackend::with_runner(Some(repo()), routing());
+            let result = backend.get_pull_request_info(PullRequestTarget::number(42, "42"));
+            assert!(
+                matches!(result, Err(TuicrError::ForgeLimit(_))),
+                "case={name}: {result:?}"
+            );
+        }
     }
 
     #[test]

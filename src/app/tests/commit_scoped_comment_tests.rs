@@ -151,35 +151,31 @@ fn no_selector_shows_all_comments() {
 }
 
 #[test]
-fn commit_id_for_new_comment_is_none_without_selector() {
-    let app = build_app_with_review_commits(vec![commit("aaa"), commit("bbb")]);
-    assert_eq!(
-        app.commit_id_for_new_comment(),
-        None,
-        "no selector => no commit_id stamp"
-    );
-}
-
-#[test]
-fn commit_id_for_new_comment_is_none_for_full_range() {
-    let mut app = build_app_with_review_commits(vec![commit("aaa"), commit("bbb")]);
-    app.commit_selection_range = Some((0, 1));
-    assert_eq!(
-        app.commit_id_for_new_comment(),
-        None,
-        "full range => no commit_id stamp (comment is against cumulative diff)"
-    );
-}
-
-#[test]
-fn commit_id_for_new_comment_is_none_for_multi_commit_subset() {
-    let mut app = build_app_with_review_commits(vec![commit("aaa"), commit("bbb"), commit("ccc")]);
-    app.commit_selection_range = Some((0, 1)); // 2 of 3 commits
-    assert_eq!(
-        app.commit_id_for_new_comment(),
-        None,
-        "multi-commit subset => no commit_id stamp"
-    );
+fn commit_id_for_new_comment_is_none_outside_single_commit_selection() {
+    for (label, commit_count, range, reason) in [
+        ("no_selector", 2, None, "no selector => no commit_id stamp"),
+        (
+            "full_range",
+            2,
+            Some((0, 1)),
+            "full range => no commit_id stamp (comment is against cumulative diff)",
+        ),
+        (
+            "multi_commit_subset_2_of_3",
+            3,
+            Some((0, 1)),
+            "multi-commit subset => no commit_id stamp",
+        ),
+    ] {
+        let commits: Vec<_> = ["aaa", "bbb", "ccc"]
+            .iter()
+            .take(commit_count)
+            .map(|sha| commit(sha))
+            .collect();
+        let mut app = build_app_with_review_commits(commits);
+        app.commit_selection_range = range;
+        assert_eq!(app.commit_id_for_new_comment(), None, "{label}: {reason}");
+    }
 }
 
 #[test]

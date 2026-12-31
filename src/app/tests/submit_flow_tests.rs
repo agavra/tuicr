@@ -1287,44 +1287,41 @@ fn should_not_mark_reviewed_commits_after_draft_submit() {
 }
 
 #[test]
-fn should_flip_comments_to_submitted_and_stamp_review_id_on_success() {
-    // given an app with one line comment that we'll claim got submitted
-    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
-    let comment = line_comment(LineSide::New, Some(11), None);
-    let comment_id = comment.id.clone();
-    add_line_comment(&mut app, "src/lib.rs", 11, comment);
-    let in_flight = make_in_flight(
-        SubmitEvent::Comment,
-        &[comment_id.as_str()],
-        "abcdef0123",
-        0,
-    );
-    let response = make_response(987654, "https://example.com/r", "COMMENTED");
-    // when
-    app.apply_submit_success(&in_flight, &response);
-    // then — the comment stays visible but is locked; remote_review_id set
-    let review = app.session.files.get(&PathBuf::from("src/lib.rs")).unwrap();
-    let saved = &review.line_comments.get(&11).unwrap()[0];
-    assert_eq!(saved.lifecycle_state, CommentLifecycleState::Submitted);
-    assert_eq!(saved.remote_review_id.as_deref(), Some("987654"));
-}
+fn should_flip_comments_and_stamp_review_id_per_submission_kind() {
+    for (label, event, review_id, state_tag, expected_lifecycle) in [
+        (
+            "comment_submitted",
+            SubmitEvent::Comment,
+            987654u64,
+            "COMMENTED",
+            CommentLifecycleState::Submitted,
+        ),
+        (
+            "draft_pushed",
+            SubmitEvent::Draft,
+            42u64,
+            "PENDING",
+            CommentLifecycleState::PushedDraft,
+        ),
+    ] {
+        let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+        let comment = line_comment(LineSide::New, Some(11), None);
+        let comment_id = comment.id.clone();
+        add_line_comment(&mut app, "src/lib.rs", 11, comment);
+        let in_flight = make_in_flight(event, &[comment_id.as_str()], "abcdef0123", 0);
+        let response = make_response(review_id, "https://example.com/r", state_tag);
 
-#[test]
-fn should_flip_comments_to_pushed_draft_for_draft_submission() {
-    // given
-    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
-    let comment = line_comment(LineSide::New, Some(11), None);
-    let comment_id = comment.id.clone();
-    add_line_comment(&mut app, "src/lib.rs", 11, comment);
-    let in_flight = make_in_flight(SubmitEvent::Draft, &[comment_id.as_str()], "abcdef0123", 0);
-    let response = make_response(42, "https://example.com/r", "PENDING");
-    // when
-    app.apply_submit_success(&in_flight, &response);
-    // then
-    let review = app.session.files.get(&PathBuf::from("src/lib.rs")).unwrap();
-    let saved = &review.line_comments.get(&11).unwrap()[0];
-    assert_eq!(saved.lifecycle_state, CommentLifecycleState::PushedDraft);
-    assert_eq!(saved.remote_review_id.as_deref(), Some("42"));
+        app.apply_submit_success(&in_flight, &response);
+
+        let review = app.session.files.get(&PathBuf::from("src/lib.rs")).unwrap();
+        let saved = &review.line_comments.get(&11).unwrap()[0];
+        assert_eq!(saved.lifecycle_state, expected_lifecycle, "{label}");
+        assert_eq!(
+            saved.remote_review_id.as_deref(),
+            Some(review_id.to_string().as_str()),
+            "{label}"
+        );
+    }
 }
 
 #[test]
@@ -2261,20 +2258,6 @@ fn should_lock_comments_that_posted_before_the_submit_failed() {
     );
 }
 
-#[test]
-fn should_not_resubmit_locked_review_level_comments() {
-    // given only an already-submitted review-level comment
-    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
-    let mut locked = Comment::new("body".to_string(), CommentType::from_id("note"), None);
-    locked.lifecycle_state = CommentLifecycleState::Submitted;
-    app.session.review_comments.push(locked);
-    // when
-    app.start_submit(SubmitEvent::Comment);
-    // then there is nothing to submit
-    assert_eq!(app.input_mode, InputMode::Normal);
-    assert!(app.submit_state.is_none());
-}
-
 fn locked(mut comment: Comment) -> Comment {
     comment.lifecycle_state = CommentLifecycleState::Submitted;
     comment
@@ -2286,51 +2269,59 @@ fn assert_nothing_to_submit(app: &App) {
 }
 
 #[test]
-fn should_not_resubmit_locked_file_comments() {
-    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
-    let review = app
-        .session
-        .get_file_mut(&PathBuf::from("src/lib.rs"))
-        .unwrap();
-    review.file_comments.push(locked(Comment::new(
-        "f".to_string(),
-        CommentType::from_id("note"),
-        None,
-    )));
-    app.start_submit(SubmitEvent::Comment);
-    assert_nothing_to_submit(&app);
-}
-
-#[test]
-fn should_not_resubmit_locked_line_comments() {
-    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
-    let comment = locked(line_comment(LineSide::New, Some(11), None));
-    add_line_comment(&mut app, "src/lib.rs", 11, comment);
-    app.start_submit(SubmitEvent::Comment);
-    assert_nothing_to_submit(&app);
-}
-
-#[test]
-fn should_not_resubmit_locked_commit_message_comments() {
-    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
-    register_commit_message_file(&mut app, "abcdef0");
-    app.pr_commits = vec![crate::forge::traits::PullRequestCommit {
-        oid: "abcdef0123".to_string(),
-        short_oid: "abcdef0".to_string(),
-        summary: "C".to_string(),
-        body: None,
-        author: "me".to_string(),
-        timestamp: None,
-    }];
-    let path = DiffFile::commit_message_path("abcdef0");
-    let review = app.session.get_file_mut(&path).unwrap();
-    review.file_comments.push(locked(Comment::new(
-        "m".to_string(),
-        CommentType::from_id("note"),
-        None,
-    )));
-    app.start_submit(SubmitEvent::Comment);
-    assert_nothing_to_submit(&app);
+fn should_not_resubmit_locked_comments_regardless_of_bucket() {
+    enum Bucket {
+        ReviewLevel,
+        FileLevel,
+        CommitMessage,
+    }
+    for bucket in [
+        Bucket::ReviewLevel,
+        Bucket::FileLevel,
+        Bucket::CommitMessage,
+    ] {
+        let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+        match bucket {
+            Bucket::ReviewLevel => {
+                app.session.review_comments.push(locked(Comment::new(
+                    "body".to_string(),
+                    CommentType::from_id("note"),
+                    None,
+                )));
+            }
+            Bucket::FileLevel => {
+                let review = app
+                    .session
+                    .get_file_mut(&PathBuf::from("src/lib.rs"))
+                    .unwrap();
+                review.file_comments.push(locked(Comment::new(
+                    "f".to_string(),
+                    CommentType::from_id("note"),
+                    None,
+                )));
+            }
+            Bucket::CommitMessage => {
+                register_commit_message_file(&mut app, "abcdef0");
+                app.pr_commits = vec![crate::forge::traits::PullRequestCommit {
+                    oid: "abcdef0123".to_string(),
+                    short_oid: "abcdef0".to_string(),
+                    summary: "C".to_string(),
+                    body: None,
+                    author: "me".to_string(),
+                    timestamp: None,
+                }];
+                let path = DiffFile::commit_message_path("abcdef0");
+                let review = app.session.get_file_mut(&path).unwrap();
+                review.file_comments.push(locked(Comment::new(
+                    "m".to_string(),
+                    CommentType::from_id("note"),
+                    None,
+                )));
+            }
+        }
+        app.start_submit(SubmitEvent::Comment);
+        assert_nothing_to_submit(&app);
+    }
 }
 
 fn set_forge(app: &mut App, repository: ForgeRepository) {
@@ -2340,21 +2331,8 @@ fn set_forge(app: &mut App, repository: ForgeRepository) {
     pr.key.repository = repository;
 }
 
-#[test]
-fn should_let_request_changes_retry_bare_on_forges_that_vote_separately() {
-    // given a partial submit locked every comment and only the vote is left
-    let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
-    set_forge(&mut app, ForgeRepository::gitlab("gitlab.com", "o", "r"));
-    app.session.review_comments.push(locked(Comment::new(
-        "b".to_string(),
-        CommentType::from_id("note"),
-        None,
-    )));
-    // when
-    app.start_submit(SubmitEvent::RequestChanges);
-    // then the retry reaches the confirmation modal
-    assert_eq!(app.input_mode, InputMode::SubmitConfirm);
-}
+// Merged with `should_let_request_changes_retry_bare_on_bitbucket_and_azure`
+// below, which now includes the GitLab row.
 
 #[test]
 fn should_not_allow_bare_request_changes_on_github() {
@@ -2586,8 +2564,12 @@ fn should_leave_locked_review_comments_out_of_the_body() {
 }
 
 #[test]
-fn should_let_request_changes_retry_bare_on_bitbucket_and_azure() {
+fn should_let_request_changes_retry_bare_on_forges_that_vote_separately() {
+    // After a partial submit locked every comment and only the vote is left,
+    // a bare RequestChanges must still reach the confirmation modal on forges
+    // that vote separately: GitLab, Bitbucket, Azure.
     for repository in [
+        ForgeRepository::gitlab("gitlab.com", "o", "r"),
         ForgeRepository::bitbucket("bitbucket.org", "w", "r"),
         ForgeRepository::azure("dev.azure.com", "org/proj", "r"),
     ] {

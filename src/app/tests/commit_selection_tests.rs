@@ -166,33 +166,22 @@ fn toggle_commit_selection_keeps_partial_range_shrink_behavior() {
 }
 
 #[test]
-fn initial_commit_range_all_selects_full_span() {
-    assert_eq!(
-        App::initial_commit_range(CommitSelectionStart::All, 4),
-        Some((0, 3))
-    );
-}
-
-#[test]
-fn initial_commit_range_oldest_selects_last_index() {
-    // review_commits is stored newest-first, so the oldest commit is the last
-    // index regardless of the display order.
-    assert_eq!(
-        App::initial_commit_range(CommitSelectionStart::Oldest, 4),
-        Some((3, 3))
-    );
-}
-
-#[test]
-fn initial_commit_range_empty_is_none() {
-    assert_eq!(
-        App::initial_commit_range(CommitSelectionStart::Oldest, 0),
-        None
-    );
-    assert_eq!(
-        App::initial_commit_range(CommitSelectionStart::All, 0),
-        None
-    );
+fn initial_commit_range_by_start_and_count() {
+    // review_commits is stored newest-first, so Oldest picks the last index
+    // regardless of the display order. Zero commits always produce None.
+    for (label, start, count, expected) in [
+        ("all_full_span", CommitSelectionStart::All, 4, Some((0, 3))),
+        (
+            "oldest_last_index",
+            CommitSelectionStart::Oldest,
+            4,
+            Some((3, 3)),
+        ),
+        ("oldest_empty", CommitSelectionStart::Oldest, 0, None),
+        ("all_empty", CommitSelectionStart::All, 0, None),
+    ] {
+        assert_eq!(App::initial_commit_range(start, count), expected, "{label}");
+    }
 }
 
 #[test]

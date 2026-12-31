@@ -2742,45 +2742,36 @@ mod tests {
     }
 
     #[test]
-    fn should_save_under_flat_sessions_dir_for_local() {
-        let _g = with_test_reviews_dir();
-        let repo = make_repo();
-        let session = make_local_session(
-            repo.clone(),
-            "abc1234",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        let path = save_session(&session).unwrap();
-        let display = path.display().to_string();
-        assert!(
-            display.contains("/sessions/"),
-            "expected /sessions/ in {display}"
-        );
-        let name = path.file_name().unwrap().to_str().unwrap();
-        assert!(
-            name.len() == 21 && name.ends_with(".json"),
-            "expected 16-hex-char filename, got {name}"
-        );
-    }
-
-    #[test]
-    fn should_save_under_flat_sessions_dir_for_pr() {
-        let _g = with_test_reviews_dir();
-        let key = make_pr_key(125, "abcdef0123456789");
-        let session = make_pr_session(&key);
-        let path = save_session(&session).unwrap();
-        let display = path.display().to_string();
-        assert!(
-            display.contains("/sessions/"),
-            "expected /sessions/ in {display}"
-        );
-        let name = path.file_name().unwrap().to_str().unwrap();
-        assert!(
-            name.len() == 21 && name.ends_with(".json"),
-            "expected 16-hex-char filename, got {name}"
-        );
+    fn should_save_under_flat_sessions_dir() {
+        // Each row builds its own reviews dir and session, independently
+        // exercising both save paths; the layout checks are shared.
+        for label in ["local", "pr"] {
+            let _g = with_test_reviews_dir();
+            let session = if label == "local" {
+                let repo = make_repo();
+                make_local_session(
+                    repo,
+                    "abc1234",
+                    Some("main"),
+                    SessionDiffSource::WorkingTree,
+                    None,
+                )
+            } else {
+                let key = make_pr_key(125, "abcdef0123456789");
+                make_pr_session(&key)
+            };
+            let path = save_session(&session).unwrap();
+            let display = path.display().to_string();
+            assert!(
+                display.contains("/sessions/"),
+                "{label}: expected /sessions/ in {display}"
+            );
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(
+                name.len() == 21 && name.ends_with(".json"),
+                "{label}: expected 16-hex-char filename, got {name}"
+            );
+        }
     }
 
     #[test]
@@ -3786,39 +3777,61 @@ mod tests {
     }
 
     #[test]
-    fn should_rebuild_a_corrupt_manifest_instead_of_dropping_sessions() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        for commit in ["aaa1111", "bbb2222"] {
-            let session = make_local_session(
+    fn should_rebuild_manifest_instead_of_dropping_sessions() {
+        enum Damage {
+            Corrupt,
+            Missing,
+        }
+        for (label, damage) in [("corrupt", Damage::Corrupt), ("missing", Damage::Missing)] {
+            let _g = with_test_reviews_dir();
+            let reviews_dir = get_reviews_dir().unwrap();
+            for commit in ["aaa1111", "bbb2222"] {
+                let session = make_local_session(
+                    make_repo(),
+                    commit,
+                    Some("main"),
+                    SessionDiffSource::WorkingTree,
+                    None,
+                );
+                save_session(&session).unwrap();
+            }
+            let apply_damage = || match damage {
+                Damage::Corrupt => {
+                    fs::write(reviews_dir.join(MANIFEST_FILENAME), "{corrupt").unwrap()
+                }
+                Damage::Missing => fs::remove_file(reviews_dir.join(MANIFEST_FILENAME)).unwrap(),
+            };
+            apply_damage();
+
+            assert_eq!(
+                list_all_sessions_in_dir(&reviews_dir).unwrap().len(),
+                2,
+                "{label}: list after damage"
+            );
+
+            apply_damage();
+            let third = make_local_session(
                 make_repo(),
-                commit,
+                "ccc3333",
                 Some("main"),
                 SessionDiffSource::WorkingTree,
                 None,
             );
-            save_session(&session).unwrap();
+            save_session(&third).unwrap();
+
+            assert_eq!(
+                list_all_sessions_in_dir(&reviews_dir).unwrap().len(),
+                3,
+                "{label}: list after save"
+            );
+            if matches!(damage, Damage::Corrupt) {
+                assert!(reviews_dir.join("index.json.corrupt").exists());
+                assert_eq!(
+                    manifest::load_manifest(&reviews_dir).unwrap().version,
+                    manifest::MANIFEST_VERSION
+                );
+            }
         }
-        fs::write(reviews_dir.join(MANIFEST_FILENAME), "{corrupt").unwrap();
-
-        assert_eq!(list_all_sessions_in_dir(&reviews_dir).unwrap().len(), 2);
-
-        fs::write(reviews_dir.join(MANIFEST_FILENAME), "{corrupt").unwrap();
-        let third = make_local_session(
-            make_repo(),
-            "ccc3333",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        save_session(&third).unwrap();
-
-        assert_eq!(list_all_sessions_in_dir(&reviews_dir).unwrap().len(), 3);
-        assert!(reviews_dir.join("index.json.corrupt").exists());
-        assert_eq!(
-            manifest::load_manifest(&reviews_dir).unwrap().version,
-            manifest::MANIFEST_VERSION
-        );
     }
 
     #[cfg(unix)]
@@ -3884,37 +3897,6 @@ mod tests {
             ));
             assert!(!backup.exists(), "{name}: no spurious migration backup");
         }
-    }
-
-    #[test]
-    fn should_rebuild_a_missing_manifest_when_sessions_exist() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        for commit in ["aaa1111", "bbb2222"] {
-            let session = make_local_session(
-                make_repo(),
-                commit,
-                Some("main"),
-                SessionDiffSource::WorkingTree,
-                None,
-            );
-            save_session(&session).unwrap();
-        }
-        fs::remove_file(reviews_dir.join(MANIFEST_FILENAME)).unwrap();
-
-        assert_eq!(list_all_sessions_in_dir(&reviews_dir).unwrap().len(), 2);
-
-        fs::remove_file(reviews_dir.join(MANIFEST_FILENAME)).unwrap();
-        let third = make_local_session(
-            make_repo(),
-            "ccc3333",
-            Some("main"),
-            SessionDiffSource::WorkingTree,
-            None,
-        );
-        save_session(&third).unwrap();
-
-        assert_eq!(list_all_sessions_in_dir(&reviews_dir).unwrap().len(), 3);
     }
 
     #[test]

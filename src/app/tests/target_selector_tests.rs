@@ -2923,41 +2923,20 @@ fn should_open_pending_comment_summary_from_command_mode() {
 }
 
 #[test]
-fn should_complete_summary_command() {
-    let mut app = build_app();
-    app.input_mode = InputMode::Command;
-    app.command_buffer = "summ".to_string();
+fn should_complete_command_to_single_candidate_or_common_prefix() {
+    for (initial, completed) in [("summ", "summary"), ("vers", "version"), ("sub", "submit")] {
+        let mut app = build_app();
+        app.input_mode = InputMode::Command;
+        app.command_buffer = initial.to_string();
 
-    crate::handler::handle_command_action(&mut app, crate::input::Action::CompleteCommand);
+        crate::handler::handle_command_action(&mut app, crate::input::Action::CompleteCommand);
 
-    assert_eq!(app.command_buffer, "summary");
-    assert!(app.command_completion.is_none());
-}
-
-#[test]
-fn should_complete_command_when_only_one_candidate_matches() {
-    // given
-    let mut app = build_app();
-    app.input_mode = InputMode::Command;
-    app.command_buffer = "vers".to_string();
-    // when
-    crate::handler::handle_command_action(&mut app, crate::input::Action::CompleteCommand);
-    // then
-    assert_eq!(app.command_buffer, "version");
-    assert!(app.command_completion.is_none());
-}
-
-#[test]
-fn should_extend_to_common_command_prefix_before_cycling() {
-    // given
-    let mut app = build_app();
-    app.input_mode = InputMode::Command;
-    app.command_buffer = "sub".to_string();
-    // when
-    crate::handler::handle_command_action(&mut app, crate::input::Action::CompleteCommand);
-    // then
-    assert_eq!(app.command_buffer, "submit");
-    assert!(app.command_completion.is_none());
+        assert_eq!(app.command_buffer, completed, "initial={initial}");
+        assert!(
+            app.command_completion.is_none(),
+            "initial={initial} should have no completion state"
+        );
+    }
 }
 
 #[test]
@@ -4537,93 +4516,58 @@ fn live_head(app: &App) -> String {
 }
 
 #[test]
-fn should_drop_late_reload_result_for_another_pr() {
-    // given PR 43 is open while a reload spawned for PR 42 is still in flight
-    let _reviews = TestReviewsDir::new();
-    let mut app = build_app();
-    open_two_commit_pr(&mut app, 43);
-    let request = late_reload_request(&app, 42, "stale-head");
-    app.pr_reload_state = Some(request.clone());
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.pr_reload_rx = Some(rx);
-    tx.send(PrReloadEvent::Done {
-        request,
-        result: Err("boom".to_string()),
-    })
-    .unwrap();
+fn should_drop_late_reload_results_that_no_longer_match_the_open_pr() {
+    // PR 43 is open while reload events for a different PR or an older head of PR 43 arrive.
+    for (label, request_pr, request_head) in [
+        ("other_pr", 42, "stale-head"),
+        ("older_head", 43, "older-head"),
+    ] {
+        let _reviews = TestReviewsDir::new();
+        let mut app = build_app();
+        open_two_commit_pr(&mut app, 43);
+        let request = late_reload_request(&app, request_pr, request_head);
+        app.pr_reload_state = Some(request.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.pr_reload_rx = Some(rx);
+        tx.send(PrReloadEvent::Done {
+            request,
+            result: Err("boom".to_string()),
+        })
+        .unwrap();
 
-    // when the result lands
-    app.poll_pr_reload_events();
+        app.poll_pr_reload_events();
 
-    // then it is dropped without touching PR 43
-    assert!(app.message.is_none(), "got {:?}", app.message);
+        assert!(app.message.is_none(), "{label}: got {:?}", app.message);
+    }
 }
 
 #[test]
-fn should_drop_late_reload_result_for_an_older_head_of_the_open_pr() {
-    // given a reload spawned at an older head of the open PR
-    let _reviews = TestReviewsDir::new();
-    let mut app = build_app();
-    open_two_commit_pr(&mut app, 43);
-    let request = late_reload_request(&app, 43, "older-head");
-    app.pr_reload_state = Some(request.clone());
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.pr_reload_rx = Some(rx);
-    tx.send(PrReloadEvent::Done {
-        request,
-        result: Err("boom".to_string()),
-    })
-    .unwrap();
+fn should_drop_late_range_results_and_clear_the_spinner() {
+    // Both rows open PR 43 with a (0, 0) subset selected and queue a stale range reload.
+    for (label, request_pr, request_range) in
+        [("other_pr", 42, (0, 0)), ("selection_changed", 43, (1, 1))]
+    {
+        let _reviews = TestReviewsDir::new();
+        let mut app = build_app();
+        open_two_commit_pr(&mut app, 43);
+        app.commit_selection_range = Some((0, 0));
+        let request = late_range_request(&app, request_pr, &live_head(&app), request_range);
+        app.pr_range_reload_state = Some(request.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.pr_range_reload_rx = Some(rx);
+        tx.send(PrRangeReloadEvent::Done {
+            request,
+            result: Err("boom".to_string()),
+        })
+        .unwrap();
 
-    // when / then
-    app.poll_pr_reload_events();
-    assert!(app.message.is_none(), "got {:?}", app.message);
-}
-
-#[test]
-fn should_drop_late_range_result_for_another_pr() {
-    // given PR 43 open with a subset selected, and a range request from PR 42
-    let _reviews = TestReviewsDir::new();
-    let mut app = build_app();
-    open_two_commit_pr(&mut app, 43);
-    app.commit_selection_range = Some((0, 0));
-    let request = late_range_request(&app, 42, &live_head(&app), (0, 0));
-    app.pr_range_reload_state = Some(request.clone());
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.pr_range_reload_rx = Some(rx);
-    tx.send(PrRangeReloadEvent::Done {
-        request,
-        result: Err("boom".to_string()),
-    })
-    .unwrap();
-
-    // when / then
-    app.poll_pr_range_reload_events();
-    assert!(app.message.is_none(), "got {:?}", app.message);
-    assert!(app.pr_range_reload_state.is_none(), "the spinner stayed on");
-}
-
-#[test]
-fn should_drop_late_range_result_when_selection_changed() {
-    // given a range request for (1, 1) while the live selection is (0, 0)
-    let _reviews = TestReviewsDir::new();
-    let mut app = build_app();
-    open_two_commit_pr(&mut app, 43);
-    app.commit_selection_range = Some((0, 0));
-    let request = late_range_request(&app, 43, &live_head(&app), (1, 1));
-    app.pr_range_reload_state = Some(request.clone());
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.pr_range_reload_rx = Some(rx);
-    tx.send(PrRangeReloadEvent::Done {
-        request,
-        result: Err("boom".to_string()),
-    })
-    .unwrap();
-
-    // when / then
-    app.poll_pr_range_reload_events();
-    assert!(app.message.is_none(), "got {:?}", app.message);
-    assert!(app.pr_range_reload_state.is_none(), "the spinner stayed on");
+        app.poll_pr_range_reload_events();
+        assert!(app.message.is_none(), "{label}: got {:?}", app.message);
+        assert!(
+            app.pr_range_reload_state.is_none(),
+            "{label}: the spinner stayed on"
+        );
+    }
 }
 
 #[test]

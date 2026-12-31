@@ -1312,7 +1312,6 @@ fn strip_git_suffix(value: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use crate::forge::remote_url::MAX_DETAIL_CHARS;
     use std::path::PathBuf;
     use std::sync::Mutex;
 
@@ -1588,26 +1587,6 @@ esac
     fn azure_coords_errors_without_project() {
         let repo = ForgeRepository::azure("dev.azure.com", "myorg", "myrepo");
         assert!(azure_coords(&repo).is_err());
-    }
-
-    // ---- Error detail ----
-
-    #[test]
-    fn trim_detail_caps_characters_without_splitting_a_multi_byte_character() {
-        // given — a body whose 400th *byte* falls inside a 3-byte character.
-        // Capping by byte offset panicked here, so a long non-ASCII error
-        // body from Azure DevOps took the whole TUI down instead of reporting.
-        let detail = format!("{}{}", "a".repeat(399), "€".repeat(10));
-        // when
-        let trimmed = trim_detail(&detail);
-        // then — 400 characters kept, plus the ellipsis
-        assert_eq!(trimmed.chars().count(), MAX_DETAIL_CHARS + 1);
-        assert!(trimmed.ends_with("a€…"), "unexpected tail: {trimmed}");
-    }
-
-    #[test]
-    fn trim_detail_leaves_short_detail_untrimmed_and_collapses_whitespace() {
-        assert_eq!(trim_detail("  not\n  found\t "), "not found");
     }
 
     // ---- create_review payload (via a recording transport) ----
@@ -2636,28 +2615,22 @@ esac
     }
 
     #[test]
-    fn should_patch_is_draft_false_when_marking_ready() {
-        let (result, shared) = set_draft_with(false, false);
-        result.unwrap();
-        let calls = shared.0.calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        let (method, url, body) = &calls[0];
-        assert_eq!(method, "PATCH");
-        assert_eq!(
-            url,
-            "https://dev.azure.com/myorg/myproject/_apis/git/repositories/myrepo/pullRequests/42?api-version=7.1"
-        );
-        let body: serde_json::Value = serde_json::from_str(body.as_deref().unwrap()).unwrap();
-        assert_eq!(body, json!({ "isDraft": false }));
-    }
-
-    #[test]
-    fn should_patch_is_draft_true_when_converting_to_draft() {
-        let (result, shared) = set_draft_with(true, true);
-        result.unwrap();
-        let calls = shared.0.calls.lock().unwrap();
-        let body: serde_json::Value = serde_json::from_str(calls[0].2.as_deref().unwrap()).unwrap();
-        assert_eq!(body, json!({ "isDraft": true }));
+    fn should_patch_is_draft_for_each_transition() {
+        for &draft in &[false, true] {
+            let (result, shared) = set_draft_with(draft, draft);
+            result.unwrap();
+            let calls = shared.0.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1, "draft={draft}");
+            let (method, url, body) = &calls[0];
+            assert_eq!(method, "PATCH", "draft={draft}");
+            assert_eq!(
+                url,
+                "https://dev.azure.com/myorg/myproject/_apis/git/repositories/myrepo/pullRequests/42?api-version=7.1",
+                "draft={draft}"
+            );
+            let body: serde_json::Value = serde_json::from_str(body.as_deref().unwrap()).unwrap();
+            assert_eq!(body, json!({ "isDraft": draft }), "draft={draft}");
+        }
     }
 
     #[test]

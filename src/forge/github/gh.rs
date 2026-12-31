@@ -1886,67 +1886,47 @@ Match host github-work
     }
 
     #[test]
-    fn list_pull_requests_can_filter_to_review_requested() {
-        let runner = FakeGhRunner::default();
-        let backend = GitHubGhBackend::with_runner(None, runner);
-        backend
-            .list_pull_requests(PullRequestListQuery::first_page_with_scope(
-                repo(),
-                1,
+    fn list_pull_requests_can_filter_by_scope() {
+        for (scope, search) in [
+            (
                 PullRequestListScope::ReviewRequested,
-            ))
-            .unwrap();
-
-        let calls = backend.runner.calls.lock().unwrap();
-        assert_eq!(
-            calls[0],
-            vec![
-                "pr",
-                "list",
-                "--repo",
-                "agavra/tuicr",
-                "--state",
-                "open",
-                "--limit",
-                "2",
-                "--json",
-                PR_LIST_JSON_FIELDS,
-                "--search",
                 "review-requested:@me",
-            ]
-        );
-    }
-
-    #[test]
-    fn list_pull_requests_can_filter_to_personally_requested() {
-        let runner = FakeGhRunner::default();
-        let backend = GitHubGhBackend::with_runner(None, runner);
-        backend
-            .list_pull_requests(PullRequestListQuery::first_page_with_scope(
-                repo(),
-                1,
+            ),
+            (
                 PullRequestListScope::PersonallyRequested,
-            ))
-            .unwrap();
-
-        let calls = backend.runner.calls.lock().unwrap();
-        assert_eq!(
-            calls[0],
-            vec![
-                "pr",
-                "list",
-                "--repo",
-                "agavra/tuicr",
-                "--state",
-                "open",
-                "--limit",
-                "2",
-                "--json",
-                PR_LIST_JSON_FIELDS,
-                "--search",
                 "user-review-requested:@me",
-            ]
-        );
+            ),
+        ] {
+            let runner = FakeGhRunner::default();
+            let backend = GitHubGhBackend::with_runner(None, runner);
+            backend
+                .list_pull_requests(PullRequestListQuery::first_page_with_scope(
+                    repo(),
+                    1,
+                    scope,
+                ))
+                .unwrap();
+
+            let calls = backend.runner.calls.lock().unwrap();
+            assert_eq!(
+                calls[0],
+                vec![
+                    "pr",
+                    "list",
+                    "--repo",
+                    "agavra/tuicr",
+                    "--state",
+                    "open",
+                    "--limit",
+                    "2",
+                    "--json",
+                    PR_LIST_JSON_FIELDS,
+                    "--search",
+                    search,
+                ],
+                "scope={scope:?}"
+            );
+        }
     }
 
     #[test]
@@ -3179,36 +3159,43 @@ Match host github-work
     }
 
     #[test]
-    fn should_map_permission_failure_to_pull_request_write_message() {
-        // given — a runner that fails with a 403-style stderr
-        let runner = FakeGhRunner::default();
-        *runner.stdin_error.lock().unwrap() = Some(GhCommandError::Failed {
-            status: Some(1),
-            stderr: "HTTP 403: Resource not accessible by integration".to_string(),
-        });
-        let backend = GitHubGhBackend::with_runner(Some(repo()), runner);
-        let details = backend
-            .get_pull_request(parse_pull_request_target("125").unwrap())
-            .unwrap();
-        // when
-        let err = backend
-            .create_review(
-                &details,
-                CreateReviewRequest {
-                    event: SubmitEvent::Comment,
-                    commit_id: "sha",
-                    base_commit_id: None,
-                    body: "",
-                    comments: &[],
-                },
-            )
-            .unwrap_err();
-        // then
-        let msg = err.to_string();
-        assert!(
-            msg.contains("pull request write permission"),
-            "got: {msg:?}"
-        );
+    fn should_map_write_permission_failures_during_create_review() {
+        // given — three distinct stderr strings (integration 403, must-have write, PAT 403)
+        // that all mean the token lacks pull request write permission
+        for stderr in [
+            "HTTP 403: Resource not accessible by integration",
+            "must have pull request write permission",
+            "HTTP 403: Resource not accessible by personal access token",
+        ] {
+            let runner = FakeGhRunner::default();
+            *runner.stdin_error.lock().unwrap() = Some(GhCommandError::Failed {
+                status: Some(1),
+                stderr: stderr.to_string(),
+            });
+            let backend = GitHubGhBackend::with_runner(Some(repo()), runner);
+            let details = backend
+                .get_pull_request(parse_pull_request_target("125").unwrap())
+                .unwrap();
+            // when
+            let err = backend
+                .create_review(
+                    &details,
+                    CreateReviewRequest {
+                        event: SubmitEvent::Comment,
+                        commit_id: "sha",
+                        base_commit_id: None,
+                        body: "",
+                        comments: &[],
+                    },
+                )
+                .unwrap_err();
+            // then
+            let msg = err.to_string();
+            assert!(
+                msg.contains("pull request write permission"),
+                "stderr={stderr:?}, got: {msg:?}"
+            );
+        }
     }
 
     #[test]
@@ -3294,35 +3281,6 @@ Match host github-work
     }
 
     #[test]
-    fn should_recognize_must_have_pull_request_write_as_permission_failure() {
-        // given
-        let runner = FakeGhRunner::default();
-        *runner.stdin_error.lock().unwrap() = Some(GhCommandError::Failed {
-            status: Some(1),
-            stderr: "must have pull request write permission".to_string(),
-        });
-        let backend = GitHubGhBackend::with_runner(Some(repo()), runner);
-        let details = backend
-            .get_pull_request(parse_pull_request_target("125").unwrap())
-            .unwrap();
-        // when
-        let err = backend
-            .create_review(
-                &details,
-                CreateReviewRequest {
-                    event: SubmitEvent::Comment,
-                    commit_id: "sha",
-                    base_commit_id: None,
-                    body: "",
-                    comments: &[],
-                },
-            )
-            .unwrap_err();
-        // then
-        assert!(err.to_string().contains("pull request write permission"));
-    }
-
-    #[test]
     fn should_preserve_stderr_for_non_permission_403_during_create_review() {
         // given — a 403 that is NOT a missing write permission (e.g., secondary rate limit)
         let runner = FakeGhRunner::default();
@@ -3357,35 +3315,6 @@ Match host github-work
             !msg.contains("pull request write permission"),
             "non-permission 403 must not be reported as missing write permission, got: {msg:?}"
         );
-    }
-
-    #[test]
-    fn should_recognize_pat_permission_failure_during_create_review() {
-        // given — fine-grained PAT lacking write permission
-        let runner = FakeGhRunner::default();
-        *runner.stdin_error.lock().unwrap() = Some(GhCommandError::Failed {
-            status: Some(1),
-            stderr: "HTTP 403: Resource not accessible by personal access token".to_string(),
-        });
-        let backend = GitHubGhBackend::with_runner(Some(repo()), runner);
-        let details = backend
-            .get_pull_request(parse_pull_request_target("125").unwrap())
-            .unwrap();
-        // when
-        let err = backend
-            .create_review(
-                &details,
-                CreateReviewRequest {
-                    event: SubmitEvent::Comment,
-                    commit_id: "sha",
-                    base_commit_id: None,
-                    body: "",
-                    comments: &[],
-                },
-            )
-            .unwrap_err();
-        // then
-        assert!(err.to_string().contains("pull request write permission"));
     }
 
     #[test]
@@ -3491,42 +3420,24 @@ Match host github-work
     }
 
     #[test]
-    fn should_run_gh_pr_ready_when_marking_ready() {
-        // given
-        let backend = GitHubGhBackend::with_runner(Some(repo()), DraftStateRunner::default());
-        // when
-        backend
-            .set_draft_state(&draft_details(repo()), false)
-            .unwrap();
-        // then
-        let calls = backend.runner.calls.lock().unwrap();
-        assert_eq!(
-            *calls,
-            vec![strings(&["pr", "ready", "125", "--repo", "agavra/tuicr"])]
-        );
-    }
-
-    #[test]
-    fn should_pass_undo_when_converting_to_draft() {
-        // given
-        let backend = GitHubGhBackend::with_runner(Some(repo()), DraftStateRunner::default());
-        // when
-        backend
-            .set_draft_state(&draft_details(repo()), true)
-            .unwrap();
-        // then
-        let calls = backend.runner.calls.lock().unwrap();
-        assert_eq!(
-            *calls,
-            vec![strings(&[
-                "pr",
-                "ready",
-                "125",
-                "--repo",
-                "agavra/tuicr",
-                "--undo"
-            ])]
-        );
+    fn should_run_gh_pr_ready_for_each_draft_transition() {
+        for (draft, expected) in [
+            (
+                false,
+                strings(&["pr", "ready", "125", "--repo", "agavra/tuicr"]),
+            ),
+            (
+                true,
+                strings(&["pr", "ready", "125", "--repo", "agavra/tuicr", "--undo"]),
+            ),
+        ] {
+            let backend = GitHubGhBackend::with_runner(Some(repo()), DraftStateRunner::default());
+            backend
+                .set_draft_state(&draft_details(repo()), draft)
+                .unwrap();
+            let calls = backend.runner.calls.lock().unwrap();
+            assert_eq!(*calls, vec![expected], "draft={draft}");
+        }
     }
 
     #[test]

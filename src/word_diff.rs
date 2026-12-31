@@ -261,13 +261,13 @@ mod tests {
     }
 
     #[test]
-    fn should_skip_lines_that_were_rewritten() {
-        assert_eq!(changed_ranges("fn alpha() {}", "let x = 42;"), None);
-    }
-
-    #[test]
-    fn should_skip_identical_lines() {
-        assert_eq!(changed_ranges("same", "same"), None);
+    fn should_skip_lines_without_shared_ranges() {
+        for (label, old, new) in [
+            ("rewritten", "fn alpha() {}", "let x = 42;"),
+            ("identical", "same", "same"),
+        ] {
+            assert_eq!(changed_ranges(old, new), None, "{label}");
+        }
     }
 
     #[test]
@@ -374,35 +374,33 @@ mod tests {
     }
 
     #[test]
-    fn should_not_split_vs16_emoji_grapheme_clusters() {
-        let old = "status: \u{2764}\u{fe0f} ok";
-        let new = "status: \u{26a0}\u{fe0f} ok";
-
-        let (old_r, new_r) = changed_ranges(old, new).expect("similar lines");
-
-        assert_eq!(slices(old, &old_r), ["\u{2764}\u{fe0f}"]);
-        assert_eq!(slices(new, &new_r), ["\u{26a0}\u{fe0f}"]);
-    }
-
-    #[test]
-    fn should_not_split_zwj_emoji_grapheme_clusters() {
-        let old = "dev: \u{1f468}\u{200d}\u{1f4bb} ready";
-        let new = "dev: \u{1f469}\u{200d}\u{1f4bb} ready";
-
-        let (old_r, new_r) = changed_ranges(old, new).expect("similar lines");
-
-        assert_eq!(slices(old, &old_r), ["\u{1f468}\u{200d}\u{1f4bb}"]);
-        assert_eq!(slices(new, &new_r), ["\u{1f469}\u{200d}\u{1f4bb}"]);
-    }
-
-    #[test]
-    fn should_not_split_nfd_combining_grapheme_clusters() {
-        let old = "prefix e\u{0301} suffix";
-        let new = "prefix a\u{0301} suffix";
-
-        let (old_r, new_r) = changed_ranges(old, new).expect("similar lines");
-
-        assert_eq!(slices(old, &old_r), ["e\u{0301}"]);
-        assert_eq!(slices(new, &new_r), ["a\u{0301}"]);
+    fn should_not_split_grapheme_clusters() {
+        for (label, old, new, old_slice, new_slice) in [
+            (
+                "vs16_emoji",
+                "status: \u{2764}\u{fe0f} ok",
+                "status: \u{26a0}\u{fe0f} ok",
+                "\u{2764}\u{fe0f}",
+                "\u{26a0}\u{fe0f}",
+            ),
+            (
+                "zwj_emoji",
+                "dev: \u{1f468}\u{200d}\u{1f4bb} ready",
+                "dev: \u{1f469}\u{200d}\u{1f4bb} ready",
+                "\u{1f468}\u{200d}\u{1f4bb}",
+                "\u{1f469}\u{200d}\u{1f4bb}",
+            ),
+            (
+                "nfd_combining",
+                "prefix e\u{0301} suffix",
+                "prefix a\u{0301} suffix",
+                "e\u{0301}",
+                "a\u{0301}",
+            ),
+        ] {
+            let (old_r, new_r) = changed_ranges(old, new).expect("similar lines");
+            assert_eq!(slices(old, &old_r), [old_slice], "{label}");
+            assert_eq!(slices(new, &new_r), [new_slice], "{label}");
+        }
     }
 }

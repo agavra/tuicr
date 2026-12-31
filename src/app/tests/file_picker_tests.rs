@@ -211,38 +211,25 @@ fn file_picker_filter_is_case_sensitive_when_typed_uppercase() {
 }
 
 /// `filtered_indices` returns character offsets into each matching path so
-/// the renderer can highlight matched segments.
+/// the renderer can highlight matched segments — including long paths that
+/// the renderer would truncate.
 #[test]
 fn file_picker_filter_returns_match_positions() {
-    let mut app = app_with(&["src/main.rs", "README.md"]);
-    app.enter_file_picker_mode();
+    for (selected, pattern, expected_positions) in [
+        ("src/main.rs", "main", vec![4, 5, 6, 7]),
+        ("src/app/tree.rs", "tree", vec![8, 9, 10, 11]),
+    ] {
+        let mut app = app_with(&[selected, "README.md"]);
+        app.enter_file_picker_mode();
 
-    type_filter(&mut app, "main");
+        type_filter(&mut app, pattern);
 
-    let filtered = app.file_picker.filtered_indices();
-    assert_eq!(filtered.len(), 1);
-    let (idx, positions) = &filtered[0];
-    assert_eq!(*idx, index_of(&app, "src/main.rs"));
-    // `main` matches at character offsets 4,5,6,7 in "src/main.rs"
-    assert_eq!(positions, &vec![4, 5, 6, 7]);
-}
-
-/// Match positions are reported for a long path that the renderer would
-/// truncate.
-#[test]
-fn file_picker_filter_match_positions_for_long_path() {
-    let long = "src/app/tree.rs";
-    let mut app = app_with(&[long, "README.md"]);
-    app.enter_file_picker_mode();
-
-    type_filter(&mut app, "tree");
-
-    let filtered = app.file_picker.filtered_indices();
-    assert_eq!(filtered.len(), 1);
-    let (idx, positions) = &filtered[0];
-    assert_eq!(*idx, index_of(&app, long));
-    // `tree` matches at character offsets 8,9,10,11 in "src/app/tree.rs"
-    assert_eq!(positions, &vec![8, 9, 10, 11]);
+        let filtered = app.file_picker.filtered_indices();
+        assert_eq!(filtered.len(), 1, "selected={selected}");
+        let (idx, positions) = &filtered[0];
+        assert_eq!(*idx, index_of(&app, selected), "selected={selected}");
+        assert_eq!(positions, &expected_positions, "selected={selected}");
+    }
 }
 
 /// `Ctrl-w` deletes the previous word in the filter draft.
@@ -617,22 +604,16 @@ fn should_not_report_filtering_once_the_mode_is_forced_back_to_normal() {
 
 #[test]
 fn should_paste_into_the_filter_draft_as_one_line() {
-    let mut app = app_with(&["src/main.rs", "README.md"]);
-    app.enter_file_picker_mode();
-    handle_file_picker_action(&mut app, Action::EnterSearchMode);
+    for (label, payload) in [
+        ("LF_only", "READ\nME"),
+        ("mixed_CRLF_and_bare_CR", "RE\r\nAD\rME"),
+    ] {
+        let mut app = app_with(&["src/main.rs", "README.md"]);
+        app.enter_file_picker_mode();
+        handle_file_picker_action(&mut app, Action::EnterSearchMode);
 
-    crate::handler::handle_paste(&mut app, "READ\nME".into());
+        crate::handler::handle_paste(&mut app, payload.into());
 
-    assert_eq!(app.file_picker.draft.as_deref(), Some("README"));
-}
-
-#[test]
-fn should_drop_carriage_returns_when_pasting_into_the_filter_draft() {
-    let mut app = app_with(&["src/main.rs", "README.md"]);
-    app.enter_file_picker_mode();
-    handle_file_picker_action(&mut app, Action::EnterSearchMode);
-
-    crate::handler::handle_paste(&mut app, "RE\r\nAD\rME".into());
-
-    assert_eq!(app.file_picker.draft.as_deref(), Some("README"));
+        assert_eq!(app.file_picker.draft.as_deref(), Some("README"), "{label}");
+    }
 }

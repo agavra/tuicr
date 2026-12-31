@@ -30,32 +30,27 @@ fn press(app: &mut App, key: KeyEvent) {
 }
 
 #[test]
-fn should_kill_to_the_end_of_the_line_on_ctrl_k() {
-    let mut app = comment("keep drop\nnext", 4);
+fn should_kill_to_end_of_line_or_join_next_line_on_ctrl_k() {
+    for (label, text, cursor, expected_buf, expected_cursor) in [
+        ("midline_kill", "keep drop\nnext", 4, "keep\nnext", Some(4)),
+        (
+            "end_of_line_joins_next",
+            "keep\nnext",
+            4,
+            "keepnext",
+            Some(4),
+        ),
+        ("end_of_comment_no_op", "keep", 4, "keep", None),
+    ] {
+        let mut app = comment(text, cursor);
 
-    press(&mut app, ctrl('k'));
+        press(&mut app, ctrl('k'));
 
-    assert_eq!(app.comment_buffer, "keep\nnext");
-    assert_eq!(app.comment_cursor, 4);
-}
-
-#[test]
-fn should_join_the_next_line_on_ctrl_k_at_the_end_of_a_line() {
-    let mut app = comment("keep\nnext", 4);
-
-    press(&mut app, ctrl('k'));
-
-    assert_eq!(app.comment_buffer, "keepnext");
-    assert_eq!(app.comment_cursor, 4);
-}
-
-#[test]
-fn should_do_nothing_on_ctrl_k_at_the_end_of_the_comment() {
-    let mut app = comment("keep", 4);
-
-    press(&mut app, ctrl('k'));
-
-    assert_eq!(app.comment_buffer, "keep");
+        assert_eq!(app.comment_buffer, expected_buf, "{label}");
+        if let Some(c) = expected_cursor {
+            assert_eq!(app.comment_cursor, c, "{label}");
+        }
+    }
 }
 
 #[test]
@@ -125,31 +120,23 @@ fn should_delete_the_previous_character_on_ctrl_h() {
 }
 
 #[test]
-fn should_kill_to_the_start_of_the_line_on_ctrl_u() {
-    let mut app = comment("first\ndrop me", 11);
+fn should_kill_to_start_of_line_or_join_previous_line_on_ctrl_u() {
+    for (label, text, cursor, expected_buf, expected_cursor) in [
+        ("midline_kill", "first\ndrop me", 11, "first\nme", 6),
+        (
+            "start_of_line_joins_previous",
+            "first\nnext",
+            6,
+            "firstnext",
+            5,
+        ),
+        ("start_of_comment_no_op", "keep", 0, "keep", 0),
+    ] {
+        let mut app = comment(text, cursor);
 
-    press(&mut app, ctrl('u'));
+        press(&mut app, ctrl('u'));
 
-    assert_eq!(app.comment_buffer, "first\nme");
-    assert_eq!(app.comment_cursor, 6);
-}
-
-#[test]
-fn should_join_the_previous_line_on_ctrl_u_at_the_start_of_a_line() {
-    let mut app = comment("first\nnext", 6);
-
-    press(&mut app, ctrl('u'));
-
-    assert_eq!(app.comment_buffer, "firstnext");
-    assert_eq!(app.comment_cursor, 5);
-}
-
-#[test]
-fn should_do_nothing_on_ctrl_u_at_the_start_of_the_comment() {
-    let mut app = comment("keep", 0);
-
-    press(&mut app, ctrl('u'));
-
-    assert_eq!(app.comment_buffer, "keep");
-    assert_eq!(app.comment_cursor, 0);
+        assert_eq!(app.comment_buffer, expected_buf, "{label}");
+        assert_eq!(app.comment_cursor, expected_cursor, "{label}");
+    }
 }

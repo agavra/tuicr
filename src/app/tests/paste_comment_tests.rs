@@ -105,37 +105,44 @@ fn should_open_the_vim_comment_box_in_insert_mode_with_the_pasted_text() {
 }
 
 #[test]
-fn should_ignore_a_paste_with_no_diff_line_under_the_cursor() {
-    let mut app = app_on_line_3();
-    // Row 0 is the file header, which `c` refuses as well.
-    app.diff_state.cursor_line = 0;
-    assert_eq!(app.get_line_at_cursor(), None);
+fn should_ignore_a_paste_that_cannot_land() {
+    enum Row {
+        /// Row 0 is the file header, which `c` refuses as well.
+        HeaderUnderCursor,
+        BlankPaste,
+        FileListFocused,
+    }
+    for row in [
+        Row::HeaderUnderCursor,
+        Row::BlankPaste,
+        Row::FileListFocused,
+    ] {
+        let mut app = app_on_line_3();
+        let (payload, check_empty_buffer, check_header_precondition) = match row {
+            Row::HeaderUnderCursor => {
+                app.diff_state.cursor_line = 0;
+                ("lost".to_string(), true, true)
+            }
+            Row::BlankPaste => (" \n".to_string(), false, false),
+            Row::FileListFocused => {
+                app.focused_panel = FocusedPanel::FileList;
+                ("not here".to_string(), true, false)
+            }
+        };
+        if check_header_precondition {
+            assert_eq!(app.get_line_at_cursor(), None);
+        }
 
-    handle_paste(&mut app, "lost".to_string());
+        handle_paste(&mut app, payload);
 
-    assert_eq!(app.input_mode, InputMode::Normal);
-    assert!(app.comment_buffer.is_empty());
-    assert!(!app.session.has_comments());
-}
-
-#[test]
-fn should_ignore_a_blank_paste() {
-    let mut app = app_on_line_3();
-
-    handle_paste(&mut app, " \n".to_string());
-
-    assert_eq!(app.input_mode, InputMode::Normal);
-}
-
-#[test]
-fn should_ignore_a_paste_while_the_file_list_is_focused() {
-    let mut app = app_on_line_3();
-    app.focused_panel = FocusedPanel::FileList;
-
-    handle_paste(&mut app, "not here".to_string());
-
-    assert_eq!(app.input_mode, InputMode::Normal);
-    assert!(app.comment_buffer.is_empty());
+        assert_eq!(app.input_mode, InputMode::Normal);
+        if check_empty_buffer {
+            assert!(app.comment_buffer.is_empty());
+        }
+        if check_header_precondition {
+            assert!(!app.session.has_comments());
+        }
+    }
 }
 
 #[test]

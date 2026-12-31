@@ -424,39 +424,48 @@ mod tests {
     }
 
     #[test]
-    fn should_mark_completed_pr_merged_and_read_only() {
-        let json = r#"{
-            "pullRequestId": 7,
-            "title": "Done",
-            "status": "completed",
-            "sourceRefName": "refs/heads/feature",
-            "targetRefName": "refs/heads/main",
-            "closedDate": "2026-02-02T00:00:00Z"
-        }"#;
-        let pr: AzPullRequest = serde_json::from_str(json).unwrap();
-        let details = pr.into_details(&azure_repo());
-        assert_eq!(details.state, "MERGED");
-        assert!(details.merged_at.is_some());
-        assert!(!details.closed);
-        assert!(details.is_read_only());
-    }
-
-    #[test]
-    fn should_mark_abandoned_pr_closed_and_read_only() {
-        let json = r#"{
-            "pullRequestId": 8,
-            "title": "Nope",
-            "status": "abandoned",
-            "sourceRefName": "refs/heads/feature",
-            "targetRefName": "refs/heads/main",
-            "closedDate": "2026-02-02T00:00:00Z"
-        }"#;
-        let pr: AzPullRequest = serde_json::from_str(json).unwrap();
-        let details = pr.into_details(&azure_repo());
-        assert_eq!(details.state, "CLOSED");
-        assert!(details.closed);
-        assert!(details.merged_at.is_none());
-        assert!(details.is_read_only());
+    fn should_mark_closed_prs_read_only() {
+        for (name, json, expected_state, closed, has_merged_at) in [
+            (
+                "completed",
+                r#"{
+                    "pullRequestId": 7,
+                    "title": "Done",
+                    "status": "completed",
+                    "sourceRefName": "refs/heads/feature",
+                    "targetRefName": "refs/heads/main",
+                    "closedDate": "2026-02-02T00:00:00Z"
+                }"#,
+                "MERGED",
+                false,
+                true,
+            ),
+            (
+                "abandoned",
+                r#"{
+                    "pullRequestId": 8,
+                    "title": "Nope",
+                    "status": "abandoned",
+                    "sourceRefName": "refs/heads/feature",
+                    "targetRefName": "refs/heads/main",
+                    "closedDate": "2026-02-02T00:00:00Z"
+                }"#,
+                "CLOSED",
+                true,
+                false,
+            ),
+        ] {
+            let pr: AzPullRequest = serde_json::from_str(json).unwrap();
+            let details = pr.into_details(&azure_repo());
+            assert_eq!(details.state, expected_state, "case={name}");
+            assert_eq!(details.closed, closed, "case={name}");
+            assert_eq!(
+                details.merged_at.is_some(),
+                has_merged_at,
+                "case={name}: merged_at"
+            );
+            assert!(details.is_read_only(), "case={name}: should be read only");
+        }
     }
 
     #[test]

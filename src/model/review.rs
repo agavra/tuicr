@@ -1103,49 +1103,63 @@ mod tests {
     }
 
     #[test]
-    fn should_keep_reviewed_when_hash_unchanged() {
-        let mut session = test_session();
-        let path = PathBuf::from("stable.rs");
-        session.add_file(path.clone(), FileStatus::Modified, 100);
-        session.get_file_mut(&path).unwrap().mark_reviewed();
+    fn add_file_hash_transitions() {
+        // (label, path, first_hash, mark_first, second_hash, expect_invalidated, expect_reviewed_after)
+        for (label, path_str, hash1, mark, hash2, expect_invalidated, expect_reviewed) in [
+            (
+                "keep_reviewed_when_hash_unchanged",
+                "stable.rs",
+                100u64,
+                true,
+                100u64,
+                false,
+                true,
+            ),
+            (
+                "reset_reviewed_when_hash_changes",
+                "changed.rs",
+                100,
+                true,
+                200,
+                true,
+                false,
+            ),
+            (
+                "unreviewed_file_with_changed_hash_not_invalidated",
+                "pending.rs",
+                100,
+                false,
+                200,
+                false,
+                false,
+            ),
+            (
+                "update_hash_even_when_not_reviewed",
+                "evolving.rs",
+                100,
+                false,
+                200,
+                false,
+                false,
+            ),
+        ] {
+            let mut session = test_session();
+            let path = PathBuf::from(path_str);
+            session.add_file(path.clone(), FileStatus::Modified, hash1);
+            if mark {
+                session.get_file_mut(&path).unwrap().mark_reviewed();
+            }
 
-        let invalidated = session.add_file(path.clone(), FileStatus::Modified, 100);
-        assert!(!invalidated);
-        assert!(session.is_file_reviewed(&path));
-    }
-
-    #[test]
-    fn should_reset_reviewed_when_hash_changes() {
-        let mut session = test_session();
-        let path = PathBuf::from("changed.rs");
-        session.add_file(path.clone(), FileStatus::Modified, 100);
-        session.get_file_mut(&path).unwrap().mark_reviewed();
-
-        let invalidated = session.add_file(path.clone(), FileStatus::Modified, 200);
-        assert!(invalidated);
-        assert!(!session.is_file_reviewed(&path));
-    }
-
-    #[test]
-    fn should_not_report_invalidated_for_unreviewed_file_with_changed_hash() {
-        let mut session = test_session();
-        let path = PathBuf::from("pending.rs");
-        session.add_file(path.clone(), FileStatus::Modified, 100);
-
-        let invalidated = session.add_file(path.clone(), FileStatus::Modified, 200);
-        assert!(!invalidated);
-        assert!(!session.is_file_reviewed(&path));
-    }
-
-    #[test]
-    fn should_update_hash_even_when_not_reviewed() {
-        let mut session = test_session();
-        let path = PathBuf::from("evolving.rs");
-        session.add_file(path.clone(), FileStatus::Modified, 100);
-        session.add_file(path.clone(), FileStatus::Modified, 200);
-
-        let file = session.files.get(&path).unwrap();
-        assert_eq!(file.content_hash, Some(200));
+            let invalidated = session.add_file(path.clone(), FileStatus::Modified, hash2);
+            assert_eq!(invalidated, expect_invalidated, "{label}: invalidated");
+            assert_eq!(
+                session.is_file_reviewed(&path),
+                expect_reviewed,
+                "{label}: reviewed"
+            );
+            let file = session.files.get(&path).unwrap();
+            assert_eq!(file.content_hash, Some(hash2), "{label}: stored hash");
+        }
     }
 
     /// Snapshot of a session JSON produced before PR 3 landed. New fields
@@ -1292,13 +1306,14 @@ mod tests {
     }
 
     #[test]
-    fn should_default_pr_description_reviewed_to_false_for_legacy_session() {
-        // given a session JSON saved before pr_description_reviewed existed
-        // when
+    fn should_default_added_fields_to_sensible_values_for_legacy_session() {
+        // Guards both pr_description_reviewed (added in PR 3 era) and
+        // commit_selection_range: a legacy session JSON parses and each new
+        // field takes its documented default.
         let session: ReviewSession =
             serde_json::from_str(LEGACY_SESSION_JSON).expect("legacy session should parse");
-        // then
         assert!(!session.pr_description_reviewed);
+        assert_eq!(session.commit_selection_range, None);
     }
 
     #[test]
@@ -1339,16 +1354,6 @@ mod tests {
             "the description is not a file"
         );
         assert!(!session.pr_description_reviewed);
-    }
-
-    #[test]
-    fn should_default_commit_selection_range_to_none_for_legacy_session() {
-        // given a session JSON saved before commit_selection_range existed
-        // when
-        let session: ReviewSession =
-            serde_json::from_str(LEGACY_SESSION_JSON).expect("legacy session should parse");
-        // then
-        assert_eq!(session.commit_selection_range, None);
     }
 
     #[test]

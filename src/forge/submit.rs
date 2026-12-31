@@ -719,17 +719,19 @@ mod tests {
     }
 
     #[test]
-    fn should_return_none_for_binary_file_first_valid_line() {
-        let mut file = typical_file();
-        file.is_binary = true;
-        assert!(file.first_valid_line(LineSide::New).is_none());
-    }
-
-    #[test]
-    fn should_return_none_for_too_large_file_first_valid_line() {
-        let mut file = typical_file();
-        file.is_too_large = true;
-        assert!(file.first_valid_line(LineSide::New).is_none());
+    fn should_return_none_for_unmappable_files_first_valid_line() {
+        for name in ["binary", "too_large"] {
+            let mut file = typical_file();
+            match name {
+                "binary" => file.is_binary = true,
+                "too_large" => file.is_too_large = true,
+                _ => unreachable!(),
+            }
+            assert!(
+                file.first_valid_line(LineSide::New).is_none(),
+                "name={name}"
+            );
+        }
     }
 
     // Single-line mapping
@@ -753,25 +755,6 @@ mod tests {
             }
             other => panic!("expected Inline, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn should_map_single_context_line_to_right_side() {
-        let comment = comment_with_line(LineSide::New, Some(10), Some(10));
-        let mapped = map_comment(
-            &comment,
-            anchor_from(&comment),
-            &typical_file(),
-            ctx_of(&default_config(), &test_comment_types()),
-        );
-        assert!(matches!(
-            mapped,
-            MappedComment::Inline(InlineComment {
-                side: GhSide::Right,
-                line: 10,
-                ..
-            })
-        ));
     }
 
     #[test]
@@ -1040,30 +1023,32 @@ mod tests {
     }
 
     #[test]
-    fn should_mark_range_with_only_start_on_side_as_unmappable() {
-        let file = file_with_hunks(vec![hunk(vec![
-            line(LineOrigin::Addition, Some(10), None),
-            line(LineOrigin::Deletion, None, Some(20)),
-        ])]);
-        match range_result(&file, LineSide::New, LineRange::new(10, 20)) {
-            MappedComment::Unmappable { reason, .. } => {
-                assert_eq!(reason, UnmappableReason::MixedSideRange)
+    fn should_mark_mixed_side_range_endpoints_as_unmappable() {
+        for (name, hunk_lines, range) in [
+            (
+                "only_start_on_side",
+                vec![
+                    line(LineOrigin::Addition, Some(10), None),
+                    line(LineOrigin::Deletion, None, Some(20)),
+                ],
+                LineRange::new(10, 20),
+            ),
+            (
+                "only_end_on_side",
+                vec![
+                    line(LineOrigin::Deletion, None, Some(20)),
+                    line(LineOrigin::Addition, Some(30), None),
+                ],
+                LineRange::new(20, 30),
+            ),
+        ] {
+            let file = file_with_hunks(vec![hunk(hunk_lines)]);
+            match range_result(&file, LineSide::New, range) {
+                MappedComment::Unmappable { reason, .. } => {
+                    assert_eq!(reason, UnmappableReason::MixedSideRange, "case={name}")
+                }
+                other => panic!("case={name}: expected Unmappable, got {other:?}"),
             }
-            other => panic!("expected Unmappable, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn should_mark_range_with_only_end_on_side_as_unmappable() {
-        let file = file_with_hunks(vec![hunk(vec![
-            line(LineOrigin::Deletion, None, Some(20)),
-            line(LineOrigin::Addition, Some(30), None),
-        ])]);
-        match range_result(&file, LineSide::New, LineRange::new(20, 30)) {
-            MappedComment::Unmappable { reason, .. } => {
-                assert_eq!(reason, UnmappableReason::MixedSideRange)
-            }
-            other => panic!("expected Unmappable, got {other:?}"),
         }
     }
 

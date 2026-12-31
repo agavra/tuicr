@@ -3275,24 +3275,24 @@ mod tests {
     }
 
     #[test]
-    fn should_parse_gitlab_https_remote_url() {
-        let repo = parse_gitlab_remote_url("https://gitlab.com/owner/repo.git").unwrap();
-        assert_eq!(repo, ForgeRepository::gitlab("gitlab.com", "owner", "repo"));
-    }
-
-    #[test]
-    fn should_parse_gitlab_ssh_remote_url() {
-        let repo = parse_gitlab_remote_url("git@gitlab.com:owner/repo.git").unwrap();
-        assert_eq!(repo, ForgeRepository::gitlab("gitlab.com", "owner", "repo"));
-    }
-
-    #[test]
-    fn should_parse_gitlab_self_hosted_https() {
-        let repo = parse_gitlab_remote_url("https://gitlab.example.com/owner/repo.git").unwrap();
-        assert_eq!(
-            repo,
-            ForgeRepository::gitlab("gitlab.example.com", "owner", "repo")
-        );
+    fn should_parse_gitlab_remote_url_forms() {
+        for (url, expected) in [
+            (
+                "https://gitlab.com/owner/repo.git",
+                ForgeRepository::gitlab("gitlab.com", "owner", "repo"),
+            ),
+            (
+                "git@gitlab.com:owner/repo.git",
+                ForgeRepository::gitlab("gitlab.com", "owner", "repo"),
+            ),
+            (
+                "https://gitlab.example.com/owner/repo.git",
+                ForgeRepository::gitlab("gitlab.example.com", "owner", "repo"),
+            ),
+        ] {
+            let repo = parse_gitlab_remote_url(url).unwrap();
+            assert_eq!(repo, expected, "url={url}");
+        }
     }
 
     #[test]
@@ -3321,34 +3321,34 @@ mod tests {
     }
 
     #[test]
-    fn repo_arg_uses_full_url_for_non_default_host() {
-        let repo = ForgeRepository::gitlab("git.example.com", "group/team", "project");
-        assert_eq!(
-            GitLabGlabBackend::<SystemGlabRunner>::repo_arg(&repo),
-            "https://git.example.com/group/team/project"
-        );
-    }
-
-    #[test]
-    fn repo_arg_keeps_the_install_subfolder_in_the_browse_url() {
-        // `owner` carries a relative-URL install's subfolder on purpose, and
-        // `glab` strips its configured subfolder when it parses a `--repo`
-        // URL, so this full clone-style URL resolves correctly. Only the API
-        // project id has to drop it.
-        let repo = ForgeRepository::gitlab("git.example.com", "gitlab/group", "project");
-        assert_eq!(
-            GitLabGlabBackend::<SystemGlabRunner>::repo_arg(&repo),
-            "https://git.example.com/gitlab/group/project"
-        );
-    }
-
-    #[test]
-    fn repo_arg_uses_slug_for_default_host() {
-        let repo = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
-        assert_eq!(
-            GitLabGlabBackend::<SystemGlabRunner>::repo_arg(&repo),
-            "owner/repo"
-        );
+    fn repo_arg_routes_by_host_kind() {
+        // Covers: non-default host, relative-URL install subfolder (owner carries a
+        // `gitlab/group` on purpose — `glab` strips its configured subfolder when
+        // parsing a `--repo` URL so this full clone-style URL resolves correctly;
+        // only the API project id has to drop it), and the default-host slug.
+        for (name, repo, expected) in [
+            (
+                "non_default_host",
+                ForgeRepository::gitlab("git.example.com", "group/team", "project"),
+                "https://git.example.com/group/team/project",
+            ),
+            (
+                "install_subfolder_in_browse_url",
+                ForgeRepository::gitlab("git.example.com", "gitlab/group", "project"),
+                "https://git.example.com/gitlab/group/project",
+            ),
+            (
+                "default_host_slug",
+                ForgeRepository::gitlab("gitlab.com", "owner", "repo"),
+                "owner/repo",
+            ),
+        ] {
+            assert_eq!(
+                GitLabGlabBackend::<SystemGlabRunner>::repo_arg(&repo),
+                expected,
+                "case={name}"
+            );
+        }
     }
 
     #[test]
@@ -3778,24 +3778,18 @@ mod tests {
     }
 
     #[test]
-    fn should_run_glab_mr_update_ready_when_marking_ready() {
-        let args = draft_state_args(
-            ForgeRepository::gitlab("gitlab.com", "owner", "repo"),
-            false,
-        );
-        assert_eq!(
-            args,
-            ["mr", "update", "42", "--ready", "--repo", "owner/repo"].map(String::from)
-        );
-    }
-
-    #[test]
-    fn should_run_glab_mr_update_draft_when_converting_to_draft() {
-        let args = draft_state_args(ForgeRepository::gitlab("gitlab.com", "owner", "repo"), true);
-        assert_eq!(
-            args,
-            ["mr", "update", "42", "--draft", "--repo", "owner/repo"].map(String::from)
-        );
+    fn should_run_glab_mr_update_for_each_draft_transition() {
+        for (draft, flag) in [(false, "--ready"), (true, "--draft")] {
+            let args = draft_state_args(
+                ForgeRepository::gitlab("gitlab.com", "owner", "repo"),
+                draft,
+            );
+            assert_eq!(
+                args,
+                ["mr", "update", "42", flag, "--repo", "owner/repo"].map(String::from),
+                "draft={draft}"
+            );
+        }
     }
 
     #[test]

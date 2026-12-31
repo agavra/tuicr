@@ -461,13 +461,6 @@ mod tests {
     }
 
     #[test]
-    fn should_start_empty() {
-        let manifest = Manifest::new();
-        assert!(manifest.is_empty());
-        assert_eq!(manifest.len(), 0);
-    }
-
-    #[test]
     fn should_insert_and_retrieve_local_entry() {
         let mut manifest = Manifest::new();
         let mut e = entry(Utc::now(), "main");

@@ -977,23 +977,29 @@ mod tests {
     }
 
     #[test]
-    fn should_wrap_error_when_only_the_body_was_posted() {
-        let receipts = SubmitReceipts {
-            body_posted: true,
-            comment_ids: Vec::new(),
-        };
-        let err = receipts.into_error(TuicrError::Forge("x".to_string()));
-        assert!(matches!(err, TuicrError::PartialSubmit { .. }), "{err:?}");
-    }
-
-    #[test]
-    fn should_wrap_error_when_only_comments_were_posted() {
-        let receipts = SubmitReceipts {
-            body_posted: false,
-            comment_ids: vec!["c".to_string()],
-        };
-        let err = receipts.into_error(TuicrError::Forge("x".to_string()));
-        assert!(matches!(err, TuicrError::PartialSubmit { .. }), "{err:?}");
+    fn should_wrap_error_when_some_receipts_were_posted() {
+        for (name, receipts) in [
+            (
+                "only_body",
+                SubmitReceipts {
+                    body_posted: true,
+                    comment_ids: Vec::new(),
+                },
+            ),
+            (
+                "only_comments",
+                SubmitReceipts {
+                    body_posted: false,
+                    comment_ids: vec!["c".to_string()],
+                },
+            ),
+        ] {
+            let err = receipts.into_error(TuicrError::Forge("x".to_string()));
+            assert!(
+                matches!(err, TuicrError::PartialSubmit { .. }),
+                "case={name}: {err:?}"
+            );
+        }
     }
 
     use super::*;

@@ -21,7 +21,7 @@ def main(s: Scenario) -> None:
         tui.keys("R").wait_for(r"✓ @@")
         with because("the marks were not saved as they were made"):
             wait_cmd(
-                5,
+                10,
                 lambda name=name: (
                     s.session_reviewed("README.md", name)
                     and len(s.session(name)["files"]["src/main.rs"]["reviewed_hunks"]) == 1

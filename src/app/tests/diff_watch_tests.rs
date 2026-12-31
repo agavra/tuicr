@@ -1123,50 +1123,63 @@ fn should_warn_once_on_repeated_identical_failure() {
 // ---------------------------------------------------------------------
 
 #[test]
-fn should_not_be_stale_when_nothing_changed_since_spawn() {
-    let request = working_tree_request();
-    assert!(!diff_watch_result_is_stale(
-        &request,
-        &DiffSource::WorkingTree,
-        None,
-        InputMode::Normal,
-    ));
-}
-
-#[test]
-fn should_be_stale_when_diff_source_changed() {
-    let request = working_tree_request();
-    assert!(diff_watch_result_is_stale(
-        &request,
-        &DiffSource::Staged,
-        None,
-        InputMode::Normal,
-    ));
-}
-
-#[test]
-fn should_be_stale_when_commit_selection_changed() {
-    let request = DiffWatchReloadRequest {
-        diff_source: DiffSource::CommitRange(vec!["a".to_string()]),
-        commit_selection_range: Some((0, 0)),
-    };
-    assert!(diff_watch_result_is_stale(
-        &request,
-        &DiffSource::CommitRange(vec!["a".to_string()]),
-        Some((0, 1)),
-        InputMode::Normal,
-    ));
-}
-
-#[test]
-fn should_be_stale_when_input_mode_left_normal() {
-    let request = working_tree_request();
-    assert!(diff_watch_result_is_stale(
-        &request,
-        &DiffSource::WorkingTree,
-        None,
-        InputMode::Comment,
-    ));
+fn diff_watch_staleness_predicate() {
+    enum Row {
+        NothingChanged,
+        DiffSourceChanged,
+        CommitSelectionChanged,
+        InputModeLeftNormal,
+    }
+    for row in [
+        Row::NothingChanged,
+        Row::DiffSourceChanged,
+        Row::CommitSelectionChanged,
+        Row::InputModeLeftNormal,
+    ] {
+        let (label, request, current_source, current_range, current_mode, expected_stale) =
+            match row {
+                Row::NothingChanged => (
+                    "nothing_changed",
+                    working_tree_request(),
+                    DiffSource::WorkingTree,
+                    None,
+                    InputMode::Normal,
+                    false,
+                ),
+                Row::DiffSourceChanged => (
+                    "diff_source_changed",
+                    working_tree_request(),
+                    DiffSource::Staged,
+                    None,
+                    InputMode::Normal,
+                    true,
+                ),
+                Row::CommitSelectionChanged => (
+                    "commit_selection_changed",
+                    DiffWatchReloadRequest {
+                        diff_source: DiffSource::CommitRange(vec!["a".to_string()]),
+                        commit_selection_range: Some((0, 0)),
+                    },
+                    DiffSource::CommitRange(vec!["a".to_string()]),
+                    Some((0, 1)),
+                    InputMode::Normal,
+                    true,
+                ),
+                Row::InputModeLeftNormal => (
+                    "input_mode_left_normal",
+                    working_tree_request(),
+                    DiffSource::WorkingTree,
+                    None,
+                    InputMode::Comment,
+                    true,
+                ),
+            };
+        assert_eq!(
+            diff_watch_result_is_stale(&request, &current_source, current_range, current_mode),
+            expected_stale,
+            "{label}"
+        );
+    }
 }
 
 #[test]
@@ -1218,32 +1231,23 @@ fn should_move_a_narrowed_selection_onto_the_same_commits_after_a_rebuild() {
     );
 }
 
-/// A selection covering every row means "everything", and everything is now a
-/// different number of rows. There are no endpoints to preserve.
+/// A selection covering every row (or no selection at all) is not a narrowing,
+/// so it widens to the full rebuilt pane.
 #[test]
-fn should_widen_a_full_cover_selection_to_the_whole_rebuilt_pane() {
+fn should_widen_unnarrowed_selections_to_the_whole_rebuilt_pane() {
     let current = [watch_commit("c2"), watch_commit("c1")];
     let rebuilt = [watch_commit("c3"), watch_commit("c2"), watch_commit("c1")];
 
-    assert_eq!(
-        App::reanchored_commit_selection(Some((0, 1)), &current, &rebuilt),
-        CommitSelectionAnchor::Moved(Some((0, 2))),
-        "a selection covering every commit is not a narrowing"
-    );
-}
-
-/// The other way to be unnarrowed: no selection at all. It widens the same
-/// way, which is the behaviour the pane had before any of this.
-#[test]
-fn should_widen_an_absent_selection_to_the_whole_rebuilt_pane() {
-    let current = [watch_commit("c2"), watch_commit("c1")];
-    let rebuilt = [watch_commit("c3"), watch_commit("c2"), watch_commit("c1")];
-
-    assert_eq!(
-        App::reanchored_commit_selection(None, &current, &rebuilt),
-        CommitSelectionAnchor::Moved(Some((0, 2))),
-        "no selection at all is not a narrowing"
-    );
+    for (label, selection) in [
+        ("full_cover_selection", Some((0, 1))),
+        ("absent_selection", None),
+    ] {
+        assert_eq!(
+            App::reanchored_commit_selection(selection, &current, &rebuilt),
+            CommitSelectionAnchor::Moved(Some((0, 2))),
+            "{label} is not a narrowing"
+        );
+    }
 }
 
 /// An empty rebuilt pane has no index to anchor to, and `rebuilt.len() - 1`

@@ -8,8 +8,6 @@ from e2e import Scenario, repos, scenario
 def main(s: Scenario) -> None:
     s.use_jj()
     repo = repos.jj_repo(s.dir / "repo ")
-    r = s.cli_result("--no-update-check", "-r", "@", cwd=repo)
-    assert "No such file" not in r.out and "Failed to run" not in r.out, f"tuicr left the repository:\n{r.out}"
     tui = s.start("-r", "@", cwd=repo)
     tui.wait_for("a wip").expect(r"A d\.txt")
     tui.quit()

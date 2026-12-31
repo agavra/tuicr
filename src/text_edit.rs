@@ -112,46 +112,24 @@ mod tests {
     }
 
     #[test]
-    fn should_find_prev_boundary_for_ascii() {
-        // given
-        let s = "hello";
-
-        // when/then
-        assert_eq!(prev_char_boundary(s, 5), 4);
-        assert_eq!(prev_char_boundary(s, 3), 2);
-        assert_eq!(prev_char_boundary(s, 1), 0);
-    }
-
-    #[test]
-    fn should_find_prev_boundary_for_multibyte_char() {
-        // given - '좋' is 3 bytes, '아' is 3 bytes
-        let s = "좋아";
-        assert_eq!(s.len(), 6);
-
-        // when/then
-        assert_eq!(prev_char_boundary(s, 6), 3); // End -> start of '아'
-        assert_eq!(prev_char_boundary(s, 3), 0); // Start of '아' -> start of '좋'
-    }
-
-    #[test]
-    fn should_find_prev_boundary_for_emoji() {
-        // given - '🦀' is 4 bytes
-        let s = "🦀";
-        assert_eq!(s.len(), 4);
-
-        // when/then
-        assert_eq!(prev_char_boundary(s, 4), 0);
-    }
-
-    #[test]
-    fn should_find_prev_boundary_for_mixed_content() {
-        // given
-        let s = "a좋b"; // 1 + 3 + 1 = 5 bytes
-
-        // when/then
-        assert_eq!(prev_char_boundary(s, 5), 4); // After 'b' -> start of 'b'
-        assert_eq!(prev_char_boundary(s, 4), 1); // After '좋' -> start of '좋'
-        assert_eq!(prev_char_boundary(s, 1), 0); // After 'a' -> start
+    fn should_find_prev_boundary_across_scripts() {
+        // '좋' and '아' are 3 bytes; '🦀' is 4 bytes; "a좋b" is 1+3+1 bytes.
+        assert_eq!("좋아".len(), 6);
+        assert_eq!("🦀".len(), 4);
+        for (label, s, cases) in [
+            ("ascii", "hello", &[(5usize, 4usize), (3, 2), (1, 0)][..]),
+            ("multibyte_char", "좋아", &[(6, 3), (3, 0)][..]),
+            ("emoji", "🦀", &[(4, 0)][..]),
+            ("mixed_content", "a좋b", &[(5, 4), (4, 1), (1, 0)][..]),
+        ] {
+            for (byte, expected) in cases {
+                assert_eq!(
+                    prev_char_boundary(s, *byte),
+                    *expected,
+                    "{label}: prev_char_boundary({s:?}, {byte})"
+                );
+            }
+        }
     }
 
     // -- next_char_boundary tests --
@@ -169,74 +147,38 @@ mod tests {
     }
 
     #[test]
-    fn should_find_next_boundary_for_ascii() {
-        // given
-        let s = "hello";
-
-        // when/then
-        assert_eq!(next_char_boundary(s, 0), 1);
-        assert_eq!(next_char_boundary(s, 2), 3);
-        assert_eq!(next_char_boundary(s, 4), 5);
-    }
-
-    #[test]
-    fn should_find_next_boundary_for_multibyte_char() {
-        // given
-        let s = "좋아";
-
-        // when/then
-        assert_eq!(next_char_boundary(s, 0), 3); // Start -> after '좋'
-        assert_eq!(next_char_boundary(s, 3), 6); // After '좋' -> after '아'
-    }
-
-    #[test]
-    fn should_find_next_boundary_for_emoji() {
-        // given
-        let s = "🦀";
-
-        // when/then
-        assert_eq!(next_char_boundary(s, 0), 4);
+    fn should_find_next_boundary_across_scripts() {
+        // '좋' and '아' are 3 bytes each; '🦀' is 4 bytes.
+        for (label, s, cases) in [
+            ("ascii", "hello", &[(0usize, 1usize), (2, 3), (4, 5)][..]),
+            ("multibyte_char", "좋아", &[(0, 3), (3, 6)][..]),
+            ("emoji", "🦀", &[(0, 4)][..]),
+        ] {
+            for (byte, expected) in cases {
+                assert_eq!(
+                    next_char_boundary(s, *byte),
+                    *expected,
+                    "{label}: next_char_boundary({s:?}, {byte})"
+                );
+            }
+        }
     }
 
     // -- delete_char_before tests --
 
     #[test]
-    fn should_delete_ascii_char() {
-        // given
-        let mut s = String::from("hello");
-
-        // when
-        let cursor = delete_char_before(&mut s, 5);
-
-        // then
-        assert_eq!(s, "hell");
-        assert_eq!(cursor, 4);
-    }
-
-    #[test]
-    fn should_delete_multibyte_char() {
-        // given
-        let mut s = String::from("좋아");
-
-        // when
-        let cursor = delete_char_before(&mut s, 6);
-
-        // then
-        assert_eq!(s, "좋");
-        assert_eq!(cursor, 3);
-    }
-
-    #[test]
-    fn should_delete_multibyte_char_from_middle() {
-        // given
-        let mut s = String::from("좋아요");
-
-        // when
-        let cursor = delete_char_before(&mut s, 6); // After '좋아'
-
-        // then
-        assert_eq!(s, "좋요");
-        assert_eq!(cursor, 3);
+    fn should_delete_char_before_across_scripts() {
+        for (label, input, cursor_in, expected_text, expected_cursor) in [
+            ("ascii", "hello", 5usize, "hell", 4usize),
+            ("multibyte_char", "좋아", 6, "좋", 3),
+            ("multibyte_char_from_middle", "좋아요", 6, "좋요", 3),
+            ("emoji", "hi🦀", 6, "hi", 2),
+        ] {
+            let mut s = String::from(input);
+            let cursor = delete_char_before(&mut s, cursor_in);
+            assert_eq!(s, expected_text, "{label}");
+            assert_eq!(cursor, expected_cursor, "{label}");
+        }
     }
 
     #[test]
@@ -250,19 +192,6 @@ mod tests {
         // then
         assert_eq!(s, "hello");
         assert_eq!(cursor, 0);
-    }
-
-    #[test]
-    fn should_delete_emoji() {
-        // given
-        let mut s = String::from("hi🦀");
-
-        // when
-        let cursor = delete_char_before(&mut s, 6); // After emoji
-
-        // then
-        assert_eq!(s, "hi");
-        assert_eq!(cursor, 2);
     }
 
     // -- delete_word_before tests --
@@ -324,12 +253,15 @@ mod tests {
     // -- delete_word_after tests --
 
     #[test]
-    fn should_delete_word_after_cursor_and_keep_following_space() {
-        let mut s = String::from("drop keep");
-
-        delete_word_after(&mut s, 0);
-
-        assert_eq!(s, " keep");
+    fn should_delete_word_after_cursor_zero_keeps_separator() {
+        for (label, input, expected) in [
+            ("ascii_keeps_following_space", "drop keep", " keep"),
+            ("multibyte_word_keeps_following_space", "日本 語", " 語"),
+        ] {
+            let mut s = String::from(input);
+            delete_word_after(&mut s, 0);
+            assert_eq!(s, expected, "{label}");
+        }
     }
 
     #[test]
@@ -339,15 +271,6 @@ mod tests {
         delete_word_after(&mut s, 1);
 
         assert_eq!(s, "a keep");
-    }
-
-    #[test]
-    fn should_delete_multibyte_word_after() {
-        let mut s = String::from("日本 語");
-
-        delete_word_after(&mut s, 0);
-
-        assert_eq!(s, " 語");
     }
 
     #[test]

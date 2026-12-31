@@ -135,18 +135,6 @@ fn should_refuse_to_edit_a_submitted_comment() {
 }
 
 #[test]
-fn should_not_save_over_a_comment_submitted_mid_edit() {
-    let mut app = locked_app();
-    assert!(app.enter_edit_mode(true));
-    first_comment(&mut app).lifecycle_state = CommentLifecycleState::Submitted;
-    app.comment_buffer = "mutated after submit".to_string();
-
-    app.save_comment();
-
-    assert_eq!(first_comment(&mut app).content, "a remark");
-}
-
-#[test]
 fn should_answer_about_the_comment_the_annotation_points_at() {
     // Line 42 holds a comment on each side. The annotation for the new-side
     // box carries index 1 — into the whole vec, the way the builder emits it

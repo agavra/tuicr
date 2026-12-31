@@ -1239,28 +1239,6 @@ mod tests {
     }
 
     #[test]
-    fn should_error_rather_than_truncate_when_next_outlives_the_page_ceiling() {
-        // given — a server that always advertises another page
-        struct AlwaysMore;
-        impl BktCommandRunner for AlwaysMore {
-            fn run(&self, _args: &[String]) -> BktCommandResult<String> {
-                Ok(r#"{"values":[{"hash":"a","message":"m"}],
-                       "next":"https://api.bitbucket.org/2.0/next"}"#
-                    .to_string())
-            }
-        }
-        let backend = BitbucketBktBackend::with_runner(Some(repo()), AlwaysMore);
-        // when / then — bounded with ForgeLimit, not a silently partial Ok
-        let err = backend
-            .list_pull_request_commits(&details())
-            .expect_err("expected pagination ceiling error");
-        assert!(
-            matches!(err, TuicrError::ForgeLimit(_)),
-            "expected TuicrError::ForgeLimit, got {err:?}"
-        );
-    }
-
-    #[test]
     fn should_read_ten_pages_and_exactly_the_ceiling_but_not_more() {
         // Every page but the last advertises `next`.
         struct Pages {

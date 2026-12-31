@@ -88,25 +88,25 @@ mod tests {
     }
 
     #[test]
-    fn should_emit_event_approve_for_approve_submission() {
-        let payload = build_review_payload("sha", "body", SubmitEvent::Approve, &[]);
-        assert_eq!(payload["event"], "APPROVE");
-    }
-
-    #[test]
-    fn should_emit_event_request_changes_for_request_changes_submission() {
-        let payload = build_review_payload("sha", "body", SubmitEvent::RequestChanges, &[]);
-        assert_eq!(payload["event"], "REQUEST_CHANGES");
-    }
-
-    #[test]
-    fn should_omit_event_for_draft_submission() {
-        let payload = build_review_payload("sha", "body", SubmitEvent::Draft, &[]);
-        assert!(
-            payload
-                .as_object()
-                .is_some_and(|m| !m.contains_key("event"))
-        );
+    fn should_emit_event_for_each_submission_kind() {
+        // Draft uses `None` to assert the key is absent via object lookup (JSON indexing
+        // would conflate null with a missing key).
+        for (event, expected) in [
+            (SubmitEvent::Approve, Some("APPROVE")),
+            (SubmitEvent::RequestChanges, Some("REQUEST_CHANGES")),
+            (SubmitEvent::Draft, None),
+        ] {
+            let payload = build_review_payload("sha", "body", event, &[]);
+            match expected {
+                Some(expected) => assert_eq!(payload["event"], expected, "event={event:?}"),
+                None => assert!(
+                    payload
+                        .as_object()
+                        .is_some_and(|m| !m.contains_key("event")),
+                    "event={event:?}"
+                ),
+            }
+        }
     }
 
     #[test]

@@ -549,23 +549,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vcs_type_display_git() {
-        assert_eq!(format!("{}", VcsType::Git), "git");
-    }
-
-    #[test]
-    fn vcs_type_display_mercurial() {
-        assert_eq!(format!("{}", VcsType::Mercurial), "hg");
-    }
-
-    #[test]
-    fn vcs_type_display_jujutsu() {
-        assert_eq!(format!("{}", VcsType::Jujutsu), "jj");
-    }
-
-    #[test]
-    fn vcs_type_display_file() {
-        assert_eq!(format!("{}", VcsType::File), "file");
+    fn vcs_type_display_literals_per_variant() {
+        let rows: &[(VcsType, &str)] = &[
+            (VcsType::Git, "git"),
+            (VcsType::Mercurial, "hg"),
+            (VcsType::Jujutsu, "jj"),
+            (VcsType::File, "file"),
+        ];
+        for (ty, expected) in rows {
+            assert_eq!(format!("{ty}"), *expected, "ty={ty:?}");
+        }
     }
 
     #[test]

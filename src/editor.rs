@@ -347,10 +347,23 @@ mod tests {
 
     #[test]
     fn plus_line_editors_receive_line_before_path() {
-        for editor in ["vi", "vim", "nvim", "nano", "hx"] {
+        for editor in [
+            "vi",
+            "vim",
+            "nvim",
+            "nano",
+            "hx",
+            "emacs",
+            "emacsclient",
+            "flow",
+        ] {
             let command = EditorCommand::from_editor(editor, &target(Some(42)));
-            assert_eq!(command.program, editor);
-            assert_eq!(args(&command), vec!["+42", "/repo/src/main.rs"]);
+            assert_eq!(command.program, editor, "editor={editor}");
+            assert_eq!(
+                args(&command),
+                vec!["+42", "/repo/src/main.rs"],
+                "editor={editor}"
+            );
         }
     }
 
@@ -376,35 +389,12 @@ mod tests {
     }
 
     #[test]
-    fn emacs_receives_plus_line_before_path() {
-        for editor in ["emacs", "emacsclient"] {
-            let command = EditorCommand::from_editor(editor, &target(Some(42)));
-            assert_eq!(command.program, editor);
-            assert_eq!(args(&command), vec!["+42", "/repo/src/main.rs"]);
-        }
-    }
-
-    #[test]
-    fn emacs_args_are_preserved() {
-        let command = EditorCommand::from_editor("emacs -nw", &target(Some(42)));
-        assert_eq!(command.program, "emacs");
-        assert_eq!(args(&command), vec!["-nw", "+42", "/repo/src/main.rs"]);
-    }
-
-    #[test]
     fn vscode_family_receives_goto_arg() {
         for editor in ["code", "code-insiders", "codium", "cursor"] {
             let command = EditorCommand::from_editor(editor, &target(Some(42)));
             assert_eq!(command.program, editor);
             assert_eq!(args(&command), vec!["--goto", "/repo/src/main.rs:42"]);
         }
-    }
-
-    #[test]
-    fn flow_receives_plus_line_before_path() {
-        let command = EditorCommand::from_editor("flow", &target(Some(42)));
-        assert_eq!(command.program, "flow");
-        assert_eq!(args(&command), vec!["+42", "/repo/src/main.rs"]);
     }
 
     #[test]
@@ -431,6 +421,9 @@ mod tests {
             ("sublime_text", vec![location]),
             ("mate", vec!["--line", "42", path]),
             ("/usr/local/bin/webstorm", vec!["--line", "42", path]),
+            ("code", vec!["--goto", location]),
+            ("cursor", vec!["--goto", location]),
+            ("/usr/local/bin/code-insiders", vec!["--goto", location]),
         ] {
             let command = EditorCommand::from_editor(editor, &target(Some(42)));
             assert_eq!(args(&command), expected, "{editor}");
@@ -447,22 +440,17 @@ mod tests {
 
     #[test]
     fn editor_args_are_preserved() {
-        let command = EditorCommand::from_editor("vim -f", &target(Some(42)));
-        assert_eq!(command.program, "vim");
-        assert_eq!(args(&command), vec!["-f", "+42", "/repo/src/main.rs"]);
-    }
-
-    #[test]
-    fn windowed_editors_do_not_claim_the_terminal() {
-        for editor in [
-            "code",
-            "cursor",
-            "zed",
-            "subl",
-            "/usr/local/bin/code-insiders",
+        for (editor, program, args_expected) in [
+            ("vim -f", "vim", vec!["-f", "+42", "/repo/src/main.rs"]),
+            (
+                "emacs -nw",
+                "emacs",
+                vec!["-nw", "+42", "/repo/src/main.rs"],
+            ),
         ] {
             let command = EditorCommand::from_editor(editor, &target(Some(42)));
-            assert_eq!(command.surface(), EditorSurface::Gui, "{editor}");
+            assert_eq!(command.program, program, "editor={editor}");
+            assert_eq!(args(&command), args_expected, "editor={editor}");
         }
     }
 

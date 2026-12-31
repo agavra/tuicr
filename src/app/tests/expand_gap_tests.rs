@@ -891,53 +891,55 @@ fn should_not_show_expander_when_fully_expanded() {
 }
 
 #[test]
-fn should_show_merged_expander_for_small_between_hunk_gap() {
-    // given: file with two hunks and a 15-line gap between them
-    let file = make_file_with_hunks("test.rs", vec![make_hunk(1, 5), make_hunk(21, 5)]);
-    let app = build_app_with_files(vec![file], 100);
-    let gap_id = GapId {
-        file_idx: 0,
-        hunk_idx: 1,
-    };
+fn should_show_expanders_per_between_hunk_gap_size() {
+    // (label, second_hunk_start, expand_20_down, expected (both_count, down_count, up_count, hidden_count)).
+    // Small (15-line gap) merges to ↕; large (30-line) splits into ↓ + hidden + ↑;
+    // the large gap after expanding 20 down drops the remaining to 10, which re-merges to ↕.
+    for (label, second_hunk_start, expand_20_down, expected) in [
+        ("small_15_line_gap", 21, false, (1, 0, 0, 0)),
+        ("large_30_line_gap", 36, false, (0, 1, 1, 1)),
+        ("large_after_20_down_remaining_10", 36, true, (1, 0, 0, 0)),
+    ] {
+        let file = make_file_with_hunks(
+            "test.rs",
+            vec![make_hunk(1, 5), make_hunk(second_hunk_start, 5)],
+        );
+        let mut app = build_app_with_files(vec![file], 100);
+        let gap_id = GapId {
+            file_idx: 0,
+            hunk_idx: 1,
+        };
+        if expand_20_down {
+            app.expand_gap(gap_id.clone(), ExpandDirection::Down, Some(20))
+                .unwrap();
+        }
 
-    // then: should show single ↕ expander (gap=15, < 20)
-    let both_count = app
+        let both_count = app
+                .line_annotations
+                .iter()
+                .filter(|a| matches!(a, AnnotatedLine::Expander { gap_id: g, direction: ExpandDirection::Both } if *g == gap_id))
+                .count();
+        let down_count = app
+                .line_annotations
+                .iter()
+                .filter(|a| matches!(a, AnnotatedLine::Expander { gap_id: g, direction: ExpandDirection::Down } if *g == gap_id))
+                .count();
+        let up_count = app
+                .line_annotations
+                .iter()
+                .filter(|a| matches!(a, AnnotatedLine::Expander { gap_id: g, direction: ExpandDirection::Up } if *g == gap_id))
+                .count();
+        let hidden_count = app
             .line_annotations
             .iter()
-            .filter(|a| matches!(a, AnnotatedLine::Expander { gap_id: g, direction: ExpandDirection::Both } if *g == gap_id))
+            .filter(|a| matches!(a, AnnotatedLine::HiddenLines { gap_id: g, .. } if *g == gap_id))
             .count();
-    assert_eq!(both_count, 1, "small gap should show merged ↕ expander");
-}
-
-#[test]
-fn should_show_split_expanders_for_large_between_hunk_gap() {
-    // given: file with two hunks and a 30-line gap between them
-    let file = make_file_with_hunks("test.rs", vec![make_hunk(1, 5), make_hunk(36, 5)]);
-    let app = build_app_with_files(vec![file], 100);
-    let gap_id = GapId {
-        file_idx: 0,
-        hunk_idx: 1,
-    };
-
-    // then: should show ↓ + hidden + ↑
-    let down_count = app
-            .line_annotations
-            .iter()
-            .filter(|a| matches!(a, AnnotatedLine::Expander { gap_id: g, direction: ExpandDirection::Down } if *g == gap_id))
-            .count();
-    let up_count = app
-            .line_annotations
-            .iter()
-            .filter(|a| matches!(a, AnnotatedLine::Expander { gap_id: g, direction: ExpandDirection::Up } if *g == gap_id))
-            .count();
-    let hidden_count = app
-        .line_annotations
-        .iter()
-        .filter(|a| matches!(a, AnnotatedLine::HiddenLines { gap_id: g, .. } if *g == gap_id))
-        .count();
-    assert_eq!(down_count, 1);
-    assert_eq!(up_count, 1);
-    assert_eq!(hidden_count, 1);
+        assert_eq!(
+            (both_count, down_count, up_count, hidden_count),
+            expected,
+            "{label}"
+        );
+    }
 }
 
 #[test]
@@ -1018,27 +1020,6 @@ fn should_expand_small_gap_fully_even_with_large_limit() {
         .filter(|a| matches!(a, AnnotatedLine::Expander { gap_id: g, .. } if *g == gap_id))
         .count();
     assert_eq!(expander_count, 0);
-}
-
-#[test]
-fn should_merge_to_both_when_remaining_drops_below_batch() {
-    // given: 30-line between-hunk gap, expand 20 down => 10 remaining
-    let file = make_file_with_hunks("test.rs", vec![make_hunk(1, 5), make_hunk(36, 5)]);
-    let mut app = build_app_with_files(vec![file], 100);
-    let gap_id = GapId {
-        file_idx: 0,
-        hunk_idx: 1,
-    };
-    app.expand_gap(gap_id.clone(), ExpandDirection::Down, Some(20))
-        .unwrap();
-
-    // then: remaining=10, should show ↕ merged expander
-    let both_count = app
-            .line_annotations
-            .iter()
-            .filter(|a| matches!(a, AnnotatedLine::Expander { gap_id: g, direction: ExpandDirection::Both } if *g == gap_id))
-            .count();
-    assert_eq!(both_count, 1, "should merge to ↕ when <20 remaining");
 }
 
 fn cursor_new_lineno(app: &App) -> Option<u32> {
@@ -2366,43 +2347,6 @@ fn should_advance_into_next_file_after_last_hunk_reviewed() {
 }
 
 #[test]
-fn should_stay_on_hunk_after_marking_reviewed_by_default() {
-    let mut app = advance_app(&["a.rs"], 2);
-    app.advance_on_reviewed = false;
-    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
-
-    app.toggle_hunk_reviewed();
-
-    assert_eq!(
-        app.diff_state.cursor_line,
-        app.hunk_header_line(0, 0).unwrap()
-    );
-}
-
-#[test]
-fn should_stay_on_last_hunk_at_end_of_review() {
-    let mut app = advance_app(&["a.rs", "b.rs"], 1);
-    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
-    app.toggle_hunk_reviewed();
-    app.diff_state.cursor_line = app.hunk_header_line(1, 0).expect("missing hunk header");
-
-    app.toggle_hunk_reviewed();
-
-    assert_eq!(app.diff_state.current_file_idx, 1);
-    assert_eq!(
-        app.diff_state.cursor_line,
-        app.hunk_header_line(1, 0).unwrap()
-    );
-}
-
-fn single_file_advance_app(paths: &[&str], hunks_per_file: usize) -> App {
-    let mut app = advance_app(paths, hunks_per_file);
-    app.is_single_file_view = true;
-    app.jump_to_file(0);
-    app
-}
-
-#[test]
 fn should_advance_into_next_file_after_last_hunk_reviewed_in_single_file_view() {
     let mut app = single_file_advance_app(&["a.rs", "b.rs"], 2);
     app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
@@ -2420,6 +2364,53 @@ fn should_advance_into_next_file_after_last_hunk_reviewed_in_single_file_view() 
 }
 
 #[test]
+fn should_stay_on_hunk_after_marking_reviewed_by_default() {
+    let mut app = advance_app(&["a.rs"], 2);
+    app.advance_on_reviewed = false;
+    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
+
+    app.toggle_hunk_reviewed();
+
+    assert_eq!(
+        app.diff_state.cursor_line,
+        app.hunk_header_line(0, 0).unwrap()
+    );
+}
+
+#[test]
+fn should_stay_on_last_hunk_at_end_of_review_both_views() {
+    for single_file_view in [false, true] {
+        let mut app = if single_file_view {
+            single_file_advance_app(&["a.rs", "b.rs"], 1)
+        } else {
+            advance_app(&["a.rs", "b.rs"], 1)
+        };
+        app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
+        app.toggle_hunk_reviewed();
+        app.diff_state.cursor_line = app.hunk_header_line(1, 0).expect("missing hunk header");
+
+        app.toggle_hunk_reviewed();
+
+        assert_eq!(
+            app.diff_state.current_file_idx, 1,
+            "single_file_view={single_file_view}"
+        );
+        assert_eq!(
+            app.diff_state.cursor_line,
+            app.hunk_header_line(1, 0).unwrap(),
+            "single_file_view={single_file_view}"
+        );
+    }
+}
+
+fn single_file_advance_app(paths: &[&str], hunks_per_file: usize) -> App {
+    let mut app = advance_app(paths, hunks_per_file);
+    app.is_single_file_view = true;
+    app.jump_to_file(0);
+    app
+}
+
+#[test]
 fn should_advance_to_next_file_after_marking_reviewed_in_single_file_view() {
     let mut app = single_file_advance_app(&["a.rs", "b.rs"], 1);
 
@@ -2428,22 +2419,6 @@ fn should_advance_to_next_file_after_marking_reviewed_in_single_file_view() {
     assert_eq!(app.diff_state.current_file_idx, 1);
     assert!(app.hunk_header_line(1, 0).is_some());
     assert!(app.hunk_header_line(0, 0).is_none());
-}
-
-#[test]
-fn should_stay_on_last_hunk_at_end_of_review_in_single_file_view() {
-    let mut app = single_file_advance_app(&["a.rs", "b.rs"], 1);
-    app.diff_state.cursor_line = app.hunk_header_line(0, 0).expect("missing hunk header");
-    app.toggle_hunk_reviewed();
-    app.diff_state.cursor_line = app.hunk_header_line(1, 0).expect("missing hunk header");
-
-    app.toggle_hunk_reviewed();
-
-    assert_eq!(app.diff_state.current_file_idx, 1);
-    assert_eq!(
-        app.diff_state.cursor_line,
-        app.hunk_header_line(1, 0).unwrap()
-    );
 }
 
 // ---- zero-count hunk sides (audit finding T2-4) ---------------------------------------------

@@ -2659,24 +2659,22 @@ mod tests {
     // ---- set_draft_state ----
 
     #[test]
-    fn should_post_ready_when_marking_a_wip_change_ready() {
-        let (backend, fake) = backend_with(true, vec![""]);
-        backend.set_draft_state(&details(), false).unwrap();
-        let calls = fake.calls();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "POST");
-        assert!(
-            calls[0].1.ends_with("/a/changes/3965/ready"),
-            "{}",
-            calls[0].1
-        );
-    }
-
-    #[test]
-    fn should_post_wip_when_converting_to_draft() {
-        let (backend, fake) = backend_with(true, vec![""]);
-        backend.set_draft_state(&details(), true).unwrap();
-        assert!(fake.calls()[0].1.ends_with("/a/changes/3965/wip"));
+    fn should_post_endpoint_for_each_wip_transition() {
+        for (draft, suffix) in [
+            (false, "/a/changes/3965/ready"),
+            (true, "/a/changes/3965/wip"),
+        ] {
+            let (backend, fake) = backend_with(true, vec![""]);
+            backend.set_draft_state(&details(), draft).unwrap();
+            let calls = fake.calls();
+            assert_eq!(calls.len(), 1, "draft={draft}");
+            assert_eq!(calls[0].0, "POST", "draft={draft}");
+            assert!(
+                calls[0].1.ends_with(suffix),
+                "draft={draft}, url={}",
+                calls[0].1
+            );
+        }
     }
 
     #[test]

@@ -192,25 +192,26 @@ mod tests {
     }
 
     #[test]
-    fn should_not_look_up_parent_when_target_names_its_repository() {
-        // given — `tuicr pr slatedb/slatedb#1` from a fork checkout
-        let runner = FakeRunner::default();
-        // when
-        let resolved = pr_target_repository(Some(&upstream()), None, Some(&fork()), &runner);
-        // then
-        assert_eq!(resolved, Some(upstream()));
-        assert!(runner.calls.borrow().is_empty(), "no gh api call expected");
-    }
-
-    #[test]
-    fn should_not_look_up_parent_when_an_override_names_the_repository() {
-        // given — `tuicr pr 1 --repo-url …` from a fork checkout
-        let runner = FakeRunner::default();
-        // when
-        let resolved = pr_target_repository(None, Some(&upstream()), Some(&fork()), &runner);
-        // then
-        assert_eq!(resolved, Some(upstream()));
-        assert!(runner.calls.borrow().is_empty(), "no gh api call expected");
+    fn should_not_look_up_parent_when_target_or_override_names_the_repository() {
+        for (name, target, override_repo) in [
+            // `tuicr pr slatedb/slatedb#1` from a fork checkout
+            ("target_names_repo", Some(upstream()), None),
+            // `tuicr pr 1 --repo-url …` from a fork checkout
+            ("override_names_repo", None, Some(upstream())),
+        ] {
+            let runner = FakeRunner::default();
+            let resolved = pr_target_repository(
+                target.as_ref(),
+                override_repo.as_ref(),
+                Some(&fork()),
+                &runner,
+            );
+            assert_eq!(resolved, Some(upstream()), "case={name}");
+            assert!(
+                runner.calls.borrow().is_empty(),
+                "case={name}: no gh api call expected"
+            );
+        }
     }
 
     #[test]

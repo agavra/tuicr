@@ -1863,34 +1863,34 @@ mod tests {
     }
 
     #[test]
-    fn parses_runtime_flags_from_single_config_read() {
-        let output = "core.untrackedcache true\ncore.fsmonitor .git/hooks/fsmonitor-watchman\n";
-
-        assert_eq!(parse_git_runtime_flags(output), (true, true));
-    }
-
-    #[test]
-    fn treats_feature_many_files_as_untracked_cache_default() {
-        assert_eq!(
-            parse_git_runtime_flags("feature.manyfiles true\n"),
-            (true, false)
-        );
-        assert_eq!(
-            parse_git_runtime_flags("feature.manyfiles true\ncore.untrackedcache keep\n"),
-            (false, false)
-        );
-    }
-
-    #[test]
-    fn reads_runtime_flags_without_a_value_or_with_other_casing() {
-        assert_eq!(
-            parse_git_runtime_flags("core.untrackedcache\ncore.fsmonitor\n"),
-            (true, true)
-        );
-        assert_eq!(
-            parse_git_runtime_flags("core.untrackedcache Yes\ncore.fsmonitor False\n"),
-            (true, false)
-        );
+    fn parses_git_runtime_flags_across_config_shapes() {
+        // (config_output, expected (untracked_cache, fsmonitor)): a single config read
+        // with a path-valued fsmonitor; feature.manyfiles enables untracked cache by
+        // default and is overridden by an explicit core.untrackedcache; valueless
+        // booleans and mixed casing.
+        let rows: &[(&str, (bool, bool))] = &[
+            (
+                "core.untrackedcache true\ncore.fsmonitor .git/hooks/fsmonitor-watchman\n",
+                (true, true),
+            ),
+            ("feature.manyfiles true\n", (true, false)),
+            (
+                "feature.manyfiles true\ncore.untrackedcache keep\n",
+                (false, false),
+            ),
+            ("core.untrackedcache\ncore.fsmonitor\n", (true, true)),
+            (
+                "core.untrackedcache Yes\ncore.fsmonitor False\n",
+                (true, false),
+            ),
+        ];
+        for (output, expected) in rows {
+            assert_eq!(
+                parse_git_runtime_flags(output),
+                *expected,
+                "output={output:?}"
+            );
+        }
     }
 
     #[test]

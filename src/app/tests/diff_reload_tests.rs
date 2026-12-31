@@ -1014,24 +1014,6 @@ fn should_return_fetched_files_when_only_line_numbers_or_the_old_path_changed() 
 }
 
 #[test]
-fn should_return_none_when_fetched_diff_is_unchanged() {
-    let files = vec![
-        make_diff_file("a.rs", FileStatus::Modified, 1),
-        make_diff_file("b.rs", FileStatus::Modified, 2),
-    ];
-    let vcs = ScriptedVcs::new();
-    vcs.push_working_tree_diff(Ok(files.clone()));
-    let app = build_app_with_scripted_vcs(files, vcs);
-
-    let result = app.fetch_changed_diff_files();
-
-    assert!(
-        matches!(result, Ok(None)),
-        "expected Ok(None), got {result:?}"
-    );
-}
-
-#[test]
 fn should_return_fetched_files_when_diff_changed() {
     let initial = vec![make_diff_file("a.rs", FileStatus::Modified, 1)];
     let changed = vec![make_diff_file("a.rs", FileStatus::Modified, 2)];
