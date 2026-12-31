@@ -27,4 +27,11 @@ def main(s: Scenario) -> None:
     repos.write(work / "a.txt", "alpha again\n")
     tui.cmd("e").wait_for("alpha again")  # a reload that opens the FIFO never gets here
     tui.reject(r"c\.txt")
+
+    # the reviewed directory itself becomes a link to another one
+    repos.write(s.dir / "other" / "a.txt", "outside secret\n")
+    work.rename(s.dir / "moved")
+    work.symlink_to(s.dir / "other")
+    tui.cmd("e").wait_for("outside secret|No changes")
+    tui.reject("outside secret")
     tui.quit()

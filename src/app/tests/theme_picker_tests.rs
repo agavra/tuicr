@@ -154,6 +154,43 @@ fn navigation_previews_theme_live() {
     assert_ne!(app.theme.panel_bg, dark_panel_bg);
 }
 
+/// The environment is read on every lookup, so the check runs in a child
+/// process: unsetting `HOME` here would affect the other tests.
+#[cfg(unix)]
+#[test]
+fn bundled_themes_apply_without_a_config_directory() {
+    const CHILD_ENV: &str = "TUICR_TEST_THEME_WITHOUT_HOME";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "app::tests::theme_picker_tests::bundled_themes_apply_without_a_config_directory",
+            ])
+            .env(CHILD_ENV, "1")
+            .env_remove("HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+
+    assert!(crate::config::themes_dir().is_err());
+    let mut app = app();
+    app.theme = crate::theme::Theme::dark();
+    let dark = app.theme.fg_primary;
+    app.preview_theme("light");
+    assert_ne!(app.theme.fg_primary, dark, "{:?}", app.message);
+    assert!(app.apply_theme("dark"), "{:?}", app.message);
+    assert_eq!(app.theme.fg_primary, dark);
+
+    assert!(!app.apply_theme("my-local-theme"));
+    let message = app.message.expect("an error for a local theme").content;
+    assert!(message.contains("theme directory"), "{message}");
+}
+
 #[test]
 fn session_theme_announcement_does_not_overwrite_a_syntax_theme_fallback_warning() {
     let mut app = app();

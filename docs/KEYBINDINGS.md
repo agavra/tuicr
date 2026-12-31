@@ -408,7 +408,8 @@ Press `dd` to delete the selected local draft, including comments whose original
 is absent from the current diff. Other comments are kept. Return with `Esc` and use `:w` to
 save the deletion, following the existing diff-view deletion workflow.
 
-The theme picker lists every bundled theme plus any local `*.toml` themes in the theme directory.
+The theme picker lists every bundled theme plus the local `*.toml` themes in the theme directory that
+load. `:theme <name>` reports why a missing one does not.
 `j`/`k` move the selection and immediately repaint the UI with that theme (live preview) without
 saving anything. `/` opens a filter prompt — type to narrow the list by substring, `Enter` applies
 the filter and returns to navigation, `Esc` discards the filter edit without changing the list.

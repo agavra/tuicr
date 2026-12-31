@@ -656,6 +656,9 @@ where
     let args: Vec<S> = args.into_iter().collect();
     let output = Command::new("hg")
         .current_dir(root)
+        // tuicr reads and passes UTF-8. In another local encoding, templates
+        // print text that is not valid UTF-8 or JSON.
+        .env("HGENCODING", "utf-8")
         .args(args.iter().map(|arg| arg.as_ref()))
         .output()
         .map_err(|e| TuicrError::VcsCommand(format!("Failed to run hg: {}", e)))?;

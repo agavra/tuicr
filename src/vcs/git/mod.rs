@@ -13,6 +13,7 @@ pub(crate) mod tracked;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::error::{Result, TuicrError};
 use crate::model::{DiffFile, DiffLine, FileStatus};
@@ -267,6 +268,16 @@ fn run_git_command(workdir: &Path, args: &[&str]) -> Result<String> {
     .map_err(git_command_error)
 }
 
+/// Make `command`, a `git` without arguments yet, take path arguments as exact
+/// names. Git refuses to combine that with another mode from the environment.
+fn use_literal_pathspecs(command: &mut Command) -> &mut Command {
+    command
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
+        .arg("--literal-pathspecs")
+}
+
 pub(super) fn git_command_error(error: CommandOutputError) -> TuicrError {
     match error.kind {
         CommandOutputErrorKind::Unsuccessful => TuicrError::VcsCommand(error.stderr),
@@ -307,27 +318,57 @@ fn git_config_entry(line: &str) -> (&str, Option<&str>) {
         .map_or((line, None), |(key, value)| (key, Some(value)))
 }
 
-/// Read a boolean the way Git does: a key without a value is true, words are
-/// case-insensitive, and any integer but zero is true.
-fn git_bool_config_enabled(value: Option<&str>) -> bool {
-    let Some(value) = value.map(str::trim) else {
-        return true;
+/// Read a boolean the way Git does: words are case-insensitive, an empty value
+/// is false, and any integer but zero is true. `None` for anything else.
+fn parse_git_bool(value: &str) -> Option<bool> {
+    let is_any = |words: [&str; 3]| words.iter().any(|word| value.eq_ignore_ascii_case(word));
+    if is_any(["true", "yes", "on"]) {
+        Some(true)
+    } else if value.is_empty() || is_any(["false", "no", "off"]) {
+        Some(false)
+    } else {
+        parse_git_int(value).map(|number| number != 0)
+    }
+}
+
+/// Parse an integer in Git's config syntax: an optional sign, a decimal, `0x`
+/// hexadecimal or `0` octal number, and an optional unit `k`, `m` or `g`.
+fn parse_git_int(value: &str) -> Option<i32> {
+    let value = value.to_ascii_lowercase();
+    let (number, unit) = match value.as_bytes().last()? {
+        b'k' => (&value[..value.len() - 1], 1 << 10),
+        b'm' => (&value[..value.len() - 1], 1 << 20),
+        b'g' => (&value[..value.len() - 1], 1 << 30),
+        _ => (value.as_str(), 1),
     };
-    ["true", "yes", "on"]
-        .iter()
-        .any(|word| value.eq_ignore_ascii_case(word))
-        || value.parse::<i64>().is_ok_and(|number| number != 0)
+    let (sign, digits) = match number.as_bytes().first()? {
+        b'-' => (-1, &number[1..]),
+        b'+' => (1, &number[1..]),
+        _ => (1, number),
+    };
+    let (digits, radix) = if let Some(hex) = digits.strip_prefix("0x") {
+        (hex, 16)
+    } else if digits.len() > 1 && digits.starts_with('0') {
+        (digits, 8)
+    } else {
+        (digits, 10)
+    };
+    // `from_str_radix` would accept a second sign.
+    if !digits.starts_with(|first: char| first.is_ascii_hexdigit()) {
+        return None;
+    }
+    let magnitude = i64::from_str_radix(digits, radix).ok()?;
+    i32::try_from(magnitude.checked_mul(sign * unit)?).ok()
+}
+
+/// Whether a config entry turns a boolean on. A key without a value does.
+fn git_bool_config_enabled(value: Option<&str>) -> bool {
+    value.is_none_or(|value| parse_git_bool(value.trim()) == Some(true))
 }
 
 /// `core.fsmonitor` is a boolean or the path of a hook.
 fn git_fsmonitor_config_enabled(value: Option<&str>) -> bool {
-    let Some(value) = value.map(str::trim) else {
-        return true;
-    };
-    !value.is_empty()
-        && !["false", "no", "off", "0"]
-            .iter()
-            .any(|word| value.eq_ignore_ascii_case(word))
+    value.is_none_or(|value| parse_git_bool(value.trim()) != Some(false))
 }
 
 fn uses_sha256(cwd: &Path) -> bool {
@@ -667,10 +708,22 @@ mod tests {
             Some("YES"),
             Some("on"),
             Some("2"),
+            Some("-1"),
+            Some("+1"),
+            Some("0x2"),
+            Some("0X1F"),
+            Some("010"),
+            Some("1k"),
+            Some("1M"),
+            Some("1g"),
         ] {
             assert!(git_bool_config_enabled(enabled), "{enabled:?}");
         }
-        for disabled in ["", "false", "No", "OFF", "0", "keep"] {
+        // the last row is what Git rejects: words, bad digits, out of range
+        for disabled in [
+            "", "false", "No", "OFF", "0", "0x0", "0k", "-0", "00", //
+            "keep", "k", "0x", "08", "1 k", "--1", "1kk", "2g", "é",
+        ] {
             assert!(!git_bool_config_enabled(Some(disabled)), "{disabled:?}");
         }
         assert_eq!(

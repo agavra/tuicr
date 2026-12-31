@@ -29,7 +29,7 @@ use crate::vcs::{
 use super::repository::summary_and_body;
 use super::{
     GitRepoMode, RevisionExpression, git_bool_config_enabled, git_command_error, git_config_entry,
-    git_fsmonitor_config_enabled, run_git_command,
+    git_fsmonitor_config_enabled, run_git_command, use_literal_pathspecs,
 };
 
 // Untracked files larger than this are shown in the file list but their
@@ -508,10 +508,10 @@ impl VcsBackend for GitCliBackend {
     }
 
     fn stage_file(&self, path: &Path) -> Result<()> {
-        let output = Command::new("git")
+        // A name such as `[id].tsx` must not match other files.
+        let output = use_literal_pathspecs(&mut Command::new("git"))
             .current_dir(&self.root_path)
-            // A name such as `[id].tsx` must not match other files.
-            .args(["--literal-pathspecs", "add", "--"])
+            .args(["add", "--"])
             .arg(path)
             .output()
             .map_err(|e| TuicrError::VcsCommand(format!("Failed to run git: {e}")))?;
@@ -744,7 +744,7 @@ fn run_git_diff_bytes(workdir: &Path, args: &[String], pathspecs: &[&Path]) -> R
     let mut command = Command::new("git");
     command.current_dir(workdir).args(NO_USER_DIFF_CONFIG);
     if !pathspecs.is_empty() {
-        command.arg("--literal-pathspecs");
+        use_literal_pathspecs(&mut command);
     }
     let mut child = command
         .args(args)

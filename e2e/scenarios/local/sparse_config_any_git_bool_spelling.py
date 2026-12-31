@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-# Covers slop audit s07-003: Git reads `True` and a key without a value as true, tuicr only read lowercase `true`, so a
-# hand-edited sparse checkout was opened with libgit2, which does not support it, instead of the Git CLI backend.
+# Covers slop audit s07-003: Git reads `True`, `0x2`, `1K` and a key without a value as true, tuicr only read a few
+# lowercase spellings, so a hand-edited sparse checkout was opened with libgit2, which does not support it, instead of
+# the Git CLI backend.
 from e2e import Scenario, flows, repos, scenario
 
 
 @scenario
 def main(s: Scenario) -> None:
     git = flows.GitCalls(s)
-    for name, line in (
-        ("plain", "sparseCheckout = true"),
-        ("title", "sparseCheckout = True"),
-        ("bare", "sparseCheckout"),
-    ):
+    for number, value in enumerate((" = true", " = True", "", " = 0x2", " = 1K")):
+        name, line = f"case{number}", f"sparseCheckout{value}"
         repo = repos.git_repo(s.dir / name)
         with (repo / ".git" / "config").open("a") as config:
             config.write(f"[core]\n\t{line}\n")

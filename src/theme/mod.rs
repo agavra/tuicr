@@ -1817,8 +1817,8 @@ pub(crate) fn built_in_theme_names() -> Vec<String> {
 
 /// Names of `*.toml` theme files in the user's local theme directory,
 /// sorted, without the `.toml` extension. Missing directory -> empty list.
-/// Leaves out names [`resolve_theme_name`] would not load from this directory,
-/// such as that of a bundled theme.
+/// Leaves out what [`resolve_theme_name`] would not load from this directory:
+/// a malformed file, or one named like a bundled theme.
 pub(crate) fn list_local_theme_names(theme_dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(theme_dir) else {
         return Vec::new();
@@ -1832,7 +1832,8 @@ pub(crate) fn list_local_theme_names(theme_dir: &Path) -> Vec<String> {
             }
             let name = path.file_stem()?.to_str()?;
             let loads_from_here = ThemeArg::parse_name(name).is_none()
-                && validate_local_theme_name(name).as_deref() == Ok(name);
+                && validate_local_theme_name(name).as_deref() == Ok(name)
+                && load_local_theme_from_path(&path).is_ok();
             loads_from_here.then(|| name.to_string())
         })
         .collect();
@@ -2354,7 +2355,7 @@ pub(crate) fn resolve_theme_name(
 
 /// [`resolve_theme_name`] in the user's theme directory. Bundled themes resolve
 /// even where that directory cannot be determined (no `HOME`).
-fn resolve_user_theme_name(name: &str) -> Result<Option<(Theme, Vec<String>)>, String> {
+pub(crate) fn resolve_user_theme_name(name: &str) -> Result<Option<(Theme, Vec<String>)>, String> {
     if let Some(theme) = ThemeArg::parse_name(name) {
         return Ok(Some((resolve_theme(theme), Vec::new())));
     }
@@ -2932,6 +2933,8 @@ mode_bg = "#82aaff"
         for name in ["mine", "dark", "Nord-Dark", " padded"] {
             write_local_theme(dir.path(), name, &sample_local_theme_body(""));
         }
+        write_local_theme(dir.path(), "syntax-error", "bg_highlight =");
+        write_local_theme(dir.path(), "incomplete", "bg_highlight = \"#000000\"\n");
         fs::create_dir(dir.path().join("folder.toml")).expect("create directory");
 
         assert_eq!(list_local_theme_names(dir.path()), ["mine"]);

@@ -6,7 +6,7 @@ use crate::error::{Result, TuicrError};
 use crate::model::DiffFile;
 use crate::syntax::SyntaxHighlighter;
 
-use super::{cli::build_untracked_diff_file, raw::path_buf_from_bytes};
+use super::{cli::build_untracked_diff_file, raw::path_buf_from_bytes, use_literal_pathspecs};
 
 /// Resolve CLI paths from the invocation directory and keep checkout-relative
 /// paths for diff rendering, session anchors and subsequent reloads.
@@ -51,9 +51,9 @@ pub(crate) fn load_diff(
     let root = root.canonicalize()?;
     // Omitting exclude rules includes explicitly named Git-ignored drafts.
     // Literal pathspecs keep names containing Git pathspec syntax exact.
-    let output = Command::new("git")
+    let output = use_literal_pathspecs(&mut Command::new("git"))
         .current_dir(&root)
-        .args(["--literal-pathspecs", "ls-files", "--others", "-z", "--"])
+        .args(["ls-files", "--others", "-z", "--"])
         .args(paths)
         .output()?;
     if !output.status.success() {

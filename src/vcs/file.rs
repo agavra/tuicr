@@ -30,6 +30,9 @@ use crate::vcs::{enhance_with_full_file_highlight, slice_context_lines};
 /// pre-enumerated path list (from [`VcsBackend::list_tracked_paths`]).
 pub struct FileBackend {
     info: VcsInfo,
+    /// The root's canonical path when the review was opened. Files stay confined
+    /// to it even if the root itself is replaced by a symlink later.
+    canonical_root: PathBuf,
     /// Absolute paths of every candidate file, in the order the diff lists
     /// them, paired with the size recorded at discovery time (the fallback
     /// when the load-time stat fails). Binary files are still in here; see
@@ -136,7 +139,7 @@ impl FileBackend {
             FileMode::Pristine => unreachable!("pristine mode uses new_pristine"),
         };
         let info = VcsInfo {
-            root_path,
+            root_path: root_path.clone(),
             head_commit,
             branch_name: None,
             vcs_type: VcsType::File,
@@ -144,6 +147,7 @@ impl FileBackend {
 
         Ok(Self {
             info,
+            canonical_root: root_path,
             files,
             excluded: OnceLock::new(),
             mode,
@@ -187,7 +191,8 @@ impl FileBackend {
 
         files.sort();
 
-        if !contains_text_file(&canonical_or_self(&root), &files) {
+        let canonical_root = canonical_or_self(&root);
+        if !contains_text_file(&canonical_root, &files) {
             return Err(TuicrError::NoChanges);
         }
 
@@ -200,6 +205,7 @@ impl FileBackend {
 
         Ok(Self {
             info,
+            canonical_root,
             files,
             excluded: OnceLock::new(),
             mode: FileMode::Pristine,
@@ -364,7 +370,6 @@ impl FileBackend {
             .min(self.files.len());
         let next = AtomicUsize::new(0);
         let excluded = self.excluded.get();
-        let root = canonical_or_self(&self.info.root_path);
         let work = || {
             let mut loaded = Vec::new();
             let mut unopened = Vec::new();
@@ -376,7 +381,7 @@ impl FileBackend {
                 if excluded.is_some_and(|excluded| excluded.contains(&index)) {
                     continue;
                 }
-                let Some(opened) = open_text_file(&root, path) else {
+                let Some(opened) = open_text_file(&self.canonical_root, path) else {
                     unopened.push(index);
                     continue;
                 };
@@ -414,8 +419,7 @@ impl FileBackend {
 
 impl FileBackend {
     fn resolve_confined_file(&self, file_path: &Path) -> Option<PathBuf> {
-        let root = &self.info.root_path;
-        confined_file(&canonical_or_self(root), &root.join(file_path))
+        confined_file(&self.canonical_root, &self.info.root_path.join(file_path))
     }
 }
 
@@ -1198,6 +1202,21 @@ mod tests {
 
         let diffs = backend.get_working_tree_diff(&highlighter()).unwrap();
         assert_eq!(names(&diffs), ["a.txt"]);
+
+        // the reviewed root itself
+        fs::write(outside.path().join("a.txt"), "secret\n").unwrap();
+        let aside = tempfile::tempdir().unwrap();
+        fs::rename(&root, aside.path().join("moved")).unwrap();
+        symlink(outside.path(), &root).unwrap();
+        assert!(matches!(
+            backend.get_working_tree_diff(&highlighter()),
+            Err(TuicrError::NoChanges)
+        ));
+        let a = Path::new("a.txt");
+        assert!(backend.file_line_count(a, FileStatus::Added, None).is_err());
+        let context = backend.fetch_context_lines(a, FileStatus::Added, None, 1, 1);
+        assert!(context.unwrap().is_empty());
+        fs::remove_file(&root).unwrap();
     }
 
     // ---------- Property test for open_text_file ----------
