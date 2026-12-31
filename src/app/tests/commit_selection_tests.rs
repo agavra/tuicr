@@ -1053,6 +1053,42 @@ fn space_in_inline_selector_still_toggles_commit_selection() {
     assert_eq!(app.commit_selection_range, Some((2, 5)));
 }
 
+/// Expanded context and EOF line counts read the revision the diff on screen
+/// ends at. The selection can say something else: a deselected commit's diff
+/// stays, and so does the previous diff when loading the next one fails.
+#[test]
+fn should_read_context_at_the_revision_of_the_displayed_diff() {
+    let rows = vec![
+        App::staged_commit_entry(),
+        App::unstaged_commit_entry(),
+        normal_commit("c3"),
+        normal_commit("c2"),
+        normal_commit("c1"),
+    ];
+    let ids = ["c1", "c2", "c3"].map(String::from).to_vec();
+    let mut app = build_app(rows.clone());
+    app.review_commits = rows;
+    app.diff_source = DiffSource::StagedUnstagedAndCommits(ids);
+    let path = PathBuf::from("src/shared.rs");
+    for range in [(4, 4), (3, 4)] {
+        let files = vec![commit_only_file(&path, Vec::new())];
+        app.commit_diff_cache.insert(range, files);
+    }
+    assert_eq!(app.ref_commit(), None, "the whole review ends at the files");
+
+    for (range, loads, revision) in [
+        (Some((4, 4)), true, "c1"),
+        (Some((3, 4)), true, "c2"),
+        (None, true, "c2"),
+        // Not cached, and this backend has no such diff.
+        (Some((0, 4)), false, "c2"),
+    ] {
+        app.commit_selection_range = range;
+        assert_eq!(app.reload_inline_selection().is_ok(), loads, "{range:?}");
+        assert_eq!(app.ref_commit(), Some(revision), "{range:?}");
+    }
+}
+
 /// A commit subset hashes differently from the cumulative diff. Narrowing the
 /// commit pane must not read that as the file changing and drop its mark.
 #[test]

@@ -921,6 +921,98 @@ fn should_reconcile_a_full_worktree_reload_when_the_commit_pane_is_narrowed() {
     assert_eq!(app.session.reviewed_count(), 0);
 }
 
+/// With every commit deselected the narrowed diff stays, until a reload shows
+/// what no selection stands for: the whole review.
+#[test]
+fn should_read_context_at_the_whole_range_once_a_reload_shows_it() {
+    let _reviews = TestReviewsDir::new();
+    let vcs = ScriptedVcs::new();
+    for hash in [1, 2] {
+        let file = make_diff_file("a.rs", FileStatus::Modified, hash);
+        vcs.push_commit_range_diff(Ok(vec![file]));
+    }
+    let mut app = build_app_with_scripted_vcs(Vec::new(), vcs);
+    app.diff_source = DiffSource::CommitRange(vec!["c1".to_string(), "c2".to_string()]);
+    app.review_commits = vec![make_commit_info("c2"), make_commit_info("c1")];
+    assert_eq!(app.ref_commit(), Some("c2"));
+
+    app.commit_selection_range = Some((1, 1));
+    app.reload_diff_files().expect("reload should succeed");
+    app.commit_selection_range = None;
+    assert_eq!(app.ref_commit(), Some("c1"));
+
+    app.reload_diff_files().expect("reload should succeed");
+    assert_eq!(app.ref_commit(), Some("c2"));
+}
+
+/// A watch worker can read the files, then lose the race to a manual reload
+/// that reads newer content. Its result must not land on top of the reload.
+#[test]
+fn should_drop_a_pending_watch_result_once_a_manual_reload_landed() {
+    let _reviews = TestReviewsDir::new();
+    let version = |hash| vec![make_diff_file("a.rs", FileStatus::Modified, hash)];
+    let request = DiffWatchReloadRequest {
+        diff_source: DiffSource::WorkingTree,
+        commit_selection_range: None,
+    };
+    for newest in [Some(3), None] {
+        let vcs = ScriptedVcs::new();
+        if let Some(hash) = newest {
+            vcs.push_working_tree_diff(Ok(version(hash)));
+        }
+        let mut app = build_app_with_scripted_vcs(version(1), vcs);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.diff_watch_reload = Some(DiffWatchReload {
+            request: request.clone(),
+            rx,
+        });
+        let _ = tx.send(DiffWatchReloadEvent::Done {
+            request: request.clone(),
+            result: Ok(Some(version(2))),
+            commits: None,
+            change_status: None,
+        });
+
+        match newest {
+            Some(_) => {
+                app.reload_diff_files().expect("reload should succeed");
+            }
+            None => app.show_emptied_review(),
+        }
+        app.poll_diff_watch_changes();
+
+        let shown: Vec<u64> = app.diff_files.iter().map(|f| f.content_hash).collect();
+        assert_eq!(shown, Vec::from_iter(newest));
+    }
+}
+
+/// `content_hash` covers line text only, so hunks that merely moved keep it.
+#[test]
+fn should_return_fetched_files_when_only_line_numbers_or_the_old_path_changed() {
+    let at = |start, old_path: Option<&str>| {
+        let mut file = make_diff_file("a.rs", FileStatus::Modified, 1);
+        file.old_path = old_path.map(PathBuf::from);
+        file.hunks = vec![make_hunk(start, "same text")];
+        file
+    };
+    for (shown, fetched, changed) in [
+        (at(10, None), at(10, None), false),
+        (at(10, None), at(13, None), true),
+        (at(10, Some("b.rs")), at(10, Some("c.rs")), true),
+    ] {
+        let vcs = ScriptedVcs::new();
+        vcs.push_working_tree_diff(Ok(vec![fetched.clone()]));
+        vcs.push_working_tree_diff(Ok(vec![fetched]));
+        let app = build_app_with_scripted_vcs(vec![shown], vcs);
+
+        let result = app
+            .fetch_changed_diff_files()
+            .expect("fetch should succeed");
+
+        assert_eq!(result.is_some(), changed);
+    }
+}
+
 #[test]
 fn should_return_none_when_fetched_diff_is_unchanged() {
     let files = vec![

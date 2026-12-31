@@ -75,8 +75,7 @@ impl App {
         self.pr_reload_rx = None;
         self.pr_range_reload_state = None;
         self.pr_range_reload_rx = None;
-        // Latest known remote head — equal to the session head at open time;
-        // refreshed by future `gh pr view` calls in PR 6.
+        // Latest known remote head — equal to the session head at open time.
         self.current_pr_head = Some(details.head_sha.clone());
         self.input_mode = InputMode::Normal;
         self.file_picker = FilePickerState::default();
@@ -379,6 +378,17 @@ impl App {
         self.rebuild_annotations();
     }
 
+    /// Whether the PR diff on screen is the comparison the commit selection
+    /// asks for. It is not while a range diff loads, after one failed, or once
+    /// every commit was deselected: the previous diff then stays on screen.
+    pub(in crate::app) fn pr_selection_is_displayed(&self) -> bool {
+        let selected =
+            Self::is_strict_commit_selection(self.commit_selection_range, self.pr_commits.len())
+                .then(|| self.pr_range_sha_pair())
+                .flatten();
+        selected == self.applied_pr_context
+    }
+
     /// Whether an async result for `(repository, number, head)` belongs to the
     /// PR session on screen now, not the one it was spawned from.
     pub(in crate::app) fn pr_result_is_current(
@@ -501,7 +511,9 @@ impl App {
         self.pr_range_reload_rx = None;
 
         let PrRangeReloadEvent::Done { request, result } = event;
-        let in_flight = self.pr_range_reload_state.clone();
+        // State and receiver belong to one request, so the state goes even when
+        // the result is dropped: nothing is left to clear its spinner later.
+        let in_flight = self.pr_range_reload_state.take();
         // Only apply if this result still matches the active in-flight
         // request — toggling again, switching PRs, or reloading the head
         // before this lands invalidates it.
@@ -519,7 +531,6 @@ impl App {
         if !still_active {
             return;
         }
-        self.pr_range_reload_state = None;
         // The stored request also knows which folders to leave collapsed.
         let request = in_flight.unwrap_or(request);
 
@@ -828,6 +839,7 @@ impl App {
                 self.range_diff_files = Some(opened.diff_files.clone());
             }
             self.diff_files = opened.diff_files;
+            self.applied_pr_context = None;
             self.clear_expanded_gaps();
             for file in &self.diff_files {
                 self.session.add_diff_file(file);

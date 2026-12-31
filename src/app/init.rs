@@ -281,14 +281,14 @@ impl App {
                 .into_iter()
                 .rev()
                 .collect();
-                // Prepend the staged/unstaged entries `worktree_row_status` calls for
+                // Prepend the staged/unstaged entries `WorkingCopyModel::worktree_rows` calls for
                 let worktree_status = Self::get_change_status_with_ignore(
                     vcs.as_ref(),
                     &vcs_info.root_path,
                     highlighter,
                     options.path_filter,
                 )?;
-                let rows = Self::worktree_row_status(vcs.working_copy_model(), worktree_status);
+                let rows = vcs.working_copy_model().worktree_rows(worktree_status);
                 let mut all_commits = Vec::new();
                 if rows.staged {
                     all_commits.push(Self::staged_commit_entry());
@@ -425,10 +425,10 @@ impl App {
                 return Err(TuicrError::NoChanges);
             }
 
-            // Rows come from `worktree_row_status`, which keeps both for Git
+            // Rows come from `WorkingCopyModel::worktree_rows`, which keeps both for Git
             // even when a side is empty. The default source below still
             // follows the real status.
-            let rows = Self::worktree_row_status(vcs.working_copy_model(), change_status);
+            let rows = vcs.working_copy_model().worktree_rows(change_status);
             let mut commit_list = commits.clone();
             if rows.staged {
                 commit_list.insert(0, Self::staged_commit_entry());
@@ -699,6 +699,8 @@ impl App {
             file_line_count_cache: HashMap::new(),
             line_counts: Default::default(),
             applied_pr_context: None,
+            narrowed_revision: None,
+            submit_basis: None,
             line_annotations: Vec::new(),
             navigation_index: NavigationIndex::default(),
             cursor_tree_selection: None,

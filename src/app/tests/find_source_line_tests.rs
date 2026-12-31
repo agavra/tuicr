@@ -1,4 +1,17 @@
+use crate::app::tests::render_perf_tests::app_with;
 use crate::app::*;
+
+fn find_source_line(
+    annotations: &[AnnotatedLine],
+    current_file: usize,
+    target_lineno: u32,
+    side: LineSide,
+) -> FindSourceLineResult {
+    let mut app = app_with(Vec::new());
+    app.line_annotations = annotations.to_vec();
+    app.diff_state.current_file_idx = current_file;
+    app.find_source_line_in_diff(target_lineno, side)
+}
 
 fn make_diff_line(file_idx: usize, new_lineno: Option<u32>) -> AnnotatedLine {
     AnnotatedLine::DiffLine {

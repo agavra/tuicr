@@ -1,14 +1,16 @@
 use super::*;
 use crate::forge::traits::SubmitReceipts;
 
+/// What a submit's anchors were mapped against: base and head of the diff on
+/// screen, and a fingerprint of that diff. A reload can replace the diff while
+/// the confirmation is open, and even one at the same revisions can differ.
+pub(super) type SubmitBasis = (String, String, u64);
+
 impl App {
     /// Drive `:submit*` preflight: walk every local-draft comment in the
     /// current PR session, map each one against the displayed diff, bucket
     /// the results, and transition into the resolver (when there are
     /// unmappable comments) or the final-confirmation modal.
-    ///
-    /// PR 5 does not call the network; `[y]` in the confirmation modal
-    /// stubs a "PR 6 will wire the network call" info message.
     pub fn start_submit(&mut self, event: crate::forge::submit::SubmitEvent) {
         self.start_submit_with(event, false);
     }
@@ -35,6 +37,17 @@ impl App {
         // A merged or closed PR takes only a Comment review; votes and drafts stay blocked.
         if let Some(warning) = self.submit_read_only_warning(event) {
             self.set_warning(warning);
+            return;
+        }
+        // Everything below anchors comments from the diff on screen to the
+        // selected commits, so the two have to agree.
+        if !self.pr_selection_is_displayed() {
+            self.set_warning(if self.pr_range_reload_state.is_some() {
+                "Cannot submit: the selected commits' diff is still loading"
+            } else {
+                "Cannot submit: the diff on screen is not the selected commits' diff. \
+                 Select the commits again to load it"
+            });
             return;
         }
         // When the inline commit selector shows a strict subset, comments
@@ -173,6 +186,7 @@ impl App {
 
         let resolver_choices = vec![ResolverAction::default(); unmappable.len()];
         let has_unmappable = !unmappable.is_empty();
+        self.submit_basis = self.current_submit_basis();
         self.submit_state = Some(SubmitState {
             event,
             mappable,
@@ -209,18 +223,13 @@ impl App {
 
     /// Move the action-picker cursor down by one row, wrapping at the end.
     pub fn submit_picker_cursor_down(&mut self) {
-        let total = SUBMIT_PICKER_EVENTS.len();
-        if total > 0 {
-            self.submit_picker_cursor = (self.submit_picker_cursor + 1) % total;
-        }
+        self.submit_picker_cursor = (self.submit_picker_cursor + 1) % SUBMIT_PICKER_EVENTS.len();
     }
 
     /// Move the action-picker cursor up by one row, wrapping at the start.
     pub fn submit_picker_cursor_up(&mut self) {
         let total = SUBMIT_PICKER_EVENTS.len();
-        if total > 0 {
-            self.submit_picker_cursor = (self.submit_picker_cursor + total - 1) % total;
-        }
+        self.submit_picker_cursor = (self.submit_picker_cursor + total - 1) % total;
     }
 
     /// Confirm the action picker selection: dispatch into preflight with the
@@ -293,9 +302,7 @@ impl App {
     }
 
     /// True iff the original review head and the latest known PR head
-    /// disagree. PR 5 cannot trigger this (the open-time head equals
-    /// `current_pr_head`), but the field is exposed so the renderer can
-    /// fold the warning in once PR 6 refreshes the remote head.
+    /// disagree.
     pub fn submit_head_is_stale(&self) -> bool {
         let Some(state) = self.submit_state.as_ref() else {
             return false;
@@ -304,6 +311,15 @@ impl App {
             Some(latest) => latest != state.commit_id,
             None => false,
         }
+    }
+
+    fn current_submit_basis(&self) -> Option<SubmitBasis> {
+        let DiffSource::PullRequest(pr) = &self.diff_source else {
+            return None;
+        };
+        let (base, head) = Self::pr_context_revisions(pr, self.applied_pr_context.as_ref());
+        let fingerprint = super::diff_load::diff_files_fingerprint(&self.diff_files, false);
+        Some((base.to_owned(), head.to_owned(), fingerprint))
     }
 
     /// Warning when the open PR's read-only state forbids `event`; `None`
@@ -322,7 +338,7 @@ impl App {
         })
     }
 
-    /// Confirm submit — PR 6 dispatches the async `gh api .../reviews` call.
+    /// Confirm submit and dispatch the async create-review call.
     /// Builds the body + payload on the main thread, saves the session, then
     /// hands off to `spawn_pr_submit`. The modal disappears immediately; a
     /// status-bar spinner takes over until the result lands in
@@ -335,6 +351,19 @@ impl App {
         {
             self.cancel_submit();
             self.set_warning(warning);
+            return;
+        }
+        // The same reload may have replaced the diff the anchors came from, for
+        // example a narrowed one by the whole PR's.
+        if self.submit_state.is_some()
+            && (!self.pr_selection_is_displayed()
+                || self.submit_basis != self.current_submit_basis())
+        {
+            self.cancel_submit();
+            self.set_warning(
+                "Not submitted: the diff changed while the submit was open. \
+                 Check your comments and submit again",
+            );
             return;
         }
         if let Err(e) = self.spawn_pr_submit() {
@@ -512,23 +541,41 @@ impl App {
             in_flight.pr_number,
             &in_flight.pr_head_sha,
         ) {
-            match result {
+            let saved = match result {
                 Ok(response) => self.persist_submit_receipt_to_origin(&in_flight, &response),
                 // Comments that posted before the failure belong to their own
                 // PR's session too, or a retry there would post them again.
-                Err(_) => {
-                    if let Some(posted) = Self::partially_posted(&in_flight, &partial) {
-                        self.persist_submit_receipt_to_origin(&posted, &Self::partial_response());
+                Err(_) => match Self::partially_posted(&in_flight, &partial) {
+                    Some(posted) => {
+                        self.persist_submit_receipt_to_origin(&posted, &Self::partial_response())
                     }
+                    None => Ok(()),
+                },
+            };
+            match saved {
+                Ok(()) => {
+                    self.set_message("Discarded stale submit result (PR was reloaded)".to_string());
                 }
+                Err(e) => self.set_error(format!(
+                    "Comments were posted to {}#{}, but this could not be saved in that review, \
+                     which will offer them for submit again: {e}",
+                    in_flight.repository.slug(),
+                    in_flight.pr_number,
+                )),
             }
-            self.set_message("Discarded stale submit result (PR was reloaded)".to_string());
             return;
         }
 
-        if result.is_err() {
-            self.lock_partially_submitted(&in_flight, &partial);
-        }
+        let result =
+            result.map_err(
+                |error| match self.lock_partially_submitted(&in_flight, &partial) {
+                    Ok(()) => error,
+                    Err(e) => format!(
+                        "{error}. Some comments were posted, but this could not be saved locally \
+                     (:w to retry): {e}"
+                    ),
+                },
+            );
         self.finish_pr_submit(in_flight, result);
     }
 
@@ -539,12 +586,20 @@ impl App {
         &mut self,
         in_flight: &SubmitInFlightState,
         partial: &SubmitReceipts,
-    ) {
+    ) -> Result<()> {
         let Some(posted) = Self::partially_posted(in_flight, partial) else {
-            return;
+            return Ok(());
         };
         self.apply_submit_success(&posted, &Self::partial_response());
-        let _ = self.save_current_session_merging_external();
+        self.save_submit_receipt()
+    }
+
+    /// Save the session after a submit changed its comments. When that fails it
+    /// is unsaved work: a reopened review would submit the comments again.
+    fn save_submit_receipt(&mut self) -> Result<()> {
+        let saved = self.save_current_session_merging_external();
+        self.dirty |= saved.is_err();
+        saved.map(|_| ())
     }
 
     /// The part of `in_flight` that the receipts say went out, if any.
@@ -620,7 +675,7 @@ impl App {
         self.apply_submit_success(&in_flight, &response);
 
         // Post-submit save — captures the lifecycle transitions.
-        let _ = self.save_current_session_merging_external();
+        let saved = self.save_submit_receipt();
 
         let inline_count = in_flight.mappable.len();
         let summary_count = in_flight.moved_to_summary_count;
@@ -651,7 +706,12 @@ impl App {
         if in_flight.event != SubmitEvent::Draft {
             self.mark_pr_commits_reviewed_through(&in_flight.head_sha_snapshot);
         }
-        self.set_message(message);
+        match saved {
+            Ok(()) => self.set_message(message),
+            Err(e) => self.set_warning(format!(
+                "{message}, but this could not be saved locally (:w to retry): {e}"
+            )),
+        }
 
         // Refetch remote threads so the just-submitted comments appear immediately.
         self.refetch_pr_threads();
@@ -672,22 +732,22 @@ impl App {
     }
 
     /// Write the submit receipt into the session of the PR it was posted to,
-    /// when that is not the PR now on screen. Best-effort: a missing or
-    /// unreadable session leaves the drafts as they were.
+    /// when that is not the PR now on screen. A session that no longer exists
+    /// has no drafts left to mark.
     fn persist_submit_receipt_to_origin(
         &self,
         in_flight: &SubmitInFlightState,
         response: &crate::forge::traits::GhCreateReviewResponse,
-    ) {
+    ) -> Result<()> {
         let key = crate::forge::traits::PrSessionKey::new(
             in_flight.repository.clone(),
             in_flight.pr_number,
             in_flight.pr_head_sha.clone(),
         );
-        let Ok(Some((path, origin))) = crate::persistence::storage::load_pr_session(&key) else {
-            return;
+        let Some((path, origin)) = crate::persistence::storage::load_pr_session(&key)? else {
+            return Ok(());
         };
-        let _ = crate::persistence::storage::save_session_by_identity(
+        crate::persistence::storage::save_session_by_identity(
             &origin.clone(),
             Some(&path),
             |latest| {
@@ -696,7 +756,8 @@ impl App {
                 session.updated_at = chrono::Utc::now();
                 Ok((session, ()))
             },
-        );
+        )?;
+        Ok(())
     }
 
     fn apply_submit_lifecycle(

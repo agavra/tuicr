@@ -563,6 +563,26 @@ fn should_jump_by_path_after_a_reload_reorders_the_diff() {
     );
 }
 
+/// Names that are not UTF-8 can look the same, so a row's text does not say
+/// which file it is.
+#[cfg(unix)]
+#[test]
+fn should_jump_to_the_picked_one_of_two_files_that_look_the_same() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = |bytes: &[u8]| PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+    let mut app = app_with(&["first", "second"]);
+    app.diff_files[0].new_path = Some(path(b"a\xfe.rs"));
+    app.diff_files[1].new_path = Some(path(b"a\xff.rs"));
+    app.rebuild_annotations();
+
+    app.enter_file_picker_mode();
+    assert_eq!(listed(&app), ["a\u{fffd}.rs", "a\u{fffd}.rs"]);
+    app.move_file_picker_selection(1);
+    app.confirm_file_picker();
+
+    assert_eq!(app.diff_state.current_file_idx, 1);
+}
+
 #[test]
 fn should_warn_instead_of_jumping_when_a_reload_dropped_the_file() {
     let mut app = app_with(PATHS);

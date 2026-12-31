@@ -429,27 +429,9 @@ impl App {
                     Some(Cow::Borrowed("(no changes)"))
                 }
             }
-            AnnotatedLine::SideBySideLine {
-                file_idx,
-                hunk_idx,
-                del_line_idx,
-                add_line_idx,
-                ..
-            } => {
-                let file = self.diff_files.get(*file_idx)?;
-                let hunk = file.hunks.get(*hunk_idx)?;
-
-                let del_content = del_line_idx
-                    .and_then(|idx| hunk.lines.get(idx))
-                    .map(|l| l.content.as_str())
-                    .unwrap_or("");
-                let add_content = add_line_idx
-                    .and_then(|idx| hunk.lines.get(idx))
-                    .map(|l| l.content.as_str())
-                    .unwrap_or("");
-                Some(Cow::Owned(format!("{} {}", del_content, add_content)))
-            }
-            AnnotatedLine::RemoteThreadLine { .. }
+            // Matched per side and per thread by the caller.
+            AnnotatedLine::SideBySideLine { .. }
+            | AnnotatedLine::RemoteThreadLine { .. }
             | AnnotatedLine::Spacing
             | AnnotatedLine::ReviewedBanner { .. } => None,
         }

@@ -313,6 +313,11 @@ impl App {
             self.set_message("No comments to navigate");
             return false;
         };
+        self.jump_to_comment(item);
+        true
+    }
+
+    fn jump_to_comment(&mut self, item: &CommentNavigatorItem) {
         let file_idx = item.path.as_deref().and_then(|path| {
             self.diff_files
                 .iter()
@@ -328,7 +333,6 @@ impl App {
         }
         self.center_cursor();
         self.focused_panel = FocusedPanel::Diff;
-        true
     }
 
     /// Open a comment selected in the summary view in the continuous diff.
@@ -519,7 +523,7 @@ impl App {
             .unwrap_or(0);
 
         self.comment_navigator_state.select(target_idx);
-        self.jump_to_selected_comment();
+        self.jump_to_comment(&items[target_idx]);
         self.set_message(format!("Comment {}/{}", target_idx + 1, items.len()));
     }
 
@@ -546,7 +550,7 @@ impl App {
             .unwrap_or(items.len() - 1);
 
         self.comment_navigator_state.select(target_idx);
-        self.jump_to_selected_comment();
+        self.jump_to_comment(&items[target_idx]);
         self.set_message(format!("Comment {}/{}", target_idx + 1, items.len()));
     }
 
@@ -590,11 +594,10 @@ impl App {
         }
     }
 
-    /// Find the comment at the current cursor position
-    /// True when the cursor is on a row that belongs to a fetched-from-GitHub
-    /// review thread. Remote threads are read-only in v1; surfaced as a
-    /// distinct condition so the handler can produce a clearer message than
-    /// the generic "no comment at cursor".
+    /// True when the cursor is on a row that belongs to a review thread fetched
+    /// from the forge. Remote threads are read-only; surfaced as a distinct
+    /// condition so the handler can produce a clearer message than the generic
+    /// "no comment at cursor".
     pub fn cursor_on_remote_thread(&self) -> bool {
         matches!(
             self.line_annotations.get(self.diff_state.cursor_line),
@@ -955,39 +958,20 @@ impl App {
         // First annotation row of the comment under the cursor, so we can place
         // the text cursor on the line the diff cursor is actually pointing at.
         let block_start = self.comment_block_start(self.diff_state.cursor_line);
+        let is_review_level = matches!(location, Some(CommentLocation::Review { .. }));
+        let is_file_level = matches!(location, Some(CommentLocation::File { .. }));
 
-        match location {
+        // Every index is the absolute one into the stored comments.
+        let found = match location {
             Some(CommentLocation::Review { index }) => {
-                if let Some(comment) = self.session.review_comments.get(index) {
-                    self.input_mode = InputMode::Comment;
-                    self.diff_state.scroll_x = 0;
-                    self.comment_buffer = comment.content.clone();
-                    self.comment_cursor =
-                        self.comment_current_line_cursor(block_start, cursor_at_end);
-                    self.comment_type = comment.comment_type.clone();
-                    self.comment_is_review_level = true;
-                    self.comment_is_file_level = false;
-                    self.comment_line = None;
-                    self.editing_comment_id = Some(comment.id.clone());
-                    return true;
-                }
+                let comment = self.session.review_comments.get(index);
+                comment.map(|comment| (comment, None))
             }
             Some(CommentLocation::File { path, index }) => {
-                if let Some(review) = self.session.files.get(&path)
-                    && let Some(comment) = review.file_comments.get(index)
-                {
-                    self.input_mode = InputMode::Comment;
-                    self.diff_state.scroll_x = 0;
-                    self.comment_buffer = comment.content.clone();
-                    self.comment_cursor =
-                        self.comment_current_line_cursor(block_start, cursor_at_end);
-                    self.comment_type = comment.comment_type.clone();
-                    self.comment_is_review_level = false;
-                    self.comment_is_file_level = true;
-                    self.comment_line = None;
-                    self.editing_comment_id = Some(comment.id.clone());
-                    return true;
-                }
+                let review = self.session.files.get(&path);
+                review
+                    .and_then(|review| review.file_comments.get(index))
+                    .map(|comment| (comment, None))
             }
             Some(CommentLocation::Line {
                 path,
@@ -995,33 +979,28 @@ impl App {
                 side,
                 index,
             }) => {
-                if let Some(review) = self.session.files.get(&path)
-                    && let Some(comments) = review.line_comments.get(&line)
-                {
-                    // `comment_idx` from the annotation is the absolute index
-                    // into the stored Vec (see `push_comments`); look it up
-                    // directly, verifying the side matches.
-                    if let Some(comment) = comments.get(index)
-                        && comment.side.unwrap_or(LineSide::New) == side
-                    {
-                        self.input_mode = InputMode::Comment;
-                        self.diff_state.scroll_x = 0;
-                        self.comment_buffer = comment.content.clone();
-                        self.comment_cursor =
-                            self.comment_current_line_cursor(block_start, cursor_at_end);
-                        self.comment_type = comment.comment_type.clone();
-                        self.comment_is_review_level = false;
-                        self.comment_is_file_level = false;
-                        self.comment_line = Some((line, side));
-                        self.editing_comment_id = Some(comment.id.clone());
-                        return true;
-                    }
-                }
+                let review = self.session.files.get(&path);
+                review
+                    .and_then(|review| review.line_comments.get(&line)?.get(index))
+                    .filter(|comment| comment.side.unwrap_or(LineSide::New) == side)
+                    .map(|comment| (comment, Some((line, side))))
             }
-            None => {}
-        }
+            None => None,
+        };
+        let Some((comment, line)) = found else {
+            return false;
+        };
 
-        false
+        self.input_mode = InputMode::Comment;
+        self.diff_state.scroll_x = 0;
+        self.comment_buffer = comment.content.clone();
+        self.comment_type = comment.comment_type.clone();
+        self.editing_comment_id = Some(comment.id.clone());
+        self.comment_cursor = self.comment_current_line_cursor(block_start, cursor_at_end);
+        self.comment_is_review_level = is_review_level;
+        self.comment_is_file_level = is_file_level;
+        self.comment_line = line;
+        true
     }
 
     pub fn enter_comment_mode(&mut self, file_level: bool, line: Option<(u32, LineSide)>) {

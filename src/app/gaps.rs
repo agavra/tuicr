@@ -311,26 +311,17 @@ impl App {
         Ok(())
     }
 
-    /// Resolve the right `ContextProvider` for the current diff source.
-    /// In PR mode (with a forge backend present), expansion goes through the
-    /// forge; otherwise it goes through the local VCS backend.
+    /// The commit whose files the local diff on screen ends at, or `None` when
+    /// it ends at the working tree.
     pub(in crate::app) fn ref_commit(&self) -> Option<&str> {
-        match &self.diff_source {
+        let revision = match &self.diff_source {
             DiffSource::CommitRange(commits) => {
-                // When the inline commit selector narrows to a subrange,
-                // review_commits is newest-first so index `start` is the
-                // newest selected commit — that's the snapshot to read from.
-                if let Some((start, _)) = self.commit_selection_range {
-                    self.review_commits
-                        .get(start)
-                        .map(|c| c.id.as_str())
-                        .or_else(|| commits.last().map(|s| s.as_str()))
-                } else {
-                    commits.last().map(|s| s.as_str())
-                }
+                self.narrowed_revision.as_ref().or_else(|| commits.last())
             }
+            DiffSource::StagedUnstagedAndCommits(_) => self.narrowed_revision.as_ref(),
             _ => None,
-        }
+        };
+        revision.map(String::as_str)
     }
 
     pub(super) fn pr_context_revisions<'a>(
@@ -343,6 +334,9 @@ impl App {
         )
     }
 
+    /// Resolve the right `ContextProvider` for the current diff source.
+    /// In PR mode (with a forge backend present), expansion goes through the
+    /// forge; otherwise it goes through the local VCS backend.
     pub(in crate::app) fn context_provider(&self) -> Box<dyn ContextProvider + '_> {
         if let (DiffSource::PullRequest(pr), Some(backend)) =
             (&self.diff_source, self.forge_backend.as_ref())

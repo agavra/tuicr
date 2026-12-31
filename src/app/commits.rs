@@ -221,7 +221,7 @@ impl App {
         // Check if there might be more commits
         self.has_more_commit = commits.len() >= VISIBLE_COMMIT_COUNT;
         self.commit_list = commits;
-        let rows = Self::worktree_row_status(self.vcs.working_copy_model(), change_status);
+        let rows = self.vcs.working_copy_model().worktree_rows(change_status);
         if rows.staged {
             self.commit_list.insert(0, Self::staged_commit_entry());
         }
@@ -570,7 +570,7 @@ impl App {
                     self.path_filter.as_deref(),
                 )?;
                 self.worktree_status = Some(change_status);
-                let rows = Self::worktree_row_status(self.vcs.working_copy_model(), change_status);
+                let rows = self.vcs.working_copy_model().worktree_rows(change_status);
                 if rows.staged {
                     commits.push(Self::staged_commit_entry());
                 }
@@ -1260,6 +1260,7 @@ impl App {
             self.revision_draft_paths(),
             self.theme.syntax_highlighter(),
         )?;
+        self.narrowed_revision = self.selected_narrowed_revision();
 
         // Register the files in the session. `r`, `R` and the comment path all
         // look a file up here, so a file reachable only through a narrowed

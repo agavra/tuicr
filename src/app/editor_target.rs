@@ -54,15 +54,25 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    match std::fs::symlink_metadata(dir) {
-        Ok(_) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            let mut builder = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            builder.create(dir)?;
-        }
-        Err(err) => return Err(err),
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let meta = ensure_real_dir(dir, &builder)?;
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        check_owner_only(dir, &meta, unsafe { libc::geteuid() })?;
+    }
+    Ok(())
+}
+
+/// Create `dir` unless it exists, and insist it is a directory and not a
+/// symlink to one. Another tuicr may create it at the same moment, so an
+/// existing entry is judged by what it is, never by who made it.
+fn ensure_real_dir(dir: &Path, builder: &std::fs::DirBuilder) -> io::Result<std::fs::Metadata> {
+    match builder.create(dir) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
     }
     let meta = std::fs::symlink_metadata(dir)?;
     if !meta.is_dir() {
@@ -71,12 +81,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
             dir.display()
         )));
     }
-    #[cfg(unix)]
-    {
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        check_owner_only(dir, &meta, unsafe { libc::geteuid() })?;
-    }
-    Ok(())
+    Ok(meta)
 }
 
 #[cfg(unix)]
@@ -176,17 +181,7 @@ pub(in crate::app) fn materialize(root: &Path, path: &Path, content: &str) -> io
         if let Some(part) = component {
             dir.push(part);
         }
-        match std::fs::symlink_metadata(&dir) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => {
-                return Err(io::Error::other(format!(
-                    "{} is not a directory",
-                    dir.display()
-                )));
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => std::fs::create_dir(&dir)?,
-            Err(err) => return Err(err),
-        }
+        ensure_real_dir(&dir, &std::fs::DirBuilder::new())?;
     }
     if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         return Ok(());
@@ -396,6 +391,27 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
+        }
+    }
+
+    /// Two instances sharing the cache can both find a directory missing.
+    #[test]
+    fn concurrent_callers_can_create_the_same_directories() {
+        for _ in 0..50 {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let base = dir.path().join("snapshots");
+            let path = base.join("a").join("b").join("main.rs");
+            let start = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        start.wait();
+                        private_dir(&base).expect("private dir");
+                        materialize(&base, &path, "x\n").expect("snapshot");
+                    });
+                }
+            });
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "x\n");
         }
     }
 

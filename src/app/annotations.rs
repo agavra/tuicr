@@ -21,6 +21,17 @@ struct PrLineCountBatch {
     rx: Receiver<Vec<Option<u32>>>,
 }
 
+/// What can hang below one file's diff rows, and which of it is visible.
+struct AnchoredComments<'a> {
+    file_idx: usize,
+    line_comments: &'a HashMap<u32, Vec<crate::model::Comment>>,
+    path: &'a Path,
+    remote_threads: &'a [crate::forge::remote_comments::RemoteReviewThread],
+    remote_index: &'a RemoteThreadIndex,
+    viewport_width: usize,
+    commit_set: Option<&'a std::collections::HashSet<String>>,
+}
+
 impl App {
     pub(super) fn invalidate_local_line_counts(&mut self) {
         self.line_counts.revisions.clear();
@@ -310,6 +321,7 @@ impl App {
         }
 
         self.navigation_index.overview_rows = self.line_annotations.len();
+        let no_comments = HashMap::new();
         for (file_idx, file) in self.diff_files.iter().enumerate() {
             // Single-file view renders only the currently focused file,
             // so the annotation stream must skip every other file or
@@ -379,14 +391,19 @@ impl App {
                 self.line_annotations
                     .push(AnnotatedLine::BinaryOrEmpty { file_idx });
             } else {
-                // Get line comments for this file
-                let line_comments = self
-                    .session
-                    .files
-                    .get(path)
-                    .map(|r| &r.line_comments)
-                    .cloned()
-                    .unwrap_or_default();
+                let anchored = AnchoredComments {
+                    file_idx,
+                    line_comments: self
+                        .session
+                        .files
+                        .get(path)
+                        .map_or(&no_comments, |review| &review.line_comments),
+                    path,
+                    remote_threads: &self.forge_review_threads,
+                    remote_index: &remote_index,
+                    viewport_width: self.diff_state.viewport_width,
+                    commit_set: commit_set.as_ref(),
+                };
 
                 for (hunk_idx, hunk) in file.hunks.iter().enumerate() {
                     // Calculate gap before this hunk
@@ -427,29 +444,17 @@ impl App {
                         DiffViewMode::Unified => {
                             Self::build_unified_diff_annotations(
                                 &mut self.line_annotations,
-                                file_idx,
                                 hunk_idx,
                                 &hunk.lines,
-                                &line_comments,
-                                path,
-                                &self.forge_review_threads,
-                                &remote_index,
-                                self.diff_state.viewport_width,
-                                commit_set.as_ref(),
+                                &anchored,
                             );
                         }
                         DiffViewMode::SideBySide => {
                             Self::build_side_by_side_annotations(
                                 &mut self.line_annotations,
-                                file_idx,
                                 hunk_idx,
                                 &hunk.lines,
-                                &line_comments,
-                                path,
-                                &self.forge_review_threads,
-                                &remote_index,
-                                self.diff_state.viewport_width,
-                                commit_set.as_ref(),
+                                &anchored,
                             );
                         }
                     }
@@ -522,24 +527,20 @@ impl App {
         annotations.extend((top_len..top_len + bot_len).map(context));
     }
 
-    fn push_comments(
+    /// Push the rows below line `line_no` of `side`: its local comments, then
+    /// its remote threads.
+    fn push_anchored_comments(
         annotations: &mut Vec<AnnotatedLine>,
-        file_idx: usize,
+        anchored: &AnchoredComments<'_>,
         line_no: Option<u32>,
-        line_comments: &std::collections::HashMap<u32, Vec<crate::model::Comment>>,
         side: LineSide,
-        viewport_width: usize,
-        commit_set: Option<&std::collections::HashSet<String>>,
     ) {
         let Some(ln) = line_no else {
             return;
         };
 
-        let Some(comments) = line_comments.get(&ln) else {
-            return;
-        };
-
-        for (idx, comment) in comments.iter().enumerate() {
+        let comments = anchored.line_comments.get(&ln).into_iter().flatten();
+        for (idx, comment) in comments.enumerate() {
             let matches_side =
                 comment.side == Some(side) || (side == LineSide::New && comment.side.is_none());
 
@@ -549,18 +550,25 @@ impl App {
 
             // Hide comments scoped to a commit outside the current selection.
             // Uses the shared predicate so height math and rendering agree.
-            if !Self::comment_visible_with(comment, commit_set) {
+            if !Self::comment_visible_with(comment, anchored.commit_set) {
                 continue;
             }
 
-            let comment_lines = Self::comment_display_lines(comment, viewport_width);
+            let comment_lines = Self::comment_display_lines(comment, anchored.viewport_width);
             for _ in 0..comment_lines {
                 annotations.push(AnnotatedLine::LineComment {
-                    file_idx,
+                    file_idx: anchored.file_idx,
                     line: ln,
                     comment_idx: idx,
                     side,
                 });
+            }
+        }
+
+        let threads = anchored.remote_index.threads_at(anchored.path, ln, side);
+        for &thread_idx in threads.into_iter().flatten() {
+            if let Some(thread) = anchored.remote_threads.get(thread_idx) {
+                Self::push_remote_thread_annotations(annotations, thread_idx, thread);
             }
         }
     }
@@ -698,41 +706,27 @@ impl App {
         }
     }
 
-    fn push_remote_threads(
-        annotations: &mut Vec<AnnotatedLine>,
-        threads: &[crate::forge::remote_comments::RemoteReviewThread],
-        index: &RemoteThreadIndex,
-        path: &std::path::Path,
-        line: u32,
-        side: LineSide,
-    ) {
-        let Some(file_index) = index.by_file.get(path.to_string_lossy().as_ref()) else {
-            return;
+    /// Where the run of deletions starting at `start` ends, and where the
+    /// additions right after it end. Side-by-side pairs the two up row by row.
+    pub(in crate::app) fn change_run_ends(lines: &[DiffLine], start: usize) -> (usize, usize) {
+        let run_end = |from: usize, origin| {
+            from + lines[from..]
+                .iter()
+                .take_while(|line| line.origin == origin)
+                .count()
         };
-        let Some(thread_indices) = file_index.get(&(line, side)) else {
-            return;
-        };
-        for thread_idx in thread_indices {
-            if let Some(thread) = threads.get(*thread_idx) {
-                Self::push_remote_thread_annotations(annotations, *thread_idx, thread);
-            }
-        }
+        let del_end = run_end(start, LineOrigin::Deletion);
+        (del_end, run_end(del_end, LineOrigin::Addition))
     }
 
     /// Build annotations for unified diff mode (one annotation per diff line)
-    #[allow(clippy::too_many_arguments)]
     fn build_unified_diff_annotations(
         annotations: &mut Vec<AnnotatedLine>,
-        file_idx: usize,
         hunk_idx: usize,
         lines: &[crate::model::DiffLine],
-        line_comments: &std::collections::HashMap<u32, Vec<crate::model::Comment>>,
-        path: &std::path::Path,
-        remote_threads: &[crate::forge::remote_comments::RemoteReviewThread],
-        remote_index: &RemoteThreadIndex,
-        viewport_width: usize,
-        commit_set: Option<&std::collections::HashSet<String>>,
+        anchored: &AnchoredComments<'_>,
     ) {
+        let file_idx = anchored.file_idx;
         for (line_idx, diff_line) in lines.iter().enumerate() {
             annotations.push(AnnotatedLine::DiffLine {
                 file_idx,
@@ -743,63 +737,31 @@ impl App {
             });
 
             // Line comments on old side (delete lines)
-            if let Some(old_ln) = diff_line.old_lineno {
-                Self::push_comments(
-                    annotations,
-                    file_idx,
-                    Some(old_ln),
-                    line_comments,
-                    LineSide::Old,
-                    viewport_width,
-                    commit_set,
-                );
-                Self::push_remote_threads(
-                    annotations,
-                    remote_threads,
-                    remote_index,
-                    path,
-                    old_ln,
-                    LineSide::Old,
-                );
-            }
+            Self::push_anchored_comments(
+                annotations,
+                anchored,
+                diff_line.old_lineno,
+                LineSide::Old,
+            );
 
             // Line comments on new side (added/context lines)
-            if let Some(new_ln) = diff_line.new_lineno {
-                Self::push_comments(
-                    annotations,
-                    file_idx,
-                    Some(new_ln),
-                    line_comments,
-                    LineSide::New,
-                    viewport_width,
-                    commit_set,
-                );
-                Self::push_remote_threads(
-                    annotations,
-                    remote_threads,
-                    remote_index,
-                    path,
-                    new_ln,
-                    LineSide::New,
-                );
-            }
+            Self::push_anchored_comments(
+                annotations,
+                anchored,
+                diff_line.new_lineno,
+                LineSide::New,
+            );
         }
     }
 
     /// Build annotations for side-by-side diff mode, pairing deletions and additions into aligned rows.
-    #[allow(clippy::too_many_arguments)]
     fn build_side_by_side_annotations(
         annotations: &mut Vec<AnnotatedLine>,
-        file_idx: usize,
         hunk_idx: usize,
         lines: &[crate::model::DiffLine],
-        line_comments: &std::collections::HashMap<u32, Vec<crate::model::Comment>>,
-        path: &std::path::Path,
-        remote_threads: &[crate::forge::remote_comments::RemoteReviewThread],
-        remote_index: &RemoteThreadIndex,
-        viewport_width: usize,
-        commit_set: Option<&std::collections::HashSet<String>>,
+        anchored: &AnchoredComments<'_>,
     ) {
+        let file_idx = anchored.file_idx;
         let mut i = 0;
         while i < lines.len() {
             let diff_line = &lines[i];
@@ -819,45 +781,16 @@ impl App {
                         (diff_line.old_lineno, LineSide::Old),
                         (diff_line.new_lineno, LineSide::New),
                     ] {
-                        Self::push_comments(
-                            annotations,
-                            file_idx,
-                            line_no,
-                            line_comments,
-                            side,
-                            viewport_width,
-                            commit_set,
-                        );
-                        if let Some(ln) = line_no {
-                            Self::push_remote_threads(
-                                annotations,
-                                remote_threads,
-                                remote_index,
-                                path,
-                                ln,
-                                side,
-                            );
-                        }
+                        Self::push_anchored_comments(annotations, anchored, line_no, side);
                     }
 
                     i += 1
                 }
 
                 LineOrigin::Deletion => {
-                    // Find consecutive deletions
                     let del_start = i;
-                    let mut del_end = i + 1;
-                    while del_end < lines.len() && lines[del_end].origin == LineOrigin::Deletion {
-                        del_end += 1;
-                    }
-
-                    // Find consecutive additions following deletions
+                    let (del_end, add_end) = Self::change_run_ends(lines, i);
                     let add_start = del_end;
-                    let mut add_end = add_start;
-                    while add_end < lines.len() && lines[add_end].origin == LineOrigin::Addition {
-                        add_end += 1;
-                    }
-
                     let del_count = del_end - del_start;
                     let add_count = add_end - add_start;
                     let max_lines = del_count.max(add_count);
@@ -886,44 +819,18 @@ impl App {
                             new_lineno,
                         });
 
-                        Self::push_comments(
+                        Self::push_anchored_comments(
                             annotations,
-                            file_idx,
+                            anchored,
                             old_lineno,
-                            line_comments,
                             LineSide::Old,
-                            viewport_width,
-                            commit_set,
                         );
-                        if let Some(old_ln) = old_lineno {
-                            Self::push_remote_threads(
-                                annotations,
-                                remote_threads,
-                                remote_index,
-                                path,
-                                old_ln,
-                                LineSide::Old,
-                            );
-                        }
-                        Self::push_comments(
+                        Self::push_anchored_comments(
                             annotations,
-                            file_idx,
+                            anchored,
                             new_lineno,
-                            line_comments,
                             LineSide::New,
-                            viewport_width,
-                            commit_set,
                         );
-                        if let Some(new_ln) = new_lineno {
-                            Self::push_remote_threads(
-                                annotations,
-                                remote_threads,
-                                remote_index,
-                                path,
-                                new_ln,
-                                LineSide::New,
-                            );
-                        }
                     }
 
                     i = add_end;
@@ -938,25 +845,12 @@ impl App {
                         new_lineno: diff_line.new_lineno,
                     });
 
-                    Self::push_comments(
+                    Self::push_anchored_comments(
                         annotations,
-                        file_idx,
+                        anchored,
                         diff_line.new_lineno,
-                        line_comments,
                         LineSide::New,
-                        viewport_width,
-                        commit_set,
                     );
-                    if let Some(new_ln) = diff_line.new_lineno {
-                        Self::push_remote_threads(
-                            annotations,
-                            remote_threads,
-                            remote_index,
-                            path,
-                            new_ln,
-                            LineSide::New,
-                        );
-                    }
 
                     i += 1;
                 }

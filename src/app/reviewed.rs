@@ -242,10 +242,13 @@ impl App {
         line: Option<u32>,
     ) -> std::result::Result<EditorTarget, String> {
         let display_path = file.display_path.display().to_string();
+        // A narrowed selection shows (and numbers its lines by) its own
+        // comparison, not the PR's.
+        let (base, head) = Self::pr_context_revisions(pr, self.applied_pr_context.as_ref());
         let Some(request) = ForgeFileLinesRequest::for_file(
             pr.key.repository.clone(),
-            pr.base_sha.clone(),
-            pr.key.head_sha.clone(),
+            base.to_owned(),
+            head.to_owned(),
             file.status,
             file.old_path.as_ref(),
             file.new_path.as_ref(),
@@ -490,15 +493,13 @@ impl App {
         let Some(file) = self.diff_files.get(file_idx) else {
             return false;
         };
-        match self.session.files.get(file.display_path()) {
-            Some(review) if !review.reviewed_hunks.is_empty() => {}
+        let review = match self.session.files.get(file.display_path()) {
+            Some(review) if !review.reviewed_hunks.is_empty() => review,
             _ => return false,
-        }
-
-        let Some((path, key)) = self.hunk_review_target(file_idx, hunk_idx) else {
-            return false;
         };
-        self.session.is_hunk_reviewed(&path, &key)
+        let keys = self.hunk_keys.keys(file);
+        keys.get(hunk_idx)
+            .is_some_and(|key| review.reviewed_hunks.contains(key))
     }
 
     /// Whether a file should currently hide its body, leaving only its header

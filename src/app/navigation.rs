@@ -741,10 +741,14 @@ impl App {
         }
     }
 
-    /// Like the free `find_source_line` but also resolves `ExpandedContext`
-    /// annotations through `get_expanded_line` so newly-revealed context lines
-    /// count toward the match.
-    fn find_source_line_in_diff(&self, target_lineno: u32, side: LineSide) -> FindSourceLineResult {
+    /// The annotation of the current file whose line number on `side` is
+    /// `target_lineno` or, failing that, nearest to it (the first one on a tie).
+    /// Revealed context lines count too.
+    pub(in crate::app) fn find_source_line_in_diff(
+        &self,
+        target_lineno: u32,
+        side: LineSide,
+    ) -> FindSourceLineResult {
         let current_file = self.diff_state.current_file_idx;
         let mut best: Option<(usize, u32)> = None;
 
@@ -930,11 +934,40 @@ impl App {
         lineno_width(hunk_max.max(cache_max).max(relative_max))
     }
 
+    /// Columns the diff is scrolled right. Wrapped rows do not scroll.
+    fn horizontal_pan(&self) -> usize {
+        if self.diff_state.wrap_lines {
+            0
+        } else {
+            self.diff_state.scroll_x
+        }
+    }
+
+    /// Columns of the unified line-number gutter scrolled out of view. All of
+    /// it scrolls with the text except the cursor marker in its first column.
+    /// Side-by-side gutters stay put.
+    fn panned_gutter(&self, gutter: u16) -> u16 {
+        let scrollable = usize::from(gutter.saturating_sub(1));
+        self.horizontal_pan().min(scrollable) as u16
+    }
+
+    /// Columns of a diff line's text scrolled out of view.
+    fn panned_content(&self) -> usize {
+        if self.horizontal_pan() == 0 {
+            return 0;
+        }
+        let gutter = match self.diff_view_mode {
+            DiffViewMode::Unified => self.panned_gutter(unified_gutter(self.lineno_width())),
+            DiffViewMode::SideBySide => 0,
+        };
+        self.horizontal_pan() - usize::from(gutter)
+    }
+
     pub fn pane_geometry(&self, inner: ratatui::layout::Rect, side: LineSide) -> PaneGeom {
         let w = self.lineno_width();
         match self.diff_view_mode {
             DiffViewMode::Unified => {
-                let gutter = unified_gutter(w);
+                let gutter = unified_gutter(w) - self.panned_gutter(unified_gutter(w));
                 let content_width = (inner.width as usize).saturating_sub(gutter as usize);
                 PaneGeom {
                     content_x_start: inner.x + gutter,
@@ -965,16 +998,23 @@ impl App {
         }
     }
 
-    /// Char range `[start, end)` of `content` on each wrapped row of a pane
-    /// `content_width` cells wide.
+    /// Char range `[start, end)` of `content` on each row of a pane
+    /// `content_width` cells wide. Unwrapped content is one row holding the
+    /// characters in view.
     pub(crate) fn content_row_char_ranges(
         &self,
         content: &str,
         content_width: usize,
     ) -> Vec<(usize, usize)> {
+        if !self.diff_state.wrap_lines {
+            let total = content.chars().count();
+            let char_at = |col| crate::ui::text_utils::char_at_col(content, (0, total), col);
+            let first_col = self.panned_content();
+            return vec![(char_at(first_col), char_at(first_col + content_width))];
+        }
         let rows_start_at_content =
             self.diff_view_mode == DiffViewMode::SideBySide || self.wrap_style == WrapStyle::Gutter;
-        if self.diff_state.wrap_lines && rows_start_at_content {
+        if rows_start_at_content {
             return crate::ui::text_utils::wrapped_row_char_ranges(content, content_width);
         }
         // Flow-wrapped unified rows also span the gutter, so they keep this
@@ -1032,12 +1072,19 @@ impl App {
         }
         let which_row = rel - walker;
         let total_chars = content.chars().count();
-        let row = self
-            .content_row_char_ranges(content, geom.content_width)
-            .get(which_row)
-            .copied()
-            .unwrap_or((total_chars, total_chars));
-        let char_offset = crate::ui::text_utils::char_at_col(content, row, col_in_row);
+        // Unwrapped, count from the start of the line: a wide character cut by
+        // the pane's edge has fewer cells in view than its width.
+        let (row, col) = if self.diff_state.wrap_lines {
+            let row = self
+                .content_row_char_ranges(content, geom.content_width)
+                .get(which_row)
+                .copied()
+                .unwrap_or((total_chars, total_chars));
+            (row, col_in_row)
+        } else {
+            ((0, total_chars), self.panned_content() + col_in_row)
+        };
+        let char_offset = crate::ui::text_utils::char_at_col(content, row, col);
         Some(SelPoint {
             annotation_idx: idx,
             char_offset,
@@ -1553,24 +1600,9 @@ impl App {
                                     i += 1;
                                 }
                                 LineOrigin::Deletion => {
-                                    // Find consecutive deletions
                                     let del_start = i;
-                                    let mut del_end = i + 1;
-                                    while del_end < lines.len()
-                                        && lines[del_end].origin == LineOrigin::Deletion
-                                    {
-                                        del_end += 1;
-                                    }
-
-                                    // Find consecutive additions following deletions
+                                    let (del_end, add_end) = Self::change_run_ends(lines, i);
                                     let add_start = del_end;
-                                    let mut add_end = add_start;
-                                    while add_end < lines.len()
-                                        && lines[add_end].origin == LineOrigin::Addition
-                                    {
-                                        add_end += 1;
-                                    }
-
                                     let del_count = del_end - del_start;
                                     let add_count = add_end - add_start;
                                     // Paired lines use max of the two counts

@@ -374,6 +374,34 @@ fn pr_editor_target_prefers_a_worktree_copy_of_the_pr_revision() {
     assert_eq!(target.label, "main.rs");
 }
 
+/// Narrowed to one commit, the diff and its line numbers belong to that
+/// commit's comparison: its files open at its head, its deletions at its base.
+#[test]
+fn pr_editor_target_opens_the_revision_of_a_narrowed_diff() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut deleted = file("main.rs", vec![hunk(1, 1)]);
+    deleted.status = FileStatus::Deleted;
+    deleted.old_path = deleted.new_path.take();
+    for (diff_file, sha) in [
+        (file("main.rs", vec![hunk(1, 1)]), "narrow-head"),
+        (deleted, "narrow-base"),
+    ] {
+        let path = dir.path().join("main.rs");
+        let (mut app, ..) = pr_app(
+            FakeForgeBackend::serving(Some(dir.path().to_path_buf())),
+            vec![diff_file],
+        );
+        app.applied_pr_context = Some(("narrow-base".to_string(), "narrow-head".to_string()));
+        // The worktree copy is handed over only when it holds the revision asked for.
+        fs::write(&path, revision_content(sha)).expect("write file");
+
+        app.queue_editor_for_focused_item();
+
+        let target = app.take_pending_editor_target().expect("editor target");
+        assert_eq!(target.path, path, "expected the content at {sha}");
+    }
+}
+
 /// A file the PR deletes only exists at the base, so its snapshot must live in
 /// the directory named for the base SHA, not the head SHA.
 #[test]

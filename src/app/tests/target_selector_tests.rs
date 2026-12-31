@@ -4600,6 +4600,7 @@ fn should_drop_late_range_result_for_another_pr() {
     // when / then
     app.poll_pr_range_reload_events();
     assert!(app.message.is_none(), "got {:?}", app.message);
+    assert!(app.pr_range_reload_state.is_none(), "the spinner stayed on");
 }
 
 #[test]
@@ -4622,6 +4623,7 @@ fn should_drop_late_range_result_when_selection_changed() {
     // when / then
     app.poll_pr_range_reload_events();
     assert!(app.message.is_none(), "got {:?}", app.message);
+    assert!(app.pr_range_reload_state.is_none(), "the spinner stayed on");
 }
 
 #[test]
