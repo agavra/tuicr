@@ -20,8 +20,8 @@ uv run --python 3.14 e2e/selftest/run.py        # tests of the harness itself (n
 Exit status is 0 only if at least one scenario ran and none failed. Results per scenario are `PASS`, `FAIL`
 (assertion, crash or timeout), `SKIP` (scenario exit 77, e.g. no Mercurial) and `QPASS`/`QFAIL` for
 quarantined scenarios (see below). A scenario proves it ran: `@scenario` ends by printing `E2E-RAN <name> rc=<rc>`,
-and an exit 0 without that line (a script that never reached `@scenario`, or a body that called `sys.exit(0)`) is a
-`FAIL`. Logs, final screenshots (`*.screen.txt`), fake-forge call logs
+and an exit 0 or 77 without that line (a script that never reached `@scenario`) is a `FAIL`, as is a body that calls
+`sys.exit(0)`. Logs, final screenshots (`*.screen.txt`), fake-forge call logs
 (`*.forge.log`) and `results.json` (a list of `{name, result, seconds, log}`) land in `$E2E_OUT` (default `$E2E_ROOT/out`).
 
 ## Requirements

@@ -178,29 +178,25 @@ def decode_latest_osc52(output: str) -> str | None:
         return None
 
 
-def resolve_clipboard_markdown(captured_output: str) -> str:
-    content = read_pasteboard()
+def resolve_clipboard_markdown(captured_output: str, use_pasteboard: bool) -> str:
+    # A pasteboard that could not be cleared may still hold an earlier recording's copy: do not read it then.
+    content = read_pasteboard() if use_pasteboard else ""
     missing = expected_comments_missing(content)
-    if missing:
-        # Headless pseudo-terminals can make tuicr fall back to OSC 52. Mirror
-        # that payload into the pasteboard when possible, otherwise use the
-        # decoded OSC 52 content directly so we still have agent-ready markdown.
-        osc52_content = decode_latest_osc52(captured_output)
-        if osc52_content is not None and not expected_comments_missing(osc52_content):
-            copy_to_pasteboard(osc52_content)
-            content = read_pasteboard()
-            if expected_comments_missing(content):
-                content = osc52_content
-                missing = []
-            else:
-                missing = []
+    if not missing:
+        return content
 
-    if missing:
-        raise SystemExit(
-            "error: clipboard did not contain the expected tuicr review comments: "
-            + ", ".join(repr(text) for text in missing)
-        )
-    return content
+    # Headless pseudo-terminals can make tuicr fall back to OSC 52. Use the
+    # decoded payload, mirrored into the pasteboard when possible, so we still
+    # have agent-ready markdown.
+    osc52_content = decode_latest_osc52(captured_output)
+    if osc52_content is not None and not expected_comments_missing(osc52_content):
+        copy_to_pasteboard(osc52_content)
+        return osc52_content
+
+    raise SystemExit(
+        "error: clipboard did not contain the expected tuicr review comments: "
+        + ", ".join(repr(text) for text in missing)
+    )
 
 
 def run_claude_paste(
@@ -266,8 +262,8 @@ def main() -> int:
     env.setdefault("FORCE_COLOR", "1")
 
     # The comment texts are constants: empty the pasteboard so an earlier recording's copy cannot pass for this one's.
-    if not copy_to_pasteboard(""):
-        raise SystemExit("error: could not clear the pasteboard with pbcopy")
+    # If that fails, only this run's OSC 52 output counts.
+    pasteboard_cleared = copy_to_pasteboard("")
 
     capture = OutputCapture(sys.stdout)
     pretype(capture, "tuicr", args.typing_delay)
@@ -334,7 +330,7 @@ def main() -> int:
         send_keys(child, "\r", args.step_delay)
         child.expect(pexpect.EOF, timeout=10)
 
-        markdown = resolve_clipboard_markdown(capture.text())
+        markdown = resolve_clipboard_markdown(capture.text(), pasteboard_cleared)
         pretype(capture, "claude", args.typing_delay)
         run_claude_paste(markdown, capture, env, args.cols, args.rows)
         return 0

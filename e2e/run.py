@@ -9,8 +9,8 @@ no filter runs everything. Results: PASS, FAIL (includes timeouts), SKIP (scenar
 and QPASS/QFAIL for quarantined scenarios (a module-level `QUARANTINE = "<reason>"`: run and reported, never gating).
 A quarantine only covers a failing body: a quarantined scenario that skips is a SKIP, and one that times out or ends
 without ever running through @scenario (import error, early exit) a FAIL.
-A scenario proves it ran by printing the `E2E-RAN` line scenario() ends with; exit 0 without it is a FAIL (a script
-that never reached @scenario, or exited early).
+A scenario proves it ran by printing the `E2E-RAN` line scenario() ends with; exit 0 or 77 without it is a FAIL (a
+script that never reached @scenario, or exited early).
 Exit 0 only if at least one scenario ran, none FAILed, and (with E2E_REQUIRE_SKIPS_ZERO=1) none was skipped.
 
 Environment: TUICR_BIN (required); E2E_ROOT (scratch, default a fresh temp dir), E2E_OUT (logs, screenshots,
@@ -270,9 +270,9 @@ def main(argv: list[str]) -> int:
         quarantine = metadata(script, "QUARANTINE")
         text = log.read_text(errors="replace")
         ran = any(ln.startswith(SENTINEL + " ") for ln in text.splitlines())
-        if rc == 0 and not ran:
+        if rc in (0, 77) and not ran:
             with open(log, "a") as f:
-                f.write(f"e2e: exit 0 without the {SENTINEL} line: the scenario never ran through @scenario\n")
+                f.write(f"e2e: exit {rc} without the {SENTINEL} line: the scenario never ran through @scenario\n")
             rc = 1
         q = f"  quarantined: {quarantine}" if quarantine is not None else ""
         if rc == 77:  # a quarantine never hides a skip: E2E_REQUIRE_SKIPS_ZERO must see it

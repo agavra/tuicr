@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import shutil
 import subprocess
 import sys
@@ -65,7 +66,9 @@ def pr_editor_snapshot(s: Scenario, url: str = "https://github.com/octo/demo.git
         argv.unlink()
     shutil.copy(E2E_DIR / "data" / "fake_editor.py", d / "editor.sh")
     (d / "editor.sh").chmod(0o755)
-    t = forge_open(s, url, "threads_and_commits", env={"EDITOR": str(d / "editor.sh")})
+    t = forge_open(
+        s, url, "threads_and_commits", env={"EDITOR": shlex.quote(str(d / "editor.sh"))}
+    )  # tuicr shlex-splits it
     t.keys("}").cursor_on("1[╭ ]▌ pub fn greet")
     t.keys("e")
     try:
@@ -80,7 +83,8 @@ def pr_editor_snapshot(s: Scenario, url: str = "https://github.com/octo/demo.git
     first_dir = next((ln for ln in text.splitlines() if ln.startswith("DIR ")), None)
     if first_dir is None:  # the fake editor writes one per directory from `snapshots` down: none means no such dir
         raise Failure(f"snapshot is not under a `snapshots` base directory: {file}", text)
-    _, path, mode, uid, me = first_dir.split()  # the base directory: `DIR <path> <mode> uid=<n> me=<n>`
+    # the base directory: `DIR <path> <mode> uid=<n> me=<n>`; the path may hold spaces
+    path, mode, uid, me = first_dir.removeprefix("DIR ").rsplit(" ", 3)
     if not (mode == "700" and uid[len("uid=") :] == me[len("me=") :]):
         raise Failure(f"snapshot base {path} is not private (mode {mode} {uid} {me})")
     filemode = next((ln[len("FILEMODE ") :] for ln in text.splitlines() if ln.startswith("FILEMODE ")), "")

@@ -252,6 +252,7 @@ def main() -> None:
         ("quarantined_hang", 'QUARANTINE = "x"\n', "__import__('time').sleep(60)"),
         ("quarantined_import_error", 'QUARANTINE = "x"\nimport no_such_module\n', "pass"),
         ("quarantined_no_decorator", "", ""),
+        ("early_exit_77", "", ""),
         ("ok", "", "pass"),
     ):
         text = body.format(q=q, stmt=stmt)
@@ -259,14 +260,17 @@ def main() -> None:
             text = "import sys\n\nsys.exit(0)\n"
         if name == "quarantined_no_decorator":
             text = 'import sys\n\nQUARANTINE = "x"\nsys.exit(0)\n'
+        if name == "early_exit_77":  # the skip status without scenario() having run
+            text = "import sys\n\nsys.exit(77)\n"
         (gen_dir / f"d/{name}.py").write_text(text)
     gen = {"E2E_SCENARIO_DIR": str(gen_dir), "E2E_SCENARIO_TIMEOUT": "4"}
     check("run with unproven passes exits 1", 1, run({**gen, **sub("gen")}))
     got = {e["name"]: e["result"] for e in json.loads((root / "gen/out/results.json").read_text())}
     check(
-        "no sentinel and sys.exit(0) FAIL, quarantined skip is SKIP; a quarantine hides no hang, import error or "
+        "no sentinel FAILs (exit 0 or 77), quarantined skip is SKIP; a quarantine hides no hang, import error or "
         "missing sentinel",
         {
+            "d/early_exit_77": "FAIL",
             "d/exit_zero_early": "FAIL",
             "d/no_decorator": "FAIL",
             "d/ok": "PASS",
@@ -282,6 +286,7 @@ def main() -> None:
         1,
         run({**gen, **sub("gen2"), "E2E_REQUIRE_SKIPS_ZERO": "1"}, "quarantined_skip"),
     )
+    check("an early exit 77 alone is no passing skip", 1, run({**gen, **sub("gen3")}, "early_exit_77"))
     log = (root / "gen/out/d/no_decorator.log").read_text()
     check("the missing sentinel is named in the log", True, "without the E2E-RAN line" in log)
 
