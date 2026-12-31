@@ -338,13 +338,17 @@ where
         if request.comments.is_empty() {
             return Ok(GlabDiffRefs::default());
         }
-        let selected_left_base = request.base_commit_id.filter(|_| {
+        // Context positions and range line codes also carry old-side counters.
+        let required_base = request.base_commit_id.filter(|_| {
             request.comments.iter().any(|comment| {
-                comment.side == GhSide::Left || comment.start_side == Some(GhSide::Left)
+                comment.side == GhSide::Left
+                    || comment.start_side == Some(GhSide::Left)
+                    || comment.counterpart_line.is_some()
+                    || comment.range_anchors.is_some()
             })
         });
         let matches_base = |base: &str| {
-            !base.is_empty() && selected_left_base.is_none_or(|selected_base| selected_base == base)
+            !base.is_empty() && required_base.is_none_or(|selected_base| selected_base == base)
         };
         if request.commit_id == pr.head_sha && matches_base(&pr.base_sha) {
             return Ok(GlabDiffRefs {
@@ -2185,45 +2189,67 @@ mod tests {
     }
 
     #[test]
-    fn should_reject_an_unavailable_subset_before_posting_a_review_body() {
+    fn should_reject_old_side_coordinates_from_a_different_subset_parent_before_posting() {
         let repo = ForgeRepository::gitlab("gitlab.com", "owner", "repo");
         let pr = make_pr_details(repo.clone());
-        let runner = RecordingRunner::new_with_responses(vec![
-            r#"[{"head_commit_sha":"subset-head","base_commit_sha":"different-base","start_commit_sha":"start"}]"#
-                .to_string(),
-        ]);
-        let backend = GitLabGlabBackend::with_runner(Some(repo), runner);
-        let inline = InlineComment {
-            path: "src/lib.rs".into(),
-            line: 3,
-            side: GhSide::Left,
-            counterpart_line: None,
-            start_line: None,
-            start_side: None,
-            range_anchors: None,
-            old_path: None,
-            body: "subset inline".to_string(),
-            comment_id: "c1".to_string(),
+        let range = RangeAnchors {
+            start: DiffAnchor {
+                old_line: 2,
+                new_line: 2,
+                origin: LineOrigin::Addition,
+            },
+            end: DiffAnchor {
+                old_line: 2,
+                new_line: 3,
+                origin: LineOrigin::Addition,
+            },
         };
-        let request = CreateReviewRequest {
-            event: SubmitEvent::Draft,
-            commit_id: "subset-head",
-            base_commit_id: Some("selected-base"),
-            body: "summary",
-            comments: &[inline],
-        };
-        let error = backend.create_review(&pr, request).unwrap_err();
-        assert!(
-            error.to_string().contains("no merge request diff version"),
-            "{error}"
-        );
-        let calls = backend.runner.calls.borrow();
-        assert_eq!(calls.len(), 1);
-        assert!(calls[0].0.iter().any(|arg| arg.contains("/versions?")));
-        assert!(
-            calls[0].1.is_none(),
-            "a failed position lookup must precede every POST"
-        );
+        for (case, side, counterpart_line, range_anchors) in [
+            ("left-side line", GhSide::Left, None, None),
+            ("right-side context line", GhSide::Right, Some(3), None),
+            ("right-side range", GhSide::Right, None, Some(range)),
+        ] {
+            let runner = RecordingRunner::new_with_responses(vec![
+                r#"[{"head_commit_sha":"subset-head","base_commit_sha":"different-base","start_commit_sha":"start"}]"#
+                    .to_string(),
+                r#"{"id":7}"#.to_string(),
+                r#"{"id":73}"#.to_string(),
+            ]);
+            let backend = GitLabGlabBackend::with_runner(Some(repo.clone()), runner);
+            let inline = InlineComment {
+                path: "src/lib.rs".into(),
+                line: 3,
+                side,
+                counterpart_line,
+                start_line: range_anchors.map(|_| 2),
+                start_side: range_anchors.map(|_| side),
+                range_anchors,
+                old_path: None,
+                body: "subset inline".to_string(),
+                comment_id: "c1".to_string(),
+            };
+            let request = CreateReviewRequest {
+                event: SubmitEvent::Draft,
+                commit_id: "subset-head",
+                base_commit_id: Some("selected-base"),
+                body: "summary",
+                comments: &[inline],
+            };
+            let result = backend.create_review(&pr, request);
+            assert!(
+                result.as_ref().is_err_and(|error| error
+                    .to_string()
+                    .contains("no merge request diff version")),
+                "{case} should require the reviewed base: {result:?}"
+            );
+            let calls = backend.runner.calls.borrow();
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].0.iter().any(|arg| arg.contains("/versions?")));
+            assert!(
+                calls[0].1.is_none(),
+                "a failed position lookup must precede every POST"
+            );
+        }
     }
 
     #[test]

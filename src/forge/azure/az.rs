@@ -1476,7 +1476,7 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let az = temp.path().join("az");
+        let az = temp.path().join(crate::forge::forge_cli("az"));
         std::fs::write(
             &az,
             r#"#!/bin/sh
