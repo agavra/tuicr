@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::config::themes_dir;
-use crate::theme::{built_in_theme_names, list_local_theme_names, resolve_theme_name};
+use crate::theme::{built_in_theme_names, list_local_theme_names, resolve_user_theme_name};
 
 impl App {
     /// Open the picker: snapshot the current theme (for `Esc`-revert) and
@@ -120,14 +120,7 @@ impl App {
     ///
     /// Syntax highlighting is rebuilt as hunks enter the viewport.
     pub fn preview_theme(&mut self, name: &str) {
-        let theme_dir = match themes_dir() {
-            Ok(dir) => dir,
-            Err(err) => {
-                self.set_warning(format!("Could not determine theme directory: {err}"));
-                return;
-            }
-        };
-        match resolve_theme_name(name, &theme_dir) {
+        match resolve_user_theme_name(name) {
             Ok(Some((theme, warnings))) => {
                 self.set_theme(self.with_transparency(theme));
                 self.show_theme_preview_warnings(&warnings);
@@ -153,14 +146,7 @@ impl App {
     /// Apply `name` for this session directly (`:theme <name>`, no picker).
     /// Returns whether the theme resolved and was applied.
     pub fn apply_theme(&mut self, name: &str) -> bool {
-        let theme_dir = match themes_dir() {
-            Ok(dir) => dir,
-            Err(err) => {
-                self.set_error(format!("Could not determine theme directory: {err}"));
-                return false;
-            }
-        };
-        match resolve_theme_name(name, &theme_dir) {
+        match resolve_user_theme_name(name) {
             Ok(Some((theme, warnings))) => {
                 self.set_theme(self.with_transparency(theme));
                 self.show_theme_preview_warnings(&warnings);

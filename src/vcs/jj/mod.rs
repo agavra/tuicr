@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chrono::{DateTime, Utc};
+use chrono::{TimeZone, Utc};
 
 use crate::error::{Result, TuicrError};
 use crate::model::{DiffFile, DiffLine, FileStatus};
@@ -18,8 +18,8 @@ use crate::vcs::traits::{
 };
 use crate::vcs::whitespace::{WhitespaceComparison, materialize_diff};
 use crate::vcs::{
-    BATCH_BOUNDARY, apply_container_full_file_highlight, parse_batched_files, slice_context_lines,
-    split_commit_message,
+    BATCH_BOUNDARY, apply_container_full_file_highlight, decode_json_field, parse_batched_files,
+    path_from_line_output, slice_context_lines, split_commit_message,
 };
 
 /// Split a jj description into (summary, optional body). The placeholder
@@ -52,7 +52,7 @@ impl JjBackend {
             return Err(TuicrError::NotARepository);
         }
 
-        let root_path = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
+        let root_path = path_from_line_output(&root_output.stdout);
 
         Self::from_path(root_path, whitespace_mode)
     }
@@ -69,7 +69,7 @@ impl JjBackend {
             return Err(TuicrError::NotARepository);
         }
 
-        let root_path = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
+        let root_path = path_from_line_output(&root_output.stdout);
 
         Self::from_path(root_path, whitespace_mode)
     }
@@ -315,8 +315,6 @@ impl VcsBackend for JjBackend {
     }
 
     fn get_recent_commits(&self, offset: usize, limit: usize) -> Result<Vec<CommitInfo>> {
-        // Use jj log with a template to get structured output
-        // Template fields separated by \x00, records separated by \x01
         // A commit is identified by its change id, which survives `jj describe`, `jj squash`,
         // rebases and other rewrites, so comments and sessions keyed on it follow the change.
         //
@@ -338,40 +336,10 @@ impl VcsBackend for JjBackend {
             ],
         )?;
 
-        let mut commits = Vec::new();
-        for record in output.split('\x01') {
-            let record = record.trim();
-            if record.is_empty() {
-                continue;
-            }
-
-            let parts: Vec<&str> = record.split('\x00').collect();
-            if parts.len() < 5 {
-                continue;
-            }
-
-            let id = parts[0].to_string();
-            let short_id = parts[1].to_string();
-            let (summary, body) = summary_and_body(parts[2]);
-            let author = parts[3].to_string();
-
-            // jj timestamp format is ISO 8601: "2024-01-15T10:30:00.000-05:00"
-            let time = DateTime::parse_from_rfc3339(parts[4])
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
-            commits.push(CommitInfo {
-                id,
-                short_id,
-                branch_name: None,
-                summary,
-                body,
-                author,
-                time,
-            });
-        }
-
-        Ok(commits.into_iter().skip(offset).collect())
+        let commits = parse_commit_records(&output)?
+            .into_iter()
+            .map(|(commit, _)| commit);
+        Ok(commits.skip(offset).collect())
     }
 
     fn get_commit_range_diff(
@@ -430,43 +398,17 @@ impl VcsBackend for JjBackend {
         )?;
 
         let mut by_id: HashMap<String, CommitInfo> = HashMap::new();
-        for record in output.split('\x01') {
-            let record = record.trim();
-            if record.is_empty() {
-                continue;
-            }
-            let parts: Vec<&str> = record.split('\x00').collect();
-            if parts.len() < 5 {
-                continue;
-            }
-            let id = parts[0].to_string();
-            let short_id = parts[1].to_string();
-            let (summary, body) = summary_and_body(parts[2]);
-            let author = parts[3].to_string();
-            let time = DateTime::parse_from_rfc3339(parts[4])
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let info = CommitInfo {
-                id: id.clone(),
-                short_id,
-                branch_name: None,
-                summary,
-                body,
-                author,
-                time,
-            };
+        for (info, commit_id) in parse_commit_records(&output)? {
             // Sessions saved before commits were identified by change id hold commit ids.
             // Keep resolving them, under the id they were saved with.
-            if let Some(commit_id) = parts.get(5) {
-                by_id.insert(
-                    commit_id.to_string(),
-                    CommitInfo {
-                        id: commit_id.to_string(),
-                        ..info.clone()
-                    },
-                );
-            }
-            by_id.insert(id, info);
+            by_id.insert(
+                commit_id.clone(),
+                CommitInfo {
+                    id: commit_id,
+                    ..info.clone()
+                },
+            );
+            by_id.insert(info.id.clone(), info);
         }
 
         // Return in input order
@@ -507,13 +449,51 @@ impl VcsBackend for JjBackend {
     }
 }
 
-/// Template for one commit: `id`, `short_id`, description, author email, committer timestamp, commit id.
+/// Template for one commit: `id`, `short_id`, description, author email, committer time, commit id.
+///
+/// U+0000 separates fields and U+0001 ends a record, so free text is printed as JSON, which escapes
+/// both. The time is in Unix seconds: jj's default format (`2026-12-31 08:27:45.000 +00:00`) is
+/// not RFC 3339.
 ///
 /// The id is the change id, not the commit id: jj rewrites commit ids on every amend, so
 /// anything keyed on them (comments, sessions) would be orphaned. jj revsets accept change
 /// ids wherever they accept commit ids. A divergent change id names several commits, so it
 /// carries its `/<offset>` suffix, which pins one of them.
-const COMMIT_INFO_TEMPLATE: &str = r#"change_id ++ if(divergent, "/" ++ change_offset) ++ "\x00" ++ change_id.short() ++ if(divergent, "/" ++ change_offset) ++ "\x00" ++ description ++ "\x00" ++ author.email() ++ "\x00" ++ committer.timestamp() ++ "\x00" ++ commit_id ++ "\x01""#;
+const COMMIT_INFO_TEMPLATE: &str = r#"change_id ++ if(divergent, "/" ++ change_offset) ++ "\x00" ++ change_id.short() ++ if(divergent, "/" ++ change_offset) ++ "\x00" ++ description.escape_json() ++ "\x00" ++ stringify(author.email()).escape_json() ++ "\x00" ++ committer.timestamp().format("%s") ++ "\x00" ++ commit_id ++ "\x01""#;
+
+/// Parse the output of [`COMMIT_INFO_TEMPLATE`] into commits and their commit ids.
+fn parse_commit_records(output: &str) -> Result<Vec<(CommitInfo, String)>> {
+    output
+        .split_terminator('\x01')
+        .map(|record| {
+            let fields: Vec<&str> = record.split('\x00').collect();
+            let [id, short_id, desc, author, time, commit_id] = fields[..] else {
+                return Err(TuicrError::VcsCommand(format!(
+                    "invalid jj log record: expected 6 fields, got {}",
+                    fields.len()
+                )));
+            };
+            let (summary, body) = summary_and_body(&decode_json_field(desc)?);
+            let time = time
+                .parse::<i64>()
+                .ok()
+                .and_then(|seconds| Utc.timestamp_opt(seconds, 0).single())
+                .ok_or_else(|| {
+                    TuicrError::VcsCommand(format!("invalid time `{time}` in jj log for {id}"))
+                })?;
+            let commit = CommitInfo {
+                id: id.to_string(),
+                short_id: short_id.to_string(),
+                branch_name: None,
+                summary,
+                body,
+                author: decode_json_field(author)?,
+                time,
+            };
+            Ok((commit, commit_id.to_string()))
+        })
+        .collect()
+}
 
 /// Render `path` as a jj fileset argument that matches it and nothing else.
 ///
@@ -544,7 +524,7 @@ fn jj_show_batch(root: &Path, rev: &str, paths: &[PathBuf]) -> Result<HashMap<Pa
     let mut args: Vec<&str> = vec!["file", "show", "-r", rev, "-T", &template];
     args.extend(filesets.iter().map(String::as_str));
     let output = run_jj_command(root, &args)?;
-    Ok(parse_batched_files(&output))
+    Ok(parse_batched_files(output.as_bytes()))
 }
 
 impl JjBackend {
@@ -740,7 +720,7 @@ mod tests {
             return Err(TuicrError::NotARepository);
         }
 
-        let root_path = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
+        let root_path = path_from_line_output(&root_output.stdout);
 
         JjBackend::from_path(root_path, DiffWhitespaceMode::Normal)
     }
@@ -2087,5 +2067,68 @@ line 2
             .expect("fetch_context_lines on deleted file in merge working copy should succeed");
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].content, "right");
+    }
+
+    #[test]
+    fn test_jj_rejects_malformed_records() {
+        assert!(parse_commit_records("").unwrap().is_empty());
+        assert!(parse_commit_records("id\0id\0\"text\"\x01").is_err());
+        let error = parse_commit_records("id\0id\0\"text\"\0\"a@b\"\x002026-12-31 08:27:45\0c\x01")
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid time"), "{error}");
+    }
+
+    #[test]
+    fn test_jj_reads_commit_times_and_control_characters() {
+        let Some(temp_dir) = setup_test_repo() else {
+            eprintln!("Skipping test: jj command not available");
+            return;
+        };
+        let root = temp_dir.path();
+        let described = jj_cmd()
+            .args([
+                "--config",
+                "debug.commit-timestamp='2020-01-02T03:04:05+01:00'",
+                "describe",
+                "-m",
+                "odd \u{1} \"subject\"\n\nbody",
+            ])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(described.status.success(), "{described:?}");
+        let backend = discover_in(root).unwrap();
+
+        let recent = backend.get_recent_commits(0, 5).unwrap();
+        let by_id = backend.get_commits_info(&[recent[0].id.clone()]).unwrap();
+
+        for commit in [&recent[0], &by_id[0]] {
+            assert_eq!(commit.summary, "odd \u{1} \"subject\"");
+            assert_eq!(commit.body.as_deref(), Some("body"));
+            assert_eq!(commit.author, "tuicr@example.com");
+            assert_eq!(commit.time.to_rfc3339(), "2020-01-02T02:04:05+00:00");
+        }
+    }
+
+    // Windows drops trailing spaces from directory names.
+    #[cfg(unix)]
+    #[test]
+    fn test_jj_opens_a_repository_whose_directory_ends_in_a_space() {
+        if !jj_available() {
+            eprintln!("Skipping test: jj command not available");
+            return;
+        }
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path().join("repo ");
+        fs::create_dir(&root).unwrap();
+        let init = jj_cmd()
+            .args(["git", "init"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{init:?}");
+
+        let backend = JjBackend::discover_from(&root, DiffWhitespaceMode::Normal).unwrap();
+        assert_eq!(backend.info().root_path, root.canonicalize().unwrap());
     }
 }

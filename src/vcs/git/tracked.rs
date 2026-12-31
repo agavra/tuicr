@@ -55,6 +55,8 @@ pub fn collect_tracked_paths(cwd: &Path) -> Result<Vec<PathBuf>> {
         .collect();
 
     paths.sort();
+    // A conflicted path is listed once per index stage.
+    paths.dedup();
 
     if paths.is_empty() {
         return Err(TuicrError::NoChanges);
@@ -205,6 +207,35 @@ mod tests {
 
         assert!(names.contains(&"kept.txt".to_string()));
         assert!(!names.contains(&"removed.txt".to_string()));
+    }
+
+    #[test]
+    fn lists_a_conflicted_file_once() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo(dir.path());
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .expect("git")
+        };
+        let clash = dir.path().join("clash.txt");
+        fs::write(&clash, "base\n").unwrap();
+        git_add_commit(dir.path());
+        git(&["checkout", "-q", "-b", "topic"]);
+        fs::write(&clash, "topic\n").unwrap();
+        git_add_commit(dir.path());
+        git(&["checkout", "-q", "-b", "other", "HEAD~1"]);
+        fs::write(&clash, "other\n").unwrap();
+        git_add_commit(dir.path());
+        git(&["merge", "topic"]);
+        let stages = git(&["ls-files", "-u"]).stdout;
+        assert_eq!(stages.iter().filter(|byte| **byte == b'\n').count(), 3);
+
+        assert_eq!(collect_tracked_paths(dir.path()).unwrap(), [clash]);
     }
 
     #[cfg(unix)]

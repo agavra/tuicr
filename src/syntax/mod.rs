@@ -1,6 +1,7 @@
 mod cmark;
 
 use ratatui::style::{Color, Modifier, Style};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
 use two_face::theme::EmbeddedThemeName;
@@ -125,12 +126,14 @@ fn build_syntax_set_with(dir: &Path) -> (Option<syntect::parsing::SyntaxSet>, Ve
     (Some(builder.build()), warnings)
 }
 
-/// Reject the grammar shapes that make syntect panic while parsing.
+/// Reject the grammar shapes that make syntect panic or overflow the stack
+/// while parsing.
 ///
 /// `catch_unwind` cannot recover: the panic happens under syntect's global scope
 /// repository lock and poisons it, so every later highlight would panic too.
 /// The shapes are an empty context list nested in a `push`/`set` list
-/// (`push: [[]]`) and a non-string `escape`.
+/// (`push: [[]]`), a non-string `escape`, and `variables` that refer to each
+/// other in a cycle, which syntect expands forever.
 fn reject_panicking_grammar(text: &str) -> Result<(), String> {
     use yaml_rust::{Yaml, YamlLoader};
 
@@ -169,8 +172,41 @@ fn reject_panicking_grammar(text: &str) -> Result<(), String> {
 
     // Malformed YAML is left to syntect, which reports it as an error.
     match YamlLoader::load_from_str(text) {
-        Ok(docs) => docs.iter().try_for_each(check),
+        Ok(docs) => {
+            docs.iter().try_for_each(check)?;
+            docs.first().map_or(Ok(()), reject_cyclic_variables)
+        }
         Err(_) => Ok(()),
+    }
+}
+
+fn reject_cyclic_variables(grammar: &yaml_rust::Yaml) -> Result<(), String> {
+    let Some(variables) = grammar["variables"].as_hash() else {
+        return Ok(());
+    };
+    let reference = regex::Regex::new(r"\{\{([A-Za-z0-9_]+)\}\}").expect("valid pattern");
+    let mut unresolved: HashMap<&str, Vec<&str>> = variables
+        .iter()
+        .filter_map(|(name, value)| {
+            let references = reference
+                .captures_iter(value.as_str()?)
+                .map(|captures| captures.extract::<1>().1[0])
+                .collect();
+            Some((name.as_str()?, references))
+        })
+        .collect();
+    // Drop the variables that need no unresolved one until none is left to
+    // drop. What remains is a cycle and the variables that lead into it.
+    loop {
+        let before = unresolved.len();
+        let names: HashSet<&str> = unresolved.keys().copied().collect();
+        unresolved.retain(|_, references| references.iter().any(|name| names.contains(name)));
+        if unresolved.is_empty() {
+            return Ok(());
+        }
+        if unresolved.len() == before {
+            return Err("`variables` refer to each other in a cycle".to_string());
+        }
     }
 }
 
@@ -687,6 +723,33 @@ mod tests {
             set.find_syntax_by_extension("tuicrnameless").unwrap().name,
             "Nameless"
         );
+    }
+
+    #[test]
+    fn should_reject_only_grammars_whose_variables_form_a_cycle() {
+        let grammar = |variables: &str| {
+            format!(
+                "%YAML 1.2\n---\nname: Vars\nscope: source.vars\nfile_extensions: [tuicrvars]\nvariables:\n{variables}contexts:\n  main:\n    - match: '{{{{a}}}}'\n      scope: keyword.vars\n"
+            )
+        };
+        let load = |variables: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("Vars.sublime-syntax"), grammar(variables)).unwrap();
+            build_syntax_set_with(dir.path()).1
+        };
+
+        for cyclic in [
+            "  a: 'x{{a}}'\n",
+            "  a: '{{b}}'\n  b: '{{c}}|y'\n  c: '{{a}}'\n",
+            "  a: '{{b}}'\n  b: '{{b}}'\n",
+        ] {
+            let warnings = load(cyclic);
+            assert_eq!(warnings.len(), 1, "{cyclic}");
+            assert!(warnings[0].contains("in a cycle"), "{}", warnings[0]);
+        }
+        // shared and unknown references are fine
+        let acyclic = "  a: '{{b}}{{c}}'\n  b: '{{c}}{{missing}}'\n  c: 'z'\n";
+        assert_eq!(load(acyclic), Vec::<String>::new());
     }
 
     #[test]

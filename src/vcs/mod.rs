@@ -242,6 +242,25 @@ pub fn offset_after_hunk(hunk: &DiffHunk) -> i64 {
     first_new_line_after(hunk) as i64 - first_old_line_after(hunk) as i64
 }
 
+/// The path a command such as `git rev-parse --show-toplevel` printed on one
+/// line. Only the line ending goes: a directory name may end in whitespace.
+pub(crate) fn path_from_line_output(stdout: &[u8]) -> PathBuf {
+    let path = stdout.strip_suffix(b"\n").unwrap_or(stdout);
+    let path = if cfg!(windows) {
+        path.strip_suffix(b"\r").unwrap_or(path)
+    } else {
+        path
+    };
+    git::raw::path_buf_from_bytes(path)
+}
+
+/// Decode a free-text log field printed as a JSON string, which escapes the
+/// control characters that separate fields and records.
+pub(crate) fn decode_json_field(field: &str) -> Result<String> {
+    serde_json::from_str(field)
+        .map_err(|e| TuicrError::VcsCommand(format!("invalid text in log record: {e}")))
+}
+
 /// Read a file from the working tree, returning `None` on any IO error.
 pub(crate) fn read_workdir_file(root: &Path, rel: &Path) -> Option<String> {
     let path = root.join(rel);
@@ -254,19 +273,27 @@ pub(crate) fn read_workdir_file(root: &Path, rel: &Path) -> Option<String> {
 
 /// Parse the output of a batched `hg cat` / `jj file show` invocation whose
 /// template prefixed each file with `\n{BATCH_BOUNDARY}\n{path}\n` before
-/// emitting `{data}`. Returns a `path → data` map.
-pub(crate) fn parse_batched_files(output: &str) -> HashMap<PathBuf, String> {
-    let sep = format!("\n{BATCH_BOUNDARY}\n");
-    output
-        .split(&sep)
-        .filter(|s| !s.is_empty())
-        .filter_map(|block| {
-            let mut iter = block.splitn(2, '\n');
-            let path = iter.next()?;
-            let data = iter.next().unwrap_or("");
-            Some((PathBuf::from(path), data.to_string()))
-        })
-        .collect()
+/// emitting `{data}`. Returns a `path → data` map. Paths keep their raw bytes.
+pub(crate) fn parse_batched_files(output: &[u8]) -> HashMap<PathBuf, String> {
+    let sep = format!("\n{BATCH_BOUNDARY}\n").into_bytes();
+    let mut files = HashMap::new();
+    let mut rest = output;
+    while !rest.is_empty() {
+        let end = rest.windows(sep.len()).position(|window| window == sep);
+        let block = &rest[..end.unwrap_or(rest.len())];
+        rest = end.map_or(&[][..], |end| &rest[end + sep.len()..]);
+        if block.is_empty() {
+            continue;
+        }
+        let path_end = block.iter().position(|byte| *byte == b'\n');
+        let (path, data) =
+            path_end.map_or((block, &[][..]), |end| (&block[..end], &block[end + 1..]));
+        files.insert(
+            git::raw::path_buf_from_bytes(path),
+            String::from_utf8_lossy(data).into_owned(),
+        );
+    }
+    files
 }
 
 /// Re-highlight container-grammar files (Vue, Svelte, etc) using their full
@@ -501,11 +528,21 @@ fn apply_full_file_spans(
                 new_idx,
                 line.origin,
             );
-            if spans.is_some() {
-                line.highlighted_spans = spans;
+            // The renderers draw the spans' text. A file edited after the diff
+            // was taken has other text on this line, so keep the diff's own.
+            if let Some(spans) = spans
+                && spans_match_line(&spans, &line.content)
+            {
+                line.highlighted_spans = Some(spans);
             }
         }
     }
+}
+
+/// Whether `spans` spell `content`, disregarding a carriage return at the end.
+fn spans_match_line(spans: &HighlightedSpans, content: &str) -> bool {
+    let text: String = spans.iter().map(|(_, text)| text.as_str()).collect();
+    text.trim_end_matches('\r') == content.trim_end_matches('\r')
 }
 
 /// Detect the VCS type and return the appropriate backend.
@@ -589,6 +626,71 @@ pub fn detect_vcs_in(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn path_from_line_output_removes_only_the_line_ending() {
+        for (stdout, path) in [
+            ("/repo\n", "/repo"),
+            ("/repo \n", "/repo "),
+            ("/repo\n\n", "/repo\n"),
+            ("/repo", "/repo"),
+            ("", ""),
+        ] {
+            assert_eq!(path_from_line_output(stdout.as_bytes()), Path::new(path));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_batched_files_keeps_path_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut output = format!("\n{BATCH_BOUNDARY}\n").into_bytes();
+        output.extend_from_slice(b"caf\xe9.vue\nfirst\nsecond\n");
+        output.extend_from_slice(format!("\n{BATCH_BOUNDARY}\nempty.vue\n").as_bytes());
+        let files = parse_batched_files(&output);
+
+        let latin = Path::new(std::ffi::OsStr::from_bytes(b"caf\xe9.vue"));
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[latin], "first\nsecond\n");
+        assert_eq!(files[Path::new("empty.vue")], "");
+    }
+
+    #[test]
+    fn full_file_spans_never_replace_the_text_of_the_diff() {
+        let (mut file, old, new) = make_vue_file(0);
+        let shown: Vec<String> = file.hunks[0]
+            .lines
+            .iter()
+            .map(|line| line.content.clone())
+            .collect();
+        // the added line was edited again after the diff was taken
+        let newer = new.replace("hello-0", "newer-0");
+        // and the old side has CRLF line endings
+        let old = old.replace('\n', "\r\n");
+        enhance_with_full_file_highlight(
+            std::slice::from_mut(&mut file),
+            &SyntaxHighlighter::default(),
+            |_| Some(old.clone()),
+            |_| Some(newer.clone()),
+        );
+
+        let lines = &file.hunks[0].lines;
+        for (line, shown) in lines.iter().zip(&shown) {
+            let spans = line.highlighted_spans.as_ref();
+            match line.origin {
+                LineOrigin::Addition => assert!(spans.is_none(), "{spans:?}"),
+                _ => assert_eq!(
+                    spans
+                        .expect("the unchanged side stays highlighted")
+                        .iter()
+                        .map(|(_, text)| text.as_str())
+                        .collect::<String>(),
+                    *shown
+                ),
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn read_workdir_file_does_not_follow_symlinks() {

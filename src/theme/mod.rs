@@ -1817,6 +1817,8 @@ pub(crate) fn built_in_theme_names() -> Vec<String> {
 
 /// Names of `*.toml` theme files in the user's local theme directory,
 /// sorted, without the `.toml` extension. Missing directory -> empty list.
+/// Leaves out what [`resolve_theme_name`] would not load from this directory:
+/// a malformed file, or one named like a bundled theme.
 pub(crate) fn list_local_theme_names(theme_dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(theme_dir) else {
         return Vec::new();
@@ -1825,12 +1827,14 @@ pub(crate) fn list_local_theme_names(theme_dir: &Path) -> Vec<String> {
         .filter_map(|entry| entry.ok())
         .filter_map(|entry| {
             let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
+            if path.extension().and_then(|ext| ext.to_str()) != Some("toml") || !path.is_file() {
                 return None;
             }
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .map(|s| s.to_string())
+            let name = path.file_stem()?.to_str()?;
+            let loads_from_here = ThemeArg::parse_name(name).is_none()
+                && validate_local_theme_name(name).as_deref() == Ok(name)
+                && load_local_theme_from_path(&path).is_ok();
+            loads_from_here.then(|| name.to_string())
         })
         .collect();
     names.sort();
@@ -2341,12 +2345,23 @@ pub(crate) fn resolve_theme_name(
     let Some(path) = [name.as_str(), lowercase.as_str()]
         .into_iter()
         .map(|stem| theme_dir.join(format!("{stem}.toml")))
-        .find(|path| path.exists())
+        .find(|path| path.is_file())
     else {
         return Ok(None);
     };
 
     load_local_theme_from_path(&path).map(Some)
+}
+
+/// [`resolve_theme_name`] in the user's theme directory. Bundled themes resolve
+/// even where that directory cannot be determined (no `HOME`).
+pub(crate) fn resolve_user_theme_name(name: &str) -> Result<Option<(Theme, Vec<String>)>, String> {
+    if let Some(theme) = ThemeArg::parse_name(name) {
+        return Ok(Some((resolve_theme(theme), Vec::new())));
+    }
+    let theme_dir =
+        themes_dir().map_err(|err| format!("Could not determine theme directory: {err}"))?;
+    resolve_theme_name(name, &theme_dir)
 }
 
 fn resolve_config_theme_name(key: &str, value: Option<&str>) -> (Option<Theme>, Vec<String>) {
@@ -2355,17 +2370,7 @@ fn resolve_config_theme_name(key: &str, value: Option<&str>) -> (Option<Theme>, 
         return (None, warnings);
     };
 
-    let theme_dir = match themes_dir() {
-        Ok(path) => path,
-        Err(err) => {
-            warnings.push(format!(
-                "Warning: Could not determine theme directory for config key '{key}': {err}"
-            ));
-            return (None, warnings);
-        }
-    };
-
-    match resolve_theme_name(value, &theme_dir) {
+    match resolve_user_theme_name(value) {
         Ok(Some((theme, mut theme_warnings))) => {
             warnings.append(&mut theme_warnings);
             (Some(theme), warnings)
@@ -2405,11 +2410,10 @@ pub fn resolve_theme_with_config(
     warnings.extend(light_warnings);
 
     if let Some(cli_theme) = cli_theme {
-        let theme_dir =
-            themes_dir().map_err(|err| format!("Could not determine theme directory: {err}"))?;
-        let (theme, mut theme_warnings) = resolve_theme_name(&cli_theme, &theme_dir)?
-            .ok_or_else(|| {
+        let (theme, mut theme_warnings) =
+            resolve_user_theme_name(&cli_theme)?.ok_or_else(|| {
                 let valid_values = built_in_theme_names_display();
+                let theme_dir = themes_dir().unwrap_or_default();
                 format!(
                     "Unknown theme '{cli_theme}'. Bundled themes: {valid_values}. Local themes are loaded from {}",
                     theme_dir.display()
@@ -2425,30 +2429,25 @@ pub fn resolve_theme_with_config(
     }
 
     if let Some(config_theme) = config_theme {
-        match themes_dir() {
-            Ok(theme_dir) => match resolve_theme_name(config_theme, &theme_dir) {
-                Ok(Some((theme, mut theme_warnings))) => {
-                    warnings.append(&mut theme_warnings);
-                    if cli_appearance.is_some() || config_appearance.is_some() {
-                        warnings.push(
-                            "Warning: Appearance setting is ignored when theme is explicitly set"
-                                .to_string(),
-                        );
-                    }
-                    return Ok((theme, warnings));
+        match resolve_user_theme_name(config_theme) {
+            Ok(Some((theme, mut theme_warnings))) => {
+                warnings.append(&mut theme_warnings);
+                if cli_appearance.is_some() || config_appearance.is_some() {
+                    warnings.push(
+                        "Warning: Appearance setting is ignored when theme is explicitly set"
+                            .to_string(),
+                    );
                 }
-                Ok(None) => {
-                    let valid_values = built_in_theme_names_display();
-                    warnings.push(format!(
-                        "Warning: Unknown theme '{config_theme}' in config, using appearance mode. Bundled themes: {valid_values}"
-                    ));
-                }
-                Err(err) => warnings.push(format!(
-                    "Warning: Failed to load theme '{config_theme}' from config: {err}"
-                )),
-            },
+                return Ok((theme, warnings));
+            }
+            Ok(None) => {
+                let valid_values = built_in_theme_names_display();
+                warnings.push(format!(
+                    "Warning: Unknown theme '{config_theme}' in config, using appearance mode. Bundled themes: {valid_values}"
+                ));
+            }
             Err(err) => warnings.push(format!(
-                "Warning: Could not determine theme directory while resolving config theme '{config_theme}': {err}"
+                "Warning: Failed to load theme '{config_theme}' from config: {err}"
             )),
         }
     }
@@ -2925,6 +2924,24 @@ mode_bg = "#82aaff"
         assert_eq!(
             list_local_theme_names(dir.path()),
             vec!["alpha".to_string(), "zeta".to_string()]
+        );
+    }
+
+    #[test]
+    fn list_local_theme_names_leaves_out_names_that_do_not_load_from_there() {
+        let dir = tempdir().expect("failed to create temp dir");
+        for name in ["mine", "dark", "Nord-Dark", " padded"] {
+            write_local_theme(dir.path(), name, &sample_local_theme_body(""));
+        }
+        write_local_theme(dir.path(), "syntax-error", "bg_highlight =");
+        write_local_theme(dir.path(), "incomplete", "bg_highlight = \"#000000\"\n");
+        fs::create_dir(dir.path().join("folder.toml")).expect("create directory");
+
+        assert_eq!(list_local_theme_names(dir.path()), ["mine"]);
+        assert!(
+            resolve_theme_name("folder", dir.path())
+                .expect("a directory is not a theme file")
+                .is_none()
         );
     }
 
