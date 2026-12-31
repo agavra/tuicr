@@ -1540,7 +1540,7 @@ fn should_apply_only_the_backing_review_checked_before_alias_retargeting() {
     let protected_path = save_session_in_dir(&protected, &reviews_dir).unwrap();
     assert_ne!(empty_path, protected_path);
     mark_session_active_in_dir(&protected, &protected_path, &reviews_dir).unwrap();
-    assert!(is_session_active_unlocked(&reviews_dir, &protected_path));
+    assert!(is_session_active_for_other_pid_unlocked(&reviews_dir, &protected_path, None).unwrap());
     assert!(load_session(&protected_path).unwrap().has_comments());
     let protected_before = fs::read(&protected_path).unwrap();
     let active_before = fs::read(active_sessions_path(&reviews_dir)).unwrap();
@@ -1550,7 +1550,11 @@ fn should_apply_only_the_backing_review_checked_before_alias_retargeting() {
     with_reviews_dir_lock(&reviews_dir, || {
         let mut manifest = manifest_for_update(&reviews_dir)?;
         let target = SessionDeletionTarget::resolve(&alias)?;
-        assert!(!is_session_active_unlocked(&reviews_dir, target.identity()));
+        assert!(!is_session_active_for_other_pid_unlocked(
+            &reviews_dir,
+            target.identity(),
+            None
+        )?);
         let checked = load_session_for_deletion(&target)?.unwrap();
         assert_eq!(checked.id, empty.id);
         assert!(!checked.has_comments() && !checked.has_reviewed_state());

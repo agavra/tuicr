@@ -91,20 +91,23 @@ impl EditorCommand {
 
         let mut args: Vec<OsString> = parts.into_iter().map(OsString::from).collect();
 
-        match (editor_family(&program), target.line) {
-            (EditorFamily::PlusLine, Some(line)) => {
-                args.push(OsString::from(format!("+{line}")));
-                args.push(target.path.as_os_str().to_os_string());
+        let mut path = target.path.as_os_str().to_os_string();
+        if let Some(line) = target.line {
+            match editor_kind(&program).1 {
+                LineSyntax::Plus => args.push(OsString::from(format!("+{line}"))),
+                LineSyntax::GotoPath => {
+                    args.push(OsString::from("--goto"));
+                    path.push(format!(":{line}"));
+                }
+                LineSyntax::PathSuffix => path.push(format!(":{line}")),
+                LineSyntax::Flag => {
+                    args.push(OsString::from("--line"));
+                    args.push(OsString::from(line.to_string()));
+                }
+                LineSyntax::None => {}
             }
-            (EditorFamily::GotoLine, Some(line)) => {
-                args.push(OsString::from("--goto"));
-                args.push(OsString::from(format!("{}:{line}", target.path.display())));
-            }
-            (EditorFamily::PathLine, Some(line)) => {
-                args.push(OsString::from(format!("{}:{line}", target.path.display())));
-            }
-            _ => args.push(target.path.as_os_str().to_os_string()),
         }
+        args.push(path);
 
         Self { program, args }
     }
@@ -175,10 +178,10 @@ impl EditorCommand {
             .args
             .iter()
             .any(|arg| arg == "-w" || arg == "--wait" || arg == "--block");
-        if !waits && is_windowed_editor(&self.program) {
-            EditorSurface::Gui
-        } else {
+        if waits {
             EditorSurface::Terminal
+        } else {
+            editor_kind(&self.program).0
         }
     }
 }
@@ -228,49 +231,13 @@ pub enum EditorSurface {
     Gui,
 }
 
-/// Whether a program is a known editor that opens its own window.
-///
-/// Unrecognized editors are assumed to be terminal editors: suspending for a
-/// GUI editor costs a flicker, while not suspending for a terminal editor
-/// leaves two programs fighting over the same screen.
-fn is_windowed_editor(program: &str) -> bool {
-    let name = Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(program);
-    matches!(
-        name,
-        "code"
-            | "code-insiders"
-            | "codium"
-            | "cursor"
-            | "windsurf"
-            | "zed"
-            | "subl"
-            | "sublime_text"
-            | "mate"
-            | "idea"
-            | "webstorm"
-            | "goland"
-            | "pycharm"
-            | "clion"
-            | "rustrover"
-            | "phpstorm"
-            | "rubymine"
-    )
-}
-
-/// Line-navigation syntax family for a recognized editor executable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditorFamily {
-    /// Opens a source line with `$editor +NN $file`.
-    PlusLine,
-    /// Opens a source line with `$editor --goto $file:NN`.
-    GotoLine,
-    /// Opens a source line with `$editor $file:NN`.
-    PathLine,
-    /// Has no known line syntax; opens with `$editor $file`.
-    Plain,
+/// Line-navigation syntax for a recognized editor executable.
+enum LineSyntax {
+    Plus,
+    GotoPath,
+    PathSuffix,
+    Flag,
+    None,
 }
 
 fn resolve_editor(editor_override: Option<&str>, env_editor: &str) -> String {
@@ -292,18 +259,24 @@ fn expand_template_arg(arg: &str, path: &OsStr, line: &str) -> OsString {
     out
 }
 
-fn editor_family(program: &str) -> EditorFamily {
+/// Unknown editors take the terminal so they can draw on it safely.
+fn editor_kind(program: &str) -> (EditorSurface, LineSyntax) {
     let name = Path::new(program)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(program);
     match name {
         "vi" | "vim" | "nvim" | "nano" | "emacs" | "emacsclient" | "hx" | "flow" => {
-            EditorFamily::PlusLine
+            (EditorSurface::Terminal, LineSyntax::Plus)
         }
-        "code" | "code-insiders" | "codium" | "cursor" => EditorFamily::GotoLine,
-        "fresh" => EditorFamily::PathLine,
-        _ => EditorFamily::Plain,
+        "code" | "code-insiders" | "codium" | "cursor" | "windsurf" => {
+            (EditorSurface::Gui, LineSyntax::GotoPath)
+        }
+        "zed" | "subl" | "sublime_text" => (EditorSurface::Gui, LineSyntax::PathSuffix),
+        "mate" | "idea" | "webstorm" | "goland" | "pycharm" | "clion" | "rustrover"
+        | "phpstorm" | "rubymine" => (EditorSurface::Gui, LineSyntax::Flag),
+        "fresh" => (EditorSurface::Terminal, LineSyntax::PathSuffix),
+        _ => (EditorSurface::Terminal, LineSyntax::None),
     }
 }
 
@@ -448,9 +421,27 @@ mod tests {
     }
 
     #[test]
+    fn each_windowed_editor_family_receives_its_line_syntax() {
+        let path = "/repo/src/main.rs";
+        let location = "/repo/src/main.rs:42";
+        for (editor, expected) in [
+            ("windsurf", vec!["--goto", location]),
+            ("zed", vec![location]),
+            ("subl", vec![location]),
+            ("sublime_text", vec![location]),
+            ("mate", vec!["--line", "42", path]),
+            ("/usr/local/bin/webstorm", vec!["--line", "42", path]),
+        ] {
+            let command = EditorCommand::from_editor(editor, &target(Some(42)));
+            assert_eq!(args(&command), expected, "{editor}");
+            assert_eq!(command.surface(), EditorSurface::Gui, "{editor}");
+        }
+    }
+
+    #[test]
     fn unknown_editor_opens_file_without_line() {
-        let command = EditorCommand::from_editor("zed", &target(Some(42)));
-        assert_eq!(command.program, "zed");
+        let command = EditorCommand::from_editor("my-editor", &target(Some(42)));
+        assert_eq!(command.program, "my-editor");
         assert_eq!(args(&command), vec!["/repo/src/main.rs"]);
     }
 

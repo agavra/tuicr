@@ -707,6 +707,48 @@ fn release_then_press_walks_when_keyboard_enhancement_supported() {
 }
 
 #[test]
+fn rebound_cursor_release_requires_the_bound_modifiers() {
+    use crate::handler::{handle_key, handle_key_release};
+    use crate::input::{Action, Binding, KeyContext, Keymap};
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+    let mut app = app_with(vec![
+        file("a.rs", vec![hunk(1, 3)]),
+        file("b.rs", vec![hunk(1, 3)]),
+    ]);
+    app.supports_keyboard_enhancement = true;
+    app.is_single_file_view = true;
+    app.focused_panel = FocusedPanel::Diff;
+    app.diff_state.cursor_line = app.max_cursor_line();
+    app.keymap = Keymap::build(
+        ';',
+        &[Binding::new(
+            KeyContext::Diff,
+            "<C-n>",
+            Action::CursorDown(1),
+        )],
+    )
+    .0;
+
+    let key = KeyCode::Char('n');
+    let press = KeyEvent::new(key, KeyModifiers::CONTROL);
+    handle_key(&mut app, press);
+    handle_key_release(
+        &mut app,
+        KeyEvent::new_with_kind(key, KeyModifiers::NONE, KeyEventKind::Release),
+    );
+    handle_key(&mut app, press);
+    assert_eq!(app.diff_state.current_file_idx, 0);
+
+    handle_key_release(
+        &mut app,
+        KeyEvent::new_with_kind(key, KeyModifiers::CONTROL, KeyEventKind::Release),
+    );
+    handle_key(&mut app, press);
+    assert_eq!(app.diff_state.current_file_idx, 1);
+}
+
+#[test]
 fn effective_file_height_is_zero_for_non_current_in_single_file_view() {
     let files = vec![
         file("a.rs", vec![hunk(1, 3)]),

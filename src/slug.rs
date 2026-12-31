@@ -241,10 +241,12 @@ impl FromStr for Slug {
         if s.is_empty() {
             return Err(SlugParseError::Empty);
         }
-        // A PR slug starts with a forge kind followed by `:`. A local slug
-        // never contains `:` in its leading segment because `[<owner>/]<repo>`
-        // is alphanumeric/dash.
+        // Valid local slugs can contain colons in a checkout name or anchor.
+        // A PR slug with a host suffix has no source after the suffix.
         if let Some((kind, rest)) = s.split_once(':') {
+            if let Ok(local) = parse_local(s) {
+                return Ok(Slug::Local(local));
+            }
             let forge = match kind {
                 "gh" => ForgeKind::GitHub,
                 "gl" => ForgeKind::GitLab,
@@ -298,19 +300,8 @@ fn parse_local(s: &str) -> Result<LocalSlug, SlugParseError> {
         .split_once('@')
         .ok_or_else(|| SlugParseError::InvalidShape(s.to_string()))?;
 
-    // `<owner>` may contain slashes (Azure DevOps `org/project`, nested GitLab
-    // groups), so the repo is the last segment and everything before it is the
-    // owner — the same rule `parse_pr` uses.
-    let (owner, repo) = if let Some((o, r)) = project.rsplit_once('/') {
-        if o.is_empty() || r.is_empty() {
-            return Err(SlugParseError::InvalidShape(s.to_string()));
-        }
-        (Some(o.to_string()), r.to_string())
-    } else if project.is_empty() {
-        return Err(SlugParseError::InvalidShape(s.to_string()));
-    } else {
-        (None, project.to_string())
-    };
+    let RepoCoordinate { owner, repo } = RepoCoordinate::from_local_project(project)
+        .ok_or_else(|| SlugParseError::InvalidShape(s.to_string()))?;
 
     let (anchor_str, source_str) = rest
         .split_once('/')
@@ -453,6 +444,28 @@ impl RepoCoordinate {
         }
     }
 
+    // The saved anchor disambiguates legacy slugs: both the project and the
+    // branch can contain @. The project keeps the name it had at save time.
+    pub(crate) fn from_local_slug(slug: &str, anchor: &str) -> Option<Self> {
+        let marker = format!("@{anchor}/");
+        let (project, source) = slug.rsplit_once(&marker)?;
+        parse_source(source).ok()?;
+        Self::from_local_project(project)
+    }
+
+    fn from_local_project(project: &str) -> Option<Self> {
+        // The owner can span several path segments. The final segment is the repo.
+        let (owner, repo) = match project.rsplit_once('/') {
+            Some((owner, repo)) if !owner.is_empty() => (Some(owner.to_string()), repo),
+            Some(_) => return None,
+            None => (None, project),
+        };
+        (!repo.is_empty()).then(|| Self {
+            owner,
+            repo: repo.to_string(),
+        })
+    }
+
     /// The coordinate of a local checkout, from its `origin` remote (falling
     /// back to the directory name with no owner).
     pub fn from_repo_path(repo_path: &Path) -> Option<Self> {
@@ -483,20 +496,30 @@ impl RepoCoordinate {
         {
             return Some(coord);
         }
+        let scp_repo = scp_repository_selector(without_forge);
+        if !without_forge.contains('/') && scp_repo.is_none() {
+            let repo = without_forge.strip_suffix(".git").unwrap_or(without_forge);
+            return (!repo.is_empty()).then(|| Self {
+                owner: None,
+                repo: repo.to_string(),
+            });
+        }
         if let Some(repo) = parse_any_remote_url_by_hostname(without_forge) {
             return Some(Self {
                 owner: Some(repo.owner),
                 repo: repo.name,
             });
         }
-        let without_scheme = without_forge
-            .split_once("://")
-            .map(|(_, rest)| rest)
-            .unwrap_or(without_forge);
-        // SCP-style `git@host:owner/repo`: drop the user, treat `:` as a sep.
-        let normalized = match without_scheme.split_once('@') {
-            Some((_, rest)) => rest.replacen(':', "/", 1),
-            None => without_scheme.to_string(),
+        let normalized = if let Some((host, path)) = scp_repo {
+            format!("{host}/{path}")
+        } else if let Some((_, url)) = without_forge.split_once("://") {
+            let (authority, path) = url.split_once('/')?;
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            format!("{host}/{path}")
+        } else {
+            without_forge.to_string()
         };
         let segments: Vec<&str> = normalized
             .trim_matches('/')
@@ -569,10 +592,17 @@ pub fn resolve_owner_repo(repo_path: &Path) -> Result<(Option<String>, String), 
     }
     let name = repo_path
         .file_name()
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_string())
+        .map(|name| name.to_string_lossy().into_owned())
         .ok_or_else(|| SlugDeriveError::NoRepoName(repo_path.display().to_string()))?;
     Ok((None, name))
+}
+
+// A lone segment with a colon can be a checkout name. An SSH user or
+// a repository path with slashes makes the SCP form explicit.
+pub(crate) fn scp_repository_selector(input: &str) -> Option<(&str, &str)> {
+    let (host, path) = crate::forge::remote_url::parse_scp_like_remote(input)?;
+    let (authority, _) = input.split_once(':')?;
+    (authority.contains('@') || path.contains('/')).then_some((host, path))
 }
 
 fn origin_owner_repo(repo: &Repository) -> Option<(String, String)> {
@@ -1155,6 +1185,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(slug.to_string(), "agavra/tuicr@main/worktree/abcdef0");
+    }
+
+    #[test]
+    fn saved_local_anchor_distinguishes_repo_and_branch_punctuation() {
+        let coordinate = RepoCoordinate::from_local_slug(
+            "group/a:b@v2@topic@alice/staged/abcdef0",
+            "topic@alice",
+        )
+        .unwrap();
+        assert_eq!(coordinate.owner.as_deref(), Some("group"));
+        assert_eq!(coordinate.repo, "a:b@v2");
+        assert_eq!(RepoCoordinate::parse("a:b@v2").unwrap().repo, "a:b@v2");
+        assert!(
+            RepoCoordinate::from_local_slug("proj@topic@alice/staged/abcdef0", "missing").is_none()
+        );
     }
 
     #[test]

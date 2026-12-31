@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ use crate::error::{Result, TuicrError};
 use crate::forge::traits::{ForgeRepository, PrSessionKey};
 use crate::hash::Fnv1aHasher;
 use crate::model::ReviewSession;
-use crate::model::review::SessionDiffSource;
+use crate::model::review::{SessionDiffSource, path_codec};
 use crate::persistence::manifest::{
     self, IndexedMetadata, MANIFEST_FILENAME, ManifestEntry, ManifestKind, RevisionMetadata,
     SESSIONS_DIRNAME, SessionFileStamp,
@@ -42,13 +42,9 @@ use crate::slug::{
     self, PrSlug, RepoCoordinate, Slug, default_host, forge_code, normalized_host, same_pr_identity,
 };
 
-const STORAGE_LOCK_FILENAME: &str = ".tuicr.lock";
+const LEGACY_STORAGE_LOCK_FILENAME: &str = ".tuicr.lock";
+const STORAGE_LOCK_FILENAME: &str = ".tuicr.advisory.lock";
 const STORAGE_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(not(test))]
-const STORAGE_LOCK_STALE_AFTER: Duration = Duration::from_secs(60);
-#[cfg(test)]
-const STORAGE_LOCK_STALE_AFTER: Duration = Duration::from_millis(0);
-const STORAGE_LOCK_REUSE_GUARD_AFTER: Duration = Duration::from_secs(12 * 60 * 60);
 const ACTIVE_SESSIONS_FILENAME: &str = "active_sessions.json";
 const ACTIVE_SESSION_STALE_AFTER: Duration = Duration::from_secs(12 * 60 * 60);
 
@@ -254,20 +250,24 @@ pub(crate) fn delete_session_if_empty_and_inactive_in_dir(
     path: &Path,
     reviews_dir: &Path,
 ) -> Result<bool> {
-    maybe_migrate(reviews_dir)?;
-    with_reviews_dir_lock(reviews_dir, || {
-        let target = SessionDeletionTarget::resolve(path)?;
-        if is_session_active_unlocked(reviews_dir, target.identity()) {
-            return Ok(false);
-        }
-        delete_session_if_empty_unlocked(&target, reviews_dir)
-    })
+    delete_empty_session_unless_open(path, reviews_dir, None)
 }
 
 pub(crate) fn delete_session_if_empty_in_dir(path: &Path, reviews_dir: &Path) -> Result<bool> {
+    delete_empty_session_unless_open(path, reviews_dir, Some(std::process::id()))
+}
+
+fn delete_empty_session_unless_open(
+    path: &Path,
+    reviews_dir: &Path,
+    own_pid: Option<u32>,
+) -> Result<bool> {
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
         let target = SessionDeletionTarget::resolve(path)?;
+        if is_session_active_for_other_pid_unlocked(reviews_dir, target.identity(), own_pid)? {
+            return Ok(false);
+        }
         delete_session_if_empty_unlocked(&target, reviews_dir)
     })
 }
@@ -292,29 +292,23 @@ fn delete_session_if_empty_unlocked(
     Ok(true)
 }
 
-/// Whether a live tuicr has `path` open. The caller must hold the reviews-dir
-/// lock, which [`mark_session_active_in_dir`] also takes.
-fn is_session_active_unlocked(reviews_dir: &Path, path: &Path) -> bool {
-    is_session_active_for_other_pid_unlocked(reviews_dir, path, None)
-}
-
-/// Whether a live tuicr *other than* `own_pid` has `path` open. `None` counts
-/// every live process.
+/// Whether a live tuicr other than the specified PID has the path open.
+/// The caller holds the same lock as registration. A missing PID exemption
+/// counts all live processes.
 fn is_session_active_for_other_pid_unlocked(
     reviews_dir: &Path,
     path: &Path,
     own_pid: Option<u32>,
-) -> bool {
+) -> Result<bool> {
     let target = normalize_active_path(path);
-    load_active_sessions_unlocked(reviews_dir)
-        .unwrap_or_default()
+    Ok(load_active_sessions_unlocked(reviews_dir)?
         .sessions
         .iter()
         .any(|entry| {
             entry.is_fresh()
                 && Some(entry.pid) != own_pid
                 && normalize_active_path(&entry.path) == target
-        })
+        }))
 }
 
 #[cfg(test)]
@@ -372,7 +366,7 @@ fn delete_inactive_session_except_pid_in_dir(
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
         let target = SessionDeletionTarget::resolve(path)?;
-        if is_session_active_for_other_pid_unlocked(reviews_dir, target.identity(), own_pid) {
+        if is_session_active_for_other_pid_unlocked(reviews_dir, target.identity(), own_pid)? {
             return Ok(DeleteOutcome::Active);
         }
         let deleted = delete_session_unlocked(&target, reviews_dir)?;
@@ -392,7 +386,7 @@ fn clear_active_session_for_pid_and_path_unlocked(
     pid: u32,
     target: &Path,
 ) -> Result<()> {
-    let mut active = load_active_sessions_unlocked(reviews_dir).unwrap_or_default();
+    let mut active = load_active_sessions_unlocked(reviews_dir)?;
     let before = active.sessions.len();
     active.sessions.retain(|entry| {
         !(entry.pid == pid
@@ -807,7 +801,7 @@ fn mark_session_active_as_in_dir(
     let slug = session_marker_slug(session)?;
     let path = normalize_active_path(path);
     with_reviews_dir_lock(reviews_dir, || {
-        let mut active = load_active_sessions_unlocked(reviews_dir).unwrap_or_default();
+        let mut active = load_active_sessions_unlocked(reviews_dir)?;
         active.prune_stale();
         // Only this process's own entry: another live tuicr may have the same
         // session open, and its entry is what keeps a delete from running.
@@ -830,7 +824,7 @@ pub(crate) fn clear_active_session_for_pid() -> Result<()> {
 pub(crate) fn clear_active_session_for_pid_in_dir(reviews_dir: &Path) -> Result<()> {
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
-        let mut active = load_active_sessions_unlocked(reviews_dir).unwrap_or_default();
+        let mut active = load_active_sessions_unlocked(reviews_dir)?;
         let pid = std::process::id();
         let before = active.sessions.len();
         active.sessions.retain(|entry| entry.pid != pid);
@@ -1062,16 +1056,16 @@ fn slot_held_by_other_file(
     target: &SessionTarget,
     reviews_dir: &Path,
 ) -> bool {
-    let canonical = fs::canonicalize(&session.repo_path)
-        .ok()
-        .or_else(|| Some(session.repo_path.clone()));
+    let canonical = indexed_repo_path(
+        fs::canonicalize(&session.repo_path).unwrap_or_else(|_| session.repo_path.clone()),
+    );
     manifest
         .entries
         .get(&target.manifest_slug)
         .is_some_and(|bucket| {
             bucket.iter().any(|e| {
                 matches!(e.kind, ManifestKind::Local)
-                    && e.canonical_repo_path == canonical
+                    && e.canonical_repo_path.as_ref() == Some(&canonical)
                     && e.path != target.relative
                     && reviews_dir.join(&e.path).exists()
             })
@@ -1085,6 +1079,16 @@ fn remove_path_entries(manifest: &mut manifest::Manifest, relative: &Path) {
     manifest.entries.retain(|_, bucket| !bucket.is_empty());
 }
 
+// Keep the manifest's existing string field and use the session path codec
+// for the byte paths that plain PathBuf serialization cannot represent.
+fn indexed_repo_path(path: PathBuf) -> PathBuf {
+    if path.to_str().is_some() {
+        path
+    } else {
+        PathBuf::from(path_codec::encode(&path))
+    }
+}
+
 fn session_manifest_entry(
     session: &ReviewSession,
     target: &SessionTarget,
@@ -1092,6 +1096,7 @@ fn session_manifest_entry(
 ) -> ManifestEntry {
     let mut entry =
         manifest::entry_from_session(session, target.relative.clone(), target.anchor.clone());
+    entry.canonical_repo_path = entry.canonical_repo_path.map(indexed_repo_path);
     if let ManifestKind::Pr { host, .. } = &mut entry.kind {
         host.clone_from(&target.host);
     }
@@ -1206,23 +1211,13 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<fs::File> {
 
     // Fixed-length name: embedding the target's basename would overflow
     // NAME_MAX for a valid long target.
-    let tmp_path = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-
-    let mut tmp = fs::File::create(&tmp_path)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".")
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
     tmp.write_all(bytes)?;
-    tmp.sync_all().ok();
-    fs::rename(&tmp_path, path)?;
-    Ok(tmp)
-}
-
-struct ReviewsDirLock {
-    path: PathBuf,
-}
-
-impl Drop for ReviewsDirLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|err| err.error.into())
 }
 
 fn with_reviews_dir_lock<T>(reviews_dir: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -1230,75 +1225,38 @@ fn with_reviews_dir_lock<T>(reviews_dir: &Path, f: impl FnOnce() -> Result<T>) -
     f()
 }
 
-fn acquire_reviews_dir_lock(reviews_dir: &Path) -> Result<ReviewsDirLock> {
+fn acquire_reviews_dir_lock(reviews_dir: &Path) -> Result<fs::File> {
     fs::create_dir_all(reviews_dir)?;
     let path = reviews_dir.join(STORAGE_LOCK_FILENAME);
+    // All writers lock this inode. Keep the file after closing it so a
+    // waiter can never hold a lock on an unlinked predecessor. The legacy
+    // lock used a separate name that older binaries may unlink.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
     let started = Instant::now();
     loop {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                let _ = writeln!(file, "{} {}", std::process::id(), Utc::now());
-                let _ = file.sync_all();
-                return Ok(ReviewsDirLock { path });
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if started.elapsed() < STORAGE_LOCK_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(10));
             }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                if remove_stale_reviews_dir_lock(&path)? {
-                    continue;
-                }
-                if started.elapsed() >= STORAGE_LOCK_TIMEOUT {
-                    return Err(TuicrError::Io(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        format!(
-                            "timed out waiting for review storage lock {}",
-                            path.display()
-                        ),
-                    )));
-                }
-                std::thread::sleep(Duration::from_millis(25));
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "timed out waiting for review storage lock {}",
+                        path.display()
+                    ),
+                )
+                .into());
             }
-            Err(err) => return Err(TuicrError::Io(err)),
+            Err(fs::TryLockError::Error(err)) => return Err(err.into()),
         }
     }
-}
-
-fn remove_stale_reviews_dir_lock(path: &Path) -> Result<bool> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(TuicrError::Io(err)),
-    };
-    let lock_age = metadata
-        .modified()
-        .ok()
-        .and_then(|modified| SystemTime::now().duration_since(modified).ok());
-    let stale = match read_lock_owner_pid(path) {
-        Some(pid) => {
-            !process_is_running(pid)
-                || lock_age.is_some_and(|age| age >= STORAGE_LOCK_REUSE_GUARD_AFTER)
-        }
-        None => lock_age.is_some_and(|age| age >= STORAGE_LOCK_STALE_AFTER),
-    };
-    if !stale {
-        return Ok(false);
-    }
-    match fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(TuicrError::Io(err)),
-    }
-}
-
-fn read_lock_owner_pid(path: &Path) -> Option<u32> {
-    fs::read_to_string(path)
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
 }
 
 /// Load a session JSON file from an absolute path.
@@ -1360,7 +1318,8 @@ pub fn load_latest_session_for_context(
     let slug = Slug::Local(local);
 
     let manifest = read_manifest(&reviews_dir)?;
-    let canonical = fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
+    let canonical =
+        indexed_repo_path(fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()));
     let Some(entry) = manifest.get_local(&slug.to_string(), &canonical) else {
         return Ok(None);
     };
@@ -1383,7 +1342,8 @@ pub fn load_latest_session_for_revision_spec(
     maybe_migrate(&reviews_dir)?;
 
     let manifest = read_manifest(&reviews_dir)?;
-    let canonical = fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
+    let canonical =
+        indexed_repo_path(fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()));
     let mut entries: Vec<_> = manifest
         .iter()
         .map(|(_, entry)| entry)
@@ -1459,9 +1419,9 @@ impl RepoSelector {
     fn resolve(selector: &Path) -> Self {
         if selector.is_dir() {
             Self {
-                canonical_path: Some(
+                canonical_path: Some(indexed_repo_path(
                     fs::canonicalize(selector).unwrap_or_else(|_| selector.to_path_buf()),
-                ),
+                )),
                 coordinate: RepoCoordinate::from_repo_path(selector),
             }
         } else {
@@ -1480,19 +1440,24 @@ impl RepoSelector {
                 Some(canonical) => {
                     entry.canonical_repo_path.as_deref() == Some(canonical.as_path())
                 }
-                None => self.coordinate_matches(slug),
+                None => self.coordinate_matches(RepoCoordinate::from_local_slug(
+                    slug,
+                    &entry.display.anchor,
+                )),
             },
             // A PR session has no checkout, so it always matches by coordinate
             // — this is what surfaces a repo's PR sessions from its checkout.
-            ManifestKind::Pr { .. } => self.coordinate_matches(slug),
+            ManifestKind::Pr { .. } => self.coordinate_matches(
+                slug.parse::<Slug>()
+                    .ok()
+                    .filter(|slug| matches!(slug, Slug::Pr(_)))
+                    .map(|slug| RepoCoordinate::from_slug(&slug)),
+            ),
         }
     }
 
-    fn coordinate_matches(&self, slug: &str) -> bool {
-        let (Some(target), Ok(slug)) = (self.coordinate.as_ref(), slug.parse::<Slug>()) else {
-            return false;
-        };
-        target.matches(&RepoCoordinate::from_slug(&slug))
+    fn coordinate_matches(&self, candidate: Option<RepoCoordinate>) -> bool {
+        matches!((self.coordinate.as_ref(), candidate), (Some(target), Some(candidate)) if target.matches(&candidate))
     }
 }
 
@@ -1524,7 +1489,7 @@ impl PruneRepoSelector {
             // Canonical forge paths keep literal namespaces (including Gerrit's a/).
             host = Some(normalized_host(authority));
         } else if value.contains("://")
-            || crate::forge::remote_url::parse_scp_like_remote(value).is_some()
+            || slug::scp_repository_selector(value).is_some()
             || value
                 .trim_matches('/')
                 .split('/')
@@ -1692,15 +1657,19 @@ fn prune_repository_identity(
 ) -> Result<Option<PruneRepoIdentity>> {
     let repository = match &entry.kind {
         ManifestKind::Local => {
-            let Some(path) = entry.canonical_repo_path.as_deref() else {
+            let Some(path) = entry.canonical_repo_path.as_ref() else {
                 return Ok(None);
             };
+            let path = path.to_str().map_or_else(
+                || path.clone(),
+                |encoded| path_codec::decode(encoded.to_string()),
+            );
             let repository = checkout_repositories
-                .entry(path.to_path_buf())
-                .or_insert_with(|| origin_repository(path));
+                .entry(path.clone())
+                .or_insert_with(|| origin_repository(&path));
             return Ok(Some(match repository {
                 Some(repo) => PruneRepoIdentity::Remote(repo.clone()),
-                None => PruneRepoIdentity::Checkout(normalize_active_path(path)),
+                None => PruneRepoIdentity::Checkout(normalize_active_path(&path)),
             }));
         }
         ManifestKind::Pr {
@@ -2011,6 +1980,7 @@ fn maybe_migrate(reviews_dir: &Path) -> Result<()> {
             let name = name.to_string_lossy();
             !(name == ACTIVE_SESSIONS_FILENAME
                 || name == STORAGE_LOCK_FILENAME
+                || name == LEGACY_STORAGE_LOCK_FILENAME
                 || (name.starts_with('.') && name.ends_with(".tmp"))
                 || name == format!("{MANIFEST_FILENAME}.tmp"))
         })
@@ -2057,13 +2027,10 @@ fn relative_path_for_local(slug: &Slug, session: &ReviewSession) -> PathBuf {
     hasher.write(b"|");
     let canonical =
         fs::canonicalize(&session.repo_path).unwrap_or_else(|_| session.repo_path.clone());
-    let normalized = canonical.to_string_lossy().to_string();
-    let normalized = if cfg!(windows) {
-        normalized.to_lowercase()
-    } else {
-        normalized
-    };
-    hasher.write(normalized.as_bytes());
+    #[cfg(windows)]
+    hasher.write(canonical.to_string_lossy().to_lowercase().as_bytes());
+    #[cfg(not(windows))]
+    hasher.write(canonical.as_os_str().as_encoded_bytes());
     hashed_session_path(hasher)
 }
 
@@ -2396,10 +2363,95 @@ mod tests {
     }
 
     #[test]
-    fn should_recover_stale_reviews_dir_lock() {
+    fn should_keep_and_lock_the_same_storage_file_between_writers() {
+        let g = with_test_reviews_dir();
+        let lock_path = g.path.join(STORAGE_LOCK_FILENAME);
+        let first = acquire_reviews_dir_lock(&g.path).unwrap();
+        let contender = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        assert!(matches!(
+            contender.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(first);
+        assert!(lock_path.exists(), "a waiter must lock the same inode");
+        contender.try_lock().unwrap();
+    }
+
+    #[test]
+    fn should_preserve_session_when_active_registry_is_corrupt() {
+        let g = with_test_reviews_dir();
+        let repo = tempfile::tempdir().unwrap();
+        let session = make_local_session(
+            repo.path().to_path_buf(),
+            "abc1234",
+            Some("main"),
+            SessionDiffSource::WorkingTree,
+            None,
+        );
+        let path = save_session(&session).unwrap();
+        fs::write(active_sessions_path(&g.path), b"{ truncated").unwrap();
+
+        assert!(delete_inactive_session_in_dir(&path, &g.path).is_err());
+        assert!(
+            path.exists(),
+            "a corrupt registry is not proof of inactivity"
+        );
+    }
+
+    #[test]
+    fn should_remove_temporary_file_on_failed_atomic_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("destination");
+        fs::create_dir(&destination).unwrap();
+        assert!(write_atomic(&destination, b"cannot replace a directory").is_err());
+        let remaining = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(remaining, [destination]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_save_and_load_sessions_with_distinct_non_utf8_checkout_paths() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let g = with_test_reviews_dir();
+        let mut paths = HashSet::new();
+        for name in [b"parent-\xfe", b"parent-\xff"] {
+            let repo = g.path.join(std::ffi::OsStr::from_bytes(name)).join("repo");
+            let session = make_local_session(
+                repo.clone(),
+                "abc1234",
+                Some("main"),
+                SessionDiffSource::WorkingTree,
+                None,
+            );
+            let path = save_session(&session).unwrap();
+            assert!(paths.insert(path));
+            let (_, loaded) = load_latest_session_for_context(
+                &repo,
+                Some("main"),
+                "abc1234",
+                SessionDiffSource::WorkingTree,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(loaded.repo_path, repo);
+        }
+    }
+
+    #[test]
+    fn should_save_with_a_leftover_legacy_lock_file() {
         let _g = with_test_reviews_dir();
         let reviews_dir = get_reviews_dir().unwrap();
-        fs::write(reviews_dir.join(STORAGE_LOCK_FILENAME), "stale lock").unwrap();
+        let legacy_lock = reviews_dir.join(LEGACY_STORAGE_LOCK_FILENAME);
+        fs::write(&legacy_lock, "stale lock").unwrap();
         let repo = make_repo();
         let session = make_local_session(
             repo,
@@ -2412,25 +2464,8 @@ mod tests {
         let path = save_session(&session).unwrap();
 
         assert!(path.exists());
-        assert!(!reviews_dir.join(STORAGE_LOCK_FILENAME).exists());
-    }
-
-    #[test]
-    fn should_not_remove_live_pid_reviews_dir_lock() {
-        let _g = with_test_reviews_dir();
-        let reviews_dir = get_reviews_dir().unwrap();
-        let lock_path = reviews_dir.join(STORAGE_LOCK_FILENAME);
-        fs::write(
-            &lock_path,
-            format!("{} {}\n", std::process::id(), Utc::now()),
-        )
-        .unwrap();
-
-        assert!(
-            !remove_stale_reviews_dir_lock(&lock_path).unwrap(),
-            "a fresh lock held by a live PID must not be treated as stale"
-        );
-        assert!(lock_path.exists());
+        assert_eq!(fs::read_to_string(legacy_lock).unwrap(), "stale lock");
+        assert!(reviews_dir.join(STORAGE_LOCK_FILENAME).exists());
     }
 
     #[test]

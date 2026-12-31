@@ -529,11 +529,14 @@ impl Keymap {
                     });
                     if !unbound_by_user {
                         let old_keys = config_notation(old, &old_chords);
+                        let old_action = match old.action {
+                            Action::QuitHint => "quit-hint",
+                            _ => old.action.name().unwrap_or("unknown action"),
+                        };
                         warnings.insert(format!(
-                            "Warning: keys.{} '{}' replaces '{old_keys}' ({}); bind '{old_keys}' = \"none\" to silence this",
+                            "Warning: keys.{} '{}' replaces '{old_keys}' ({old_action}); bind '{old_keys}' = \"none\" to silence this",
                             row.binding.context.name(),
                             row.binding.keys,
-                            old.action.name().unwrap_or("none"),
                         ));
                     }
                 }
@@ -1080,6 +1083,19 @@ mod tests {
         let (keymap, _) =
             Keymap::build(DEFAULT_LEADER_KEY, &[Binding::new(K::Normal, "Y", A::None)]);
         assert_eq!(run(&keymap, K::Diff, "Y"), Resolution::Unbound);
+    }
+
+    #[test]
+    fn should_identify_the_quit_hint_when_displaced() {
+        let (_, warnings) = Keymap::build(
+            DEFAULT_LEADER_KEY,
+            &[Binding::new(K::Normal, "qq", A::Quit)],
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("replaces 'q' (quit-hint)"),
+            "{warnings:?}"
+        );
     }
 
     #[test]

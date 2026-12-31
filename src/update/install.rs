@@ -24,6 +24,9 @@ use super::check::{USER_AGENT, is_newer_version};
 pub use self::installation::InstallMethod;
 
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+// Release archives can outgrow ureq's 10 MiB default body limit. Keep an
+// explicit bound on both compressed archives and release metadata.
+const MAX_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateOutcome {
@@ -196,6 +199,8 @@ impl UpdateRuntime for SystemRuntime {
             .call()
             .map_err(|error| UpdateError::Network(error.to_string()))?
             .into_body()
+            .with_config()
+            .limit(MAX_DOWNLOAD_BYTES)
             .read_to_vec()
             .map_err(|error| UpdateError::Network(error.to_string()))
     }
@@ -360,6 +365,46 @@ fn display_command(program: &str, args: &[&str]) -> String {
         .chain(args.iter().copied())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[test]
+    fn system_fetch_accepts_an_archive_above_ureqs_default_limit() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let chunk = vec![42u8; 1024 * 1024];
+        let server = std::thread::spawn(move || -> std::io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+            let mut request = BufReader::new(&stream);
+            let mut line = String::new();
+            while request.read_line(&mut line)? != 0 && line != "\r\n" {
+                line.clear();
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                11 * chunk.len()
+            )?;
+            for _ in 0..11 {
+                stream.write_all(&chunk)?;
+            }
+            Ok(())
+        });
+        let body = SystemRuntime
+            .fetch(&format!("http://{address}/release.tar.gz"))
+            .unwrap();
+        server.join().unwrap().unwrap();
+        assert_eq!(body.len(), 11 * 1024 * 1024);
+        assert!(body.iter().all(|byte| *byte == 42));
+    }
 }
 
 #[cfg(test)]
