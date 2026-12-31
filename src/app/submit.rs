@@ -15,19 +15,17 @@ impl App {
         self.start_submit_with(event, false);
     }
 
-    /// Like `start_submit`, but when `skip_confirm` is `true` the flow
-    /// bypasses `SubmitConfirm`. The action-picker path uses this because
-    /// picking IS the confirmation; the resolver (if any unmappable
-    /// comments) still runs first, then dispatches the network call
-    /// directly. `:submit <event>` callers should pass `false`.
+    /// Run preflight for the chosen event. The action picker can skip
+    /// confirmation after preflight and resolution. A Draft action that
+    /// publishes comments immediately always requires confirmation.
     pub fn start_submit_with(
         &mut self,
         event: crate::forge::submit::SubmitEvent,
         skip_confirm: bool,
     ) {
         use crate::forge::submit::{
-            CommentAnchor, InlineComment, ResolverAction, SubmitContext, UnmappableItem,
-            UnmappableReason, map_comment,
+            CommentAnchor, InlineComment, ResolverAction, SubmitContext, SubmitEvent,
+            UnmappableItem, UnmappableReason, map_comment,
         };
 
         let DiffSource::PullRequest(pr) = &self.diff_source else {
@@ -50,6 +48,9 @@ impl App {
             });
             return;
         }
+        let skip_confirm = skip_confirm
+            && (event != SubmitEvent::Draft || pr.key.repository.kind.supports_pending_reviews());
+
         // When the inline commit selector shows a strict subset, comments
         // anchor to the displayed (subset) diff, so `commit_id` must be the
         // SHA the diff was computed against — otherwise GitHub rejects with
@@ -208,10 +209,8 @@ impl App {
         }
     }
 
-    /// Open the bare-`:submit` action picker. The user picks
-    /// Comment/Approve/Request changes/Draft (or cancels); the picked event
-    /// then runs through preflight with `skip_confirm = true` so no extra
-    /// confirmation modal follows.
+    /// Open the bare-`:submit` picker for Comment, Approve, Request changes,
+    /// and Draft.
     pub fn start_submit_action_picker(&mut self) {
         if !matches!(self.diff_source, DiffSource::PullRequest(_)) {
             self.set_warning(":submit only applies in PR mode");
@@ -232,8 +231,8 @@ impl App {
         self.submit_picker_cursor = (self.submit_picker_cursor + total - 1) % total;
     }
 
-    /// Confirm the action picker selection: dispatch into preflight with the
-    /// chosen event and `skip_confirm = true`.
+    /// Run preflight for the selected action. The selection confirms the action
+    /// except when a Draft publishes comments immediately.
     pub fn submit_picker_confirm(&mut self) {
         let Some(event) = SUBMIT_PICKER_EVENTS
             .get(self.submit_picker_cursor)
@@ -679,9 +678,10 @@ impl App {
 
         let inline_count = in_flight.mappable.len();
         let summary_count = in_flight.moved_to_summary_count;
-        let forge_name = self.forge_display_name();
+        let forge_kind = in_flight.repository.kind;
+        let forge_name = forge_kind.display_name();
         let message = match in_flight.event {
-            SubmitEvent::Draft => {
+            SubmitEvent::Draft if forge_kind.supports_pending_reviews() => {
                 let pr_url = match &self.diff_source {
                     DiffSource::PullRequest(pr) => pr.url.clone(),
                     _ => String::new(),
@@ -698,6 +698,9 @@ impl App {
                     )
                 }
             }
+            SubmitEvent::Draft => format!(
+                "Published {forge_name} comments: {inline_count} inline, {summary_count} moved to summary"
+            ),
             _ => format!(
                 "Submitted {forge_name} review #{}: {} inline, {} moved to summary",
                 response.id, inline_count, summary_count,

@@ -542,7 +542,10 @@ pub fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         use crate::forge::submit::SubmitEvent;
         let glyph = crate::ui::selector::pr_open_spinner_glyph(submit.started_at.elapsed());
         let label = match submit.event {
-            SubmitEvent::Draft => "Pushing pending review…",
+            SubmitEvent::Draft if submit.repository.kind.supports_pending_reviews() => {
+                "Pushing pending review…"
+            }
+            SubmitEvent::Draft => "Publishing comments…",
             _ => "Submitting review…",
         };
         let content = format!(" {glyph} {label} ");
