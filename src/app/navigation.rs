@@ -963,6 +963,89 @@ impl App {
         self.horizontal_pan() - usize::from(gutter)
     }
 
+    /// Whether the annotation at `idx` is a side-by-side commit-message row:
+    /// these render full-width (no split into Old/New columns), so selection
+    /// paint and hit-testing use the whole pane instead of the half-pane
+    /// geometry a regular side-by-side row would.
+    pub(crate) fn sbs_commit_message_at(&self, idx: usize) -> bool {
+        if self.diff_view_mode != DiffViewMode::SideBySide {
+            return false;
+        }
+        match self.line_annotations.get(idx) {
+            Some(AnnotatedLine::SideBySideLine { file_idx, .. }) => self
+                .diff_files
+                .get(*file_idx)
+                .is_some_and(|f| f.is_commit_message),
+            _ => false,
+        }
+    }
+
+    /// Full-pane geometry for visual row `which_row` of a side-by-side
+    /// commit-message line. Unwrapped rows keep the 1-column indicator fixed
+    /// and consume the 2-space indent first when panning horizontally (matching
+    /// `apply_horizontal_scroll`); wrapped rows start at column 3 on row 0 and
+    /// at column 0 on continuation rows, matching `wrap_spans`.
+    pub(crate) fn sbs_commit_message_row_geometry(
+        &self,
+        inner: ratatui::layout::Rect,
+        which_row: usize,
+    ) -> PaneGeom {
+        const COMMIT_MSG_LEAD: u16 = 3; // indicator(1) + two-space indent(2)
+        let lead = if self.diff_state.wrap_lines {
+            if which_row == 0 { COMMIT_MSG_LEAD } else { 0 }
+        } else {
+            1 + 2u16.saturating_sub(self.diff_state.scroll_x.min(2) as u16)
+        };
+        let width = inner.width.saturating_sub(lead);
+        PaneGeom {
+            content_x_start: inner.x + lead,
+            content_x_end: inner.x + lead + width,
+            content_width: width as usize,
+        }
+    }
+
+    /// Per-visual-row character ranges for a side-by-side commit-message line.
+    /// Matches `apply_horizontal_scroll` (indicator fixed, 2-space indent panned
+    /// first) when unwrapped, and delegates to `wrap_spans` (word-wrap aware)
+    /// when wrapped so selection and hit-testing match rendered cells identically.
+    pub(crate) fn sbs_commit_message_row_ranges(
+        &self,
+        content: &str,
+        inner_width: usize,
+    ) -> Vec<(usize, usize)> {
+        let total = content.chars().count();
+        if !self.diff_state.wrap_lines {
+            let char_at = |col| crate::ui::text_utils::char_at_col(content, (0, total), col);
+            let lead_left = 1 + 2usize.saturating_sub(self.diff_state.scroll_x.min(2));
+            let first_col = self.diff_state.scroll_x.saturating_sub(2);
+            let visible_w = inner_width.saturating_sub(lead_left);
+            return vec![(char_at(first_col), char_at(first_col + visible_w))];
+        }
+        if inner_width == 0 {
+            return vec![(0, 0)];
+        }
+        let spans = [
+            ratatui::text::Span::raw("   "),
+            ratatui::text::Span::raw(content),
+        ];
+        let wrapped = crate::ui::text_utils::wrap_spans(&spans, inner_width);
+        let mut ranges = Vec::with_capacity(wrapped.len());
+        let mut offset = 0usize;
+        for (row_idx, row_spans) in wrapped.into_iter().enumerate() {
+            let mut row_chars: usize = row_spans.iter().map(|s| s.content.chars().count()).sum();
+            if row_idx == 0 {
+                row_chars = row_chars.saturating_sub(3);
+            }
+            let end = (offset + row_chars).min(total);
+            ranges.push((offset, end));
+            offset = end;
+        }
+        if ranges.is_empty() {
+            ranges.push((0, total));
+        }
+        ranges
+    }
+
     pub fn pane_geometry(&self, inner: ratatui::layout::Rect, side: LineSide) -> PaneGeom {
         let w = self.lineno_width();
         match self.diff_view_mode {
@@ -1047,7 +1130,14 @@ impl App {
         let idx = self.diff_annotation_at_screen_row(screen_row)?;
         let inner = self.diff_inner_area?;
         let ann = self.line_annotations.get(idx)?;
-        let side = self.side_at_x(inner, screen_col, annotation_side_default(ann));
+        // Commit-message SBS rows are full-width prose; the side split would
+        // place clicks on the message's left half into the Old column (whose
+        // content_for_side is `None`), returning offset 0.
+        let side = if self.sbs_commit_message_at(idx) {
+            LineSide::New
+        } else {
+            self.side_at_x(inner, screen_col, annotation_side_default(ann))
+        };
 
         let zero_point = SelPoint {
             annotation_idx: idx,
@@ -1057,7 +1147,19 @@ impl App {
         let Some(content) = self.content_for_side(idx, side) else {
             return Some(zero_point);
         };
-        let geom = self.pane_geometry(inner, side);
+        let rel = (screen_row - inner.y) as usize;
+        let mut walker = rel;
+        while walker > 0 && self.diff_row_to_annotation.get(walker - 1).copied() == Some(idx) {
+            walker -= 1;
+        }
+        let which_row = rel - walker;
+
+        let is_sbs_cm = self.sbs_commit_message_at(idx);
+        let geom = if is_sbs_cm {
+            self.sbs_commit_message_row_geometry(inner, which_row)
+        } else {
+            self.pane_geometry(inner, side)
+        };
         if geom.content_width == 0 {
             return Some(zero_point);
         }
@@ -1065,22 +1167,25 @@ impl App {
         let col = screen_col.clamp(geom.content_x_start, last_col);
         let col_in_row = (col - geom.content_x_start) as usize;
 
-        let rel = (screen_row - inner.y) as usize;
-        let mut walker = rel;
-        while walker > 0 && self.diff_row_to_annotation.get(walker - 1).copied() == Some(idx) {
-            walker -= 1;
-        }
-        let which_row = rel - walker;
         let total_chars = content.chars().count();
         // Unwrapped, count from the start of the line: a wide character cut by
         // the pane's edge has fewer cells in view than its width.
         let (row, col) = if self.diff_state.wrap_lines {
-            let row = self
-                .content_row_char_ranges(content, geom.content_width)
+            let ranges = if is_sbs_cm {
+                self.sbs_commit_message_row_ranges(content, inner.width as usize)
+            } else {
+                self.content_row_char_ranges(content, geom.content_width)
+            };
+            let row = ranges
                 .get(which_row)
                 .copied()
                 .unwrap_or((total_chars, total_chars));
             (row, col_in_row)
+        } else if is_sbs_cm {
+            (
+                (0, total_chars),
+                self.diff_state.scroll_x.saturating_sub(2) + col_in_row,
+            )
         } else {
             ((0, total_chars), self.panned_content() + col_in_row)
         };

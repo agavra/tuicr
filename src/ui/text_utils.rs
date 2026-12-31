@@ -584,7 +584,7 @@ pub(super) fn wrap_spans_hanging<'a>(
     rows
 }
 
-pub(super) fn wrap_spans<'a>(spans: &[Span<'a>], width: usize) -> Vec<Vec<Span<'a>>> {
+pub(crate) fn wrap_spans<'a>(spans: &[Span<'a>], width: usize) -> Vec<Vec<Span<'a>>> {
     wrap_spans_lead(spans, 0, width)
 }
 

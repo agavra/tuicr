@@ -153,20 +153,16 @@ impl<'a> LineWindow<'a> {
         }
     }
 
-    /// Word-diff ranges of the source line, moved into the window.
+    /// Word-diff ranges of the source line. `LineWindow::new` only cuts the
+    /// line when its raw byte length exceeds 4 KiB, and `word_diff` refuses to
+    /// emit ranges above the same cap (`src/word_diff.rs`), so the two are
+    /// disjoint — this helper passes the caller's slice straight through.
     pub(super) fn changed<'c>(
         &self,
         changed: Option<&'c [Range<usize>]>,
-    ) -> Option<Cow<'c, [Range<usize>]>> {
-        let changed = changed?;
-        Some(match &self.source {
-            None => Cow::Borrowed(changed),
-            Some((_, window)) => Cow::Owned(
-                clip_ranges(changed.iter().map(|r| (r.start, r.end)), window)
-                    .map(|(start, end)| start..end)
-                    .collect(),
-            ),
-        })
+    ) -> Option<&'c [Range<usize>]> {
+        debug_assert!(self.source.is_none() || changed.is_none());
+        changed
     }
 
     /// `search`, rebound to match the window's text against the whole source
