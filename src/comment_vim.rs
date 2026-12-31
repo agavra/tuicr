@@ -30,11 +30,22 @@ fn edtui_handles(code: KeyCode) -> bool {
     )
 }
 
+/// edtui keeps its pending character private. Track only the prefixes that
+/// affect whether `f` or `t` starts a motion or finishes a previous sequence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VimPrefix {
+    None,
+    Operator, // d or c
+    Other,    // g, y, visual i, di or ci
+    MotionTarget,
+}
+
 /// Active modal editor for the comment box. Present only while in comment mode
 /// with `comment_vim` enabled.
 pub struct CommentVimEditor {
     state: EditorState,
     events: EditorEventHandler,
+    prefix: VimPrefix,
 }
 
 impl CommentVimEditor {
@@ -47,6 +58,7 @@ impl CommentVimEditor {
         Self {
             state,
             events: EditorEventHandler::default(),
+            prefix: VimPrefix::None,
         }
     }
 
@@ -54,6 +66,32 @@ impl CommentVimEditor {
     /// cancels the comment and whether `Enter` submits.
     pub fn is_normal_mode(&self) -> bool {
         self.state.mode == EditorMode::Normal
+    }
+
+    pub(crate) fn uses_shortcuts(&self) -> bool {
+        matches!(self.state.mode, EditorMode::Normal | EditorMode::Visual)
+            && self.prefix != VimPrefix::MotionTarget
+    }
+
+    fn next_prefix(&self, key: KeyEvent) -> VimPrefix {
+        use KeyCode::Char;
+        use VimPrefix::{MotionTarget, None, Operator, Other};
+
+        if !self.uses_shortcuts()
+            || key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT)
+        {
+            return None;
+        }
+        match (self.prefix, key.code) {
+            (None | Operator, Char('f' | 't')) => MotionTarget,
+            (None, Char('c' | 'd')) if self.is_normal_mode() => Operator,
+            (None, Char('y')) if self.is_normal_mode() => Other,
+            (None, Char('i')) if !self.is_normal_mode() => Other,
+            (None, Char('g')) | (Operator, Char('i')) => Other,
+            _ => None,
+        }
     }
 
     /// Short status label for the current mode. The catch-all tolerates any
@@ -81,6 +119,7 @@ impl CommentVimEditor {
         {
             self.delete_word_backward();
         } else if edtui_handles(key.code) {
+            self.prefix = self.next_prefix(key);
             self.events.on_key_event(key, &mut self.state);
         }
         self.text_and_cursor()

@@ -557,6 +557,99 @@ fn comment_box() -> Vec<Row> {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn should_translate_shortcuts_once_preserving_counts_modifiers_and_releases() {
+    let mut app = review();
+    app.shortcut_map = [('о', 'j'), ('j', 'k'), ('д', 'l'), ('c', 'x')].into();
+    let cursor = app.diff_state.cursor_line;
+    press(&mut app, "2о");
+    assert_eq!(app.diff_state.cursor_line, cursor + 2);
+
+    app.down_released_since_arm = false;
+    crate::handler::handle_key_release(&mut app, ch('о'));
+    assert!(app.down_released_since_arm);
+    handle_key(&mut app, ctrl('д'));
+    assert!(app.take_full_redraw());
+    handle_key(&mut app, ctrl('c'));
+    assert!(app.pending_ctrl_c.is_some());
+}
+
+#[test]
+fn should_translate_shifted_letters_to_vim_text_object_delimiters() {
+    for (text, letter, delimiter, expected) in [
+        (r#"a"hello"b"#, 'Э', '"', r#"a"ч"b"#),
+        ("a{hello}b", 'Х', '{', "a{ч}b"),
+        ("a{hello}b", 'Ъ', '}', "a{ч}b"),
+    ] {
+        let mut app = vim_comment_box();
+        app.shortcut_map = [(letter, delimiter), ('ч', 'x')].into();
+        press(&mut app, text);
+        handle_key(&mut app, code(Esc));
+        press(&mut app, "0llci");
+        handle_key(&mut app, with(SHIFT, KeyCode::Char(letter)));
+        press(&mut app, "ч");
+        assert_eq!(app.comment_buffer, expected, "{letter}");
+    }
+}
+
+#[test]
+fn should_keep_vim_motion_targets_literal_then_resume_shortcuts() {
+    for (keys, expected) in [
+        ("0dfо", "bjcf"),  // о is Cyrillic, mapped to j only as a shortcut
+        ("0вао", "bjcf"),  // mapped df
+        ("0вео", "оbjcf"), // mapped dt
+        ("0сао", "bjcf"),  // mapped cf
+        ("0сео", "оbjcf"), // mapped ct
+        ("0vаоd", "bjcf"),
+        ("0vеоd", "оbjcf"),
+        ("0ffч", "aоbjc"),   // a literal f must not start another motion
+        ("0gfаоx", "abjcf"), // invalid gf must not consume the next shortcut
+        ("0difаоx", "abjcf"),
+    ] {
+        let mut app = vim_comment_box();
+        app.shortcut_map = [
+            ('о', 'j'),
+            ('в', 'd'),
+            ('а', 'f'),
+            ('е', 't'),
+            ('с', 'c'),
+            ('ч', 'x'),
+        ]
+        .into();
+        press(&mut app, "aоbjcf");
+        handle_key(&mut app, code(Esc));
+        press(&mut app, keys);
+        assert_eq!(app.comment_buffer, expected, "{keys}");
+    }
+}
+
+#[test]
+fn should_keep_mapped_characters_literal_in_text_inputs() {
+    let mut app = review();
+    app.shortcut_map = [('с', 'c'), ('ч', 'x')].into();
+    press(&mut app, "/сч");
+    assert_eq!(app.search_buffer, "сч");
+    handle_key(&mut app, code(Esc));
+    press(&mut app, ":сч");
+    assert_eq!(app.command_buffer, "сч");
+    handle_key(&mut app, code(Esc));
+    press(&mut app, "ссч");
+    assert_eq!(app.comment_buffer, "сч");
+
+    let mut prompt = tree_prompt();
+    prompt.shortcut_map = app.shortcut_map;
+    press(&mut prompt, "сч");
+    assert_eq!(tree_draft(&prompt).as_deref(), Some("сч"));
+
+    let mut vim = vim_comment_box();
+    vim.shortcut_map = prompt.shortcut_map;
+    press(&mut vim, "сч");
+    handle_key(&mut vim, code(Esc));
+    press(&mut vim, "ч:сч");
+    assert_eq!(vim.comment_buffer, "с");
+    assert_eq!(vim.comment_vim_command.as_deref(), Some("сч"));
+}
+
+#[test]
 fn should_type_into_an_open_prompt_whichever_pane_has_focus() {
     let drafts = [
         (tree_prompt(), tree_draft as fn(&App) -> Option<String>),
