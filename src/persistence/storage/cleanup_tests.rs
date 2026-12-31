@@ -694,7 +694,7 @@ fn should_fail_closed_when_cli_cleanup_cannot_read_the_active_registry() {
     let index_before = fs::read(reviews_dir.join(MANIFEST_FILENAME)).unwrap();
     fs::write(active_sessions_path(&reviews_dir), b"{ invalid registry").unwrap();
     assert!(matches!(
-        load_active_sessions_unlocked(&reviews_dir),
+        load_active_sessions_unlocked(&reviews_dir, ActiveRegistryAccess::Read),
         Err(TuicrError::CorruptedSession(_))
     ));
 

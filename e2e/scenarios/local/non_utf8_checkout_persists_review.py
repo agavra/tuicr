@@ -16,10 +16,8 @@ def main(s: Scenario) -> None:
         parent.mkdir()
     except OSError as exc:
         if exc.errno in (errno.EILSEQ, errno.EINVAL):
-            parent = s.dir / "parent-utf8"
-            parent.mkdir()
-        else:
-            raise
+            s.skip("The filesystem rejects non-UTF-8 paths")
+        raise
 
     repo = repos.git_repo(parent / "repo")
     # tmux's command interface expects Unicode. Decode the real path inside the pane.

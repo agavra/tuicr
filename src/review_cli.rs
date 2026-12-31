@@ -401,8 +401,13 @@ impl JsonCommentTarget {
         } else {
             &target_type
         };
+        let degenerate_line_range = target_type == "line"
+            && inferred_type == "line_range"
+            && self.line.or(self.start_line) == self.end_line;
         match target_type {
-            "review" | "file" | "line" | "line_range" if target_type != inferred_type => {
+            "review" | "file" | "line" | "line_range"
+                if target_type != inferred_type && !degenerate_line_range =>
+            {
                 Err(TuicrError::InvalidInput(format!(
                     "target.type '{target_type}' conflicts with the supplied location fields (which describe '{inferred_type}')"
                 )))
@@ -983,6 +988,20 @@ mod tests {
         ] {
             let target: JsonCommentTarget = serde_json::from_str(target).unwrap();
             assert!(target.into_comment_target().is_err());
+        }
+    }
+
+    #[test]
+    fn should_accept_a_typed_line_with_equal_endpoints() {
+        for target in [
+            r#"{"type":"line","file":"src/main.rs","line":2,"end_line":2}"#,
+            r#"{"type":"line","file":"src/main.rs","start_line":2,"end_line":2}"#,
+        ] {
+            let target: JsonCommentTarget = serde_json::from_str(target).unwrap();
+            assert!(matches!(
+                target.into_comment_target().unwrap(),
+                CommentTarget::Line { line: 2, .. }
+            ));
         }
     }
 

@@ -279,8 +279,10 @@ Inside `target`, `kind` is accepted as an alias for `type`, and `-` is read as `
 `"kind": "line-range"` works. When `type` is omitted it is inferred from the
 fields present: no target fields means `review`, `file` alone means `file`, a
 `line` or `start_line` with `file` means `line`, and an added `end_line` means
-`line_range`. Line fields without `file`, or `end_line` without a start line,
-are rejected instead of being attached at a broader scope.
+`line_range`. Line fields require `file`. An `end_line` requires a `line` or
+`start_line`. If you provide both `line` and `start_line`, they must agree.
+An explicit `type` must match the location fields. A `line` target can also
+include `end_line` equal to its start line.
 
 ## Output
 

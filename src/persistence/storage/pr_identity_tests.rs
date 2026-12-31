@@ -1157,7 +1157,7 @@ fn should_prune_legacy_bucket_and_register_resolved_marker() {
     let legacy = write_legacy(&g, &key, "old");
     let public = save_session(&session_with(&key_on("github.com", "b"), "pub")).unwrap();
     mark_session_active_in_dir(&session_with(&key, "x"), &legacy, &g.path).unwrap();
-    let active = load_active_sessions_unlocked(&g.path).unwrap();
+    let active = load_active_sessions_unlocked(&g.path, ActiveRegistryAccess::Read).unwrap();
     assert_eq!(active.sessions[0].slug, "gh:o/r/pr/42@ghe.internal");
     clear_active_session_for_pid_in_dir(&g.path).unwrap();
 

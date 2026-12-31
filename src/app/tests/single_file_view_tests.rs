@@ -707,7 +707,7 @@ fn release_then_press_walks_when_keyboard_enhancement_supported() {
 }
 
 #[test]
-fn rebound_cursor_release_requires_the_bound_modifiers() {
+fn rebound_cursor_release_matches_the_key_without_modifiers_or_case() {
     use crate::handler::{handle_key, handle_key_release};
     use crate::input::{Action, Binding, KeyContext, Keymap};
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -735,14 +735,22 @@ fn rebound_cursor_release_requires_the_bound_modifiers() {
     handle_key(&mut app, press);
     handle_key_release(
         &mut app,
-        KeyEvent::new_with_kind(key, KeyModifiers::NONE, KeyEventKind::Release),
+        KeyEvent::new_with_kind(
+            KeyCode::Char('m'),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        ),
     );
     handle_key(&mut app, press);
     assert_eq!(app.diff_state.current_file_idx, 0);
 
     handle_key_release(
         &mut app,
-        KeyEvent::new_with_kind(key, KeyModifiers::CONTROL, KeyEventKind::Release),
+        KeyEvent::new_with_kind(
+            KeyCode::Char('N'),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        ),
     );
     handle_key(&mut app, press);
     assert_eq!(app.diff_state.current_file_idx, 1);

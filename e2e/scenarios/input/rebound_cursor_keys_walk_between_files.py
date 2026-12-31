@@ -11,7 +11,7 @@ def main(s: Scenario) -> None:
     repo = repos.git_repo(s.dir / "repo")
     repos.write(
         s.dir / "config" / "tuicr" / "config.toml",
-        'single_file_view = true\n[keys.normal]\n"<C-n>" = "cursor-down"\n"<C-p>" = "cursor-up"\n',
+        'single_file_view = true\n[keys.normal]\n"<C-n>" = "cursor-down"\n"J" = "cursor-up"\n',
     )
     # Use the existing pty relay with kitty flags ahead of its device attributes reply.
     relay_code = (
@@ -27,8 +27,8 @@ def main(s: Scenario) -> None:
     # The count overflows the first file. A repeat without a release must stay there.
     tui.type("99\x1b[110;5:1u").type("\x1b[110;5:2u").settle()
     tui.check("unstaged line", "a held key walked into another file")
-    tui.type("\x1b[110;5:3u\x1b[110;5:1u").settle()
-    tui.check("staged addition", "releasing rebound Ctrl+n did not allow walking to the next file")
-    tui.type("99\x1b[112;5:1u\x1b[112;5:3u\x1b[112;5:1u").settle()
-    tui.check("unstaged line", "releasing rebound Ctrl+p did not allow walking to the previous file")
+    tui.type("\x1b[110;1:3u\x1b[110;5:1u").settle()
+    tui.check("staged addition", "releasing Ctrl before rebound n did not allow walking to the next file")
+    tui.type("99J\x1b[106;2:3uJ").settle()
+    tui.check("unstaged line", "releasing shifted J did not allow walking to the previous file")
     tui.quit()

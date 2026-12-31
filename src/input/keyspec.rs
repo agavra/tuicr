@@ -106,6 +106,14 @@ impl KeyChord {
         self.code == pressed.code && (self.any_modifiers || self.modifiers == pressed.modifiers)
     }
 
+    /// Releases can arrive after modifiers are lifted or with a different letter case.
+    pub(crate) fn same_physical_key(&self, other: &Self) -> bool {
+        match (self.code, other.code) {
+            (KeyCode::Char(a), KeyCode::Char(b)) => a.eq_ignore_ascii_case(&b),
+            (a, b) => a == b,
+        }
+    }
+
     /// Whether both bound keys name the same key and modifiers.
     pub fn same_key(&self, other: &KeyChord) -> bool {
         self.code == other.code && self.modifiers == other.modifiers

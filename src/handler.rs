@@ -73,7 +73,10 @@ pub fn handle_key_release(app: &mut App, key: KeyEvent) {
     let chord = KeyChord::from(key);
     // A sequence runs on its final chord, whose release completes the press.
     for (keys, action) in app.keymap.bindings(KeyContext::Diff) {
-        if keys.last().is_some_and(|bound| bound.accepts(&chord)) {
+        if keys
+            .last()
+            .is_some_and(|bound| bound.same_physical_key(&chord))
+        {
             match action {
                 Action::CursorDown(_) => app.down_released_since_arm = true,
                 Action::CursorUp(_) => app.up_released_since_arm = true,

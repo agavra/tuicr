@@ -18,6 +18,10 @@ def main(s: Scenario) -> None:
     result = s.cli_result("review", "clearc", "--session", str(path))
     assert path.exists(), "review clearc deleted a live TUI's session with an unreadable active registry"
     assert result.rc != 0, f"review clearc hid the registry read failure: {result}"
+    assert str(registry) in result.out, f"review clearc did not name the corrupt registry: {result}"
+    result = s.cli_result("review", "list", "--all")
+    assert result.rc != 0, f"review list reported activity without a readable registry: {result}"
+    assert str(registry) in result.out, result
     registry.write_bytes(valid)
 
     s.cli("review", "clearc", "--session", str(path))

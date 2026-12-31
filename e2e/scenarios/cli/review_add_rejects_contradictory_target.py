@@ -25,4 +25,14 @@ def main(s: Scenario) -> None:
     s.cli(*add, json.dumps({"content": "valid range", "target": target}))
     comments = json.loads(s.cli("review", "comments", "--session", str(path)))
     assert [(c["start_line"], c["end_line"]) for c in comments] == [(3, 4)], comments
+    for start in ("line", "start_line"):
+        target = {"type": "line", "file": "README.md", start: 2, "end_line": 2}
+        result = s.cli_result(*add, json.dumps({"content": f"valid single line ({start})", "target": target}))
+        assert result.rc == 0, f"review add rejected equal line endpoints: {result}"
+
+    comments = json.loads(s.cli("review", "comments", "--session", str(path)))
+    assert [(c["start_line"], c["end_line"]) for c in comments if c["content"].startswith("valid single")] == [
+        (2, 2),
+        (2, 2),
+    ], comments
     tui.quit()

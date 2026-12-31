@@ -19,9 +19,9 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,9 @@ const LEGACY_STORAGE_LOCK_FILENAME: &str = ".tuicr.lock";
 const STORAGE_LOCK_FILENAME: &str = ".tuicr.advisory.lock";
 const STORAGE_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 const ACTIVE_SESSIONS_FILENAME: &str = "active_sessions.json";
+const CORRUPT_ACTIVE_SESSIONS_FILENAME: &str = "active_sessions.json.corrupt";
+// Allow two 30-second TUI heartbeat intervals for live owners to re-register.
+const ACTIVE_SESSION_RECOVERY_GRACE: Duration = Duration::from_secs(60);
 const ACTIVE_SESSION_STALE_AFTER: Duration = Duration::from_secs(12 * 60 * 60);
 
 // ---------- Public API ----------
@@ -301,14 +304,16 @@ fn is_session_active_for_other_pid_unlocked(
     own_pid: Option<u32>,
 ) -> Result<bool> {
     let target = normalize_active_path(path);
-    Ok(load_active_sessions_unlocked(reviews_dir)?
-        .sessions
-        .iter()
-        .any(|entry| {
-            entry.is_fresh()
-                && Some(entry.pid) != own_pid
-                && normalize_active_path(&entry.path) == target
-        }))
+    Ok(
+        load_active_sessions_unlocked(reviews_dir, ActiveRegistryAccess::Delete)?
+            .sessions
+            .iter()
+            .any(|entry| {
+                entry.is_fresh()
+                    && Some(entry.pid) != own_pid
+                    && normalize_active_path(&entry.path) == target
+            }),
+    )
 }
 
 #[cfg(test)]
@@ -386,7 +391,7 @@ fn clear_active_session_for_pid_and_path_unlocked(
     pid: u32,
     target: &Path,
 ) -> Result<()> {
-    let mut active = load_active_sessions_unlocked(reviews_dir)?;
+    let mut active = load_active_sessions_unlocked(reviews_dir, ActiveRegistryAccess::Read)?;
     let before = active.sessions.len();
     active.sessions.retain(|entry| {
         !(entry.pid == pid
@@ -590,7 +595,8 @@ pub(crate) fn remove_review_session_in_dir(
 ) -> Result<RemoveSessionOutcome> {
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
-        let active_paths = active_session_paths_unlocked(reviews_dir)?;
+        let active_paths =
+            active_session_paths_unlocked(reviews_dir, ActiveRegistryAccess::Delete)?;
         let target = SessionDeletionTarget::resolve(path)?;
         if active_paths.contains(target.identity()) {
             return Ok(RemoveSessionOutcome::Active);
@@ -670,7 +676,8 @@ pub(crate) fn prune_review_sessions_in_dir(
             )?,
             None => manifest.iter().collect(),
         };
-        let active_paths = active_session_paths_unlocked(reviews_dir)?;
+        let active_paths =
+            active_session_paths_unlocked(reviews_dir, ActiveRegistryAccess::Delete)?;
         let mut candidates = Vec::new();
         for (slug, entry) in scoped_entries {
             let path = reviews_dir.join(&entry.path);
@@ -801,7 +808,8 @@ fn mark_session_active_as_in_dir(
     let slug = session_marker_slug(session)?;
     let path = normalize_active_path(path);
     with_reviews_dir_lock(reviews_dir, || {
-        let mut active = load_active_sessions_unlocked(reviews_dir)?;
+        let mut active =
+            load_active_sessions_unlocked(reviews_dir, ActiveRegistryAccess::Register)?;
         active.prune_stale();
         // Only this process's own entry: another live tuicr may have the same
         // session open, and its entry is what keeps a delete from running.
@@ -824,7 +832,7 @@ pub(crate) fn clear_active_session_for_pid() -> Result<()> {
 pub(crate) fn clear_active_session_for_pid_in_dir(reviews_dir: &Path) -> Result<()> {
     maybe_migrate(reviews_dir)?;
     with_reviews_dir_lock(reviews_dir, || {
-        let mut active = load_active_sessions_unlocked(reviews_dir)?;
+        let mut active = load_active_sessions_unlocked(reviews_dir, ActiveRegistryAccess::Read)?;
         let pid = std::process::id();
         let before = active.sessions.len();
         active.sessions.retain(|entry| entry.pid != pid);
@@ -838,11 +846,14 @@ pub(crate) fn clear_active_session_for_pid_in_dir(reviews_dir: &Path) -> Result<
 
 pub(crate) fn active_session_paths_in_dir(reviews_dir: &Path) -> Result<HashSet<PathBuf>> {
     maybe_migrate(reviews_dir)?;
-    Ok(active_session_paths_unlocked(reviews_dir).unwrap_or_default())
+    active_session_paths_unlocked(reviews_dir, ActiveRegistryAccess::Read)
 }
 
-fn active_session_paths_unlocked(reviews_dir: &Path) -> Result<HashSet<PathBuf>> {
-    Ok(load_active_sessions_unlocked(reviews_dir)?
+fn active_session_paths_unlocked(
+    reviews_dir: &Path,
+    access: ActiveRegistryAccess,
+) -> Result<HashSet<PathBuf>> {
+    Ok(load_active_sessions_unlocked(reviews_dir, access)?
         .sessions
         .into_iter()
         .filter(ActiveSessionEntry::is_fresh)
@@ -946,14 +957,70 @@ fn active_sessions_path(reviews_dir: &Path) -> PathBuf {
     reviews_dir.join(ACTIVE_SESSIONS_FILENAME)
 }
 
-fn load_active_sessions_unlocked(reviews_dir: &Path) -> Result<ActiveSessionsFile> {
+enum ActiveRegistryAccess {
+    Read,
+    Register,
+    Delete,
+}
+
+fn load_active_sessions_unlocked(
+    reviews_dir: &Path,
+    access: ActiveRegistryAccess,
+) -> Result<ActiveSessionsFile> {
     let path = active_sessions_path(reviews_dir);
-    match fs::read_to_string(&path) {
-        Ok(contents) => serde_json::from_str(&contents)
-            .map_err(|e| TuicrError::CorruptedSession(format!("active sessions parse error: {e}"))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ActiveSessionsFile::default()),
-        Err(e) => Err(TuicrError::Io(e)),
+    let contents = match fs::read(&path) {
+        Ok(contents) => Some(contents),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(path_io_error(&path, err)),
+    };
+    let active = match contents {
+        Some(contents) => match serde_json::from_slice(&contents) {
+            Ok(active) => active,
+            Err(_) if matches!(access, ActiveRegistryAccess::Register) => {
+                // Preserve the corrupt data and record when the recovery window starts
+                // before writing any replacement registry.
+                let backup = reviews_dir.join(CORRUPT_ACTIVE_SESSIONS_FILENAME);
+                write_atomic(&backup, &contents).map_err(|err| {
+                    TuicrError::CorruptedSession(format!(
+                        "could not preserve {} at {}: {err}",
+                        path.display(),
+                        backup.display()
+                    ))
+                })?;
+                ActiveSessionsFile::default()
+            }
+            Err(err) => {
+                return Err(TuicrError::CorruptedSession(format!(
+                    "could not read {}: {err}",
+                    path.display()
+                )));
+            }
+        },
+        None => ActiveSessionsFile::default(),
+    };
+    if matches!(access, ActiveRegistryAccess::Delete) {
+        let backup = reviews_dir.join(CORRUPT_ACTIVE_SESSIONS_FILENAME);
+        match fs::metadata(&backup).and_then(|metadata| metadata.modified()) {
+            Ok(modified)
+                if !SystemTime::now()
+                    .duration_since(modified)
+                    .is_ok_and(|age| age >= ACTIVE_SESSION_RECOVERY_GRACE) =>
+            {
+                return Err(TuicrError::InvalidInput(format!(
+                    "{} is recovering. Retry after open reviews have had 60 seconds to re-register",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(path_io_error(&backup, err)),
+        }
     }
+    Ok(active)
+}
+
+fn path_io_error(path: &Path, err: io::Error) -> TuicrError {
+    io::Error::new(err.kind(), format!("{}: {err}", path.display())).into()
 }
 
 fn save_active_sessions_unlocked(reviews_dir: &Path, active: &ActiveSessionsFile) -> Result<()> {
@@ -1225,13 +1292,28 @@ fn with_reviews_dir_lock<T>(reviews_dir: &Path, f: impl FnOnce() -> Result<T>) -
     f()
 }
 
-fn acquire_reviews_dir_lock(reviews_dir: &Path) -> Result<fs::File> {
+struct ReviewsDirLock {
+    _advisory: fs::File,
+    legacy_path: PathBuf,
+    legacy_contents: String,
+}
+
+impl Drop for ReviewsDirLock {
+    fn drop(&mut self) {
+        if fs::read_to_string(&self.legacy_path).as_deref().ok()
+            == Some(self.legacy_contents.as_str())
+        {
+            let _ = fs::remove_file(&self.legacy_path);
+        }
+    }
+}
+
+fn acquire_reviews_dir_lock(reviews_dir: &Path) -> Result<ReviewsDirLock> {
     fs::create_dir_all(reviews_dir)?;
     let path = reviews_dir.join(STORAGE_LOCK_FILENAME);
-    // All writers lock this inode. Keep the file after closing it so a
-    // waiter can never hold a lock on an unlinked predecessor. The legacy
-    // lock used a separate name that older binaries may unlink.
-    let file = fs::OpenOptions::new()
+    // Keep this inode for all new writers. A still-running pre-update
+    // binary only honors the PID lock, so hold both for every write.
+    let advisory = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
@@ -1239,24 +1321,84 @@ fn acquire_reviews_dir_lock(reviews_dir: &Path) -> Result<fs::File> {
         .open(&path)?;
     let started = Instant::now();
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) if started.elapsed() < STORAGE_LOCK_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!(
-                        "timed out waiting for review storage lock {}",
-                        path.display()
-                    ),
-                )
-                .into());
-            }
+        match advisory.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) => wait_for_storage_lock(&path, started)?,
             Err(fs::TryLockError::Error(err)) => return Err(err.into()),
         }
     }
+
+    let legacy_path = reviews_dir.join(LEGACY_STORAGE_LOCK_FILENAME);
+    let legacy_contents = acquire_legacy_reviews_dir_lock(&legacy_path, started)?;
+    Ok(ReviewsDirLock {
+        _advisory: advisory,
+        legacy_path,
+        legacy_contents,
+    })
+}
+
+fn acquire_legacy_reviews_dir_lock(path: &Path, started: Instant) -> Result<String> {
+    // Publish complete PID contents in one atomic operation. A crash before
+    // publish leaves no incomplete PID lock for another writer to interpret.
+    let mut pending = tempfile::Builder::new()
+        .prefix(".")
+        .suffix(".tmp")
+        .tempfile_in(path.parent().expect("lock path has a parent"))?;
+    let legacy_contents = format!(
+        "{} {} {}\n",
+        std::process::id(),
+        Utc::now(),
+        pending.path().display()
+    );
+    pending.write_all(legacy_contents.as_bytes())?;
+
+    loop {
+        match pending.persist_noclobber(path) {
+            Ok(_) => return Ok(legacy_contents),
+            Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => pending = err.file,
+            Err(err) => return Err(path_io_error(path, err.error)),
+        }
+        match fs::read_to_string(path) {
+            Ok(contents) => {
+                let owner = contents
+                    .split_whitespace()
+                    .next()
+                    .and_then(|pid| pid.parse::<u32>().ok());
+                if owner.is_some_and(|pid| {
+                    pid != 0
+                        && (!cfg!(unix) || i32::try_from(pid).is_ok())
+                        && !process_is_running(pid)
+                }) && fs::read_to_string(path).as_deref().ok() == Some(contents.as_str())
+                {
+                    match fs::remove_file(path) {
+                        Ok(()) => continue,
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                        Err(err) => return Err(path_io_error(path, err)),
+                    }
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            // An old writer can briefly have an incomplete lock. Only clear a known dead PID.
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => {}
+            Err(err) => return Err(path_io_error(path, err)),
+        }
+        wait_for_storage_lock(path, started)?;
+    }
+}
+
+fn wait_for_storage_lock(path: &Path, started: Instant) -> Result<()> {
+    if started.elapsed() >= STORAGE_LOCK_TIMEOUT {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "timed out waiting for review storage lock {}",
+                path.display()
+            ),
+        )
+        .into());
+    }
+    std::thread::sleep(Duration::from_millis(10));
+    Ok(())
 }
 
 /// Load a session JSON file from an absolute path.
@@ -1979,6 +2121,7 @@ fn maybe_migrate(reviews_dir: &Path) -> Result<()> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             !(name == ACTIVE_SESSIONS_FILENAME
+                || name == CORRUPT_ACTIVE_SESSIONS_FILENAME
                 || name == STORAGE_LOCK_FILENAME
                 || name == LEGACY_STORAGE_LOCK_FILENAME
                 || (name.starts_with('.') && name.ends_with(".tmp"))
@@ -2403,6 +2546,61 @@ mod tests {
     }
 
     #[test]
+    fn should_recover_corrupt_active_registry_and_wait_before_deleting() {
+        let g = with_test_reviews_dir();
+        let repo_a = tempfile::tempdir().unwrap();
+        let repo_b = tempfile::tempdir().unwrap();
+        let make_session = |repo: &tempfile::TempDir| {
+            make_local_session(
+                repo.path().to_path_buf(),
+                "abc1234",
+                Some("main"),
+                SessionDiffSource::WorkingTree,
+                None,
+            )
+        };
+        let session_a = make_session(&repo_a);
+        let path_a = save_session(&session_a).unwrap();
+        let path_b = save_session(&make_session(&repo_b)).unwrap();
+        let registry = active_sessions_path(&g.path);
+        let corrupt = b"\xff";
+        fs::write(&registry, corrupt).unwrap();
+
+        let list_error = active_session_paths_in_dir(&g.path).unwrap_err();
+        assert!(
+            list_error
+                .to_string()
+                .contains(&registry.display().to_string())
+        );
+        mark_session_active_in_dir(&session_a, &path_a, &g.path).unwrap();
+        let backup = g.path.join(CORRUPT_ACTIVE_SESSIONS_FILENAME);
+        assert_eq!(fs::read(&backup).unwrap(), corrupt);
+        assert_eq!(
+            active_session_paths_in_dir(&g.path).unwrap(),
+            HashSet::from([normalize_active_path(&path_a)]),
+        );
+
+        let delete_error = delete_inactive_session_in_dir(&path_b, &g.path).unwrap_err();
+        assert!(delete_error.to_string().contains("recovering"));
+        assert!(path_b.exists());
+
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&backup)
+            .unwrap()
+            .set_modified(SystemTime::now() - ACTIVE_SESSION_RECOVERY_GRACE)
+            .unwrap();
+        assert_eq!(
+            delete_inactive_session_in_dir(&path_a, &g.path).unwrap(),
+            DeleteOutcome::Active
+        );
+        assert_eq!(
+            delete_inactive_session_in_dir(&path_b, &g.path).unwrap(),
+            DeleteOutcome::Deleted
+        );
+    }
+
+    #[test]
     fn should_remove_temporary_file_on_failed_atomic_replace() {
         let dir = tempfile::tempdir().unwrap();
         let destination = dir.path().join("destination");
@@ -2446,12 +2644,15 @@ mod tests {
         }
     }
 
+    #[cfg(any(unix, windows))]
     #[test]
-    fn should_save_with_a_leftover_legacy_lock_file() {
+    fn should_recover_a_dead_legacy_lock_owner() {
         let _g = with_test_reviews_dir();
         let reviews_dir = get_reviews_dir().unwrap();
         let legacy_lock = reviews_dir.join(LEGACY_STORAGE_LOCK_FILENAME);
-        fs::write(&legacy_lock, "stale lock").unwrap();
+        let dead_pid = i32::MAX as u32;
+        assert!(!process_is_running(dead_pid));
+        fs::write(&legacy_lock, format!("{dead_pid} {}", Utc::now())).unwrap();
         let repo = make_repo();
         let session = make_local_session(
             repo,
@@ -2464,8 +2665,32 @@ mod tests {
         let path = save_session(&session).unwrap();
 
         assert!(path.exists());
-        assert_eq!(fs::read_to_string(legacy_lock).unwrap(), "stale lock");
+        assert!(!legacy_lock.exists());
         assert!(reviews_dir.join(STORAGE_LOCK_FILENAME).exists());
+    }
+
+    #[test]
+    fn should_wait_for_a_live_legacy_lock_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LEGACY_STORAGE_LOCK_FILENAME);
+        let owned_by_live_process = format!("{} {}", std::process::id(), Utc::now());
+        fs::write(&path, &owned_by_live_process).unwrap();
+
+        let timed_out =
+            acquire_legacy_reviews_dir_lock(&path, Instant::now() - STORAGE_LOCK_TIMEOUT)
+                .unwrap_err();
+        assert!(matches!(timed_out, TuicrError::Io(err) if err.kind() == io::ErrorKind::TimedOut));
+        assert_eq!(fs::read_to_string(&path).unwrap(), owned_by_live_process);
+
+        fs::remove_file(&path).unwrap();
+        let guard = acquire_reviews_dir_lock(dir.path()).unwrap();
+        let contents = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            contents.split_whitespace().next(),
+            Some(std::process::id().to_string().as_str())
+        );
+        drop(guard);
+        assert!(!path.exists());
     }
 
     #[test]
