@@ -557,6 +557,16 @@ fn comment_box() -> Vec<Row> {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn should_delete_one_word_in_the_pr_filter() {
+    let mut app = target_filter();
+    for key in [ctrl('w'), with(ALT, Backspace)] {
+        app.pr_filter_draft = Some("team naïve".to_string());
+        handle_key(&mut app, key);
+        assert_eq!(app.pr_filter_draft.as_deref(), Some("team "));
+    }
+}
+
+#[test]
 fn should_type_into_an_open_prompt_whichever_pane_has_focus() {
     let drafts = [
         (tree_prompt(), tree_draft as fn(&App) -> Option<String>),

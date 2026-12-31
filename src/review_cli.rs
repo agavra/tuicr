@@ -366,6 +366,13 @@ impl JsonCommentTarget {
             Some(side) => parse_line_side(&side)?,
             None => LineSideArg::New,
         };
+        if let (Some(line), Some(start_line)) = (self.line, self.start_line)
+            && line != start_line
+        {
+            return Err(TuicrError::InvalidInput(
+                "target.line and target.start_line must agree when both are present".to_string(),
+            ));
+        }
         let inferred_type = match (
             self.file.as_ref(),
             self.line,
@@ -389,7 +396,22 @@ impl JsonCommentTarget {
             .replace('-', "_")
             .to_ascii_lowercase();
 
-        match target_type.as_str() {
+        let target_type = if target_type == "range" {
+            "line_range"
+        } else {
+            &target_type
+        };
+        let degenerate_line_range = target_type == "line"
+            && inferred_type == "line_range"
+            && self.line.or(self.start_line) == self.end_line;
+        match target_type {
+            "review" | "file" | "line" | "line_range"
+                if target_type != inferred_type && !degenerate_line_range =>
+            {
+                Err(TuicrError::InvalidInput(format!(
+                    "target.type '{target_type}' conflicts with the supplied location fields (which describe '{inferred_type}')"
+                )))
+            }
             "review" => Ok(CommentTarget::Review),
             "file" => Ok(CommentTarget::File {
                 path: required_file(self.file, "target.file")?,
@@ -399,7 +421,7 @@ impl JsonCommentTarget {
                 line: required_line(self.line.or(self.start_line), "target.line")?,
                 side: line_side_arg_to_model(side),
             }),
-            "line_range" | "range" => Ok(CommentTarget::LineRange {
+            "line_range" => Ok(CommentTarget::LineRange {
                 path: required_file(self.file, "target.file")?,
                 range: LineRange::new(
                     required_line(self.line.or(self.start_line), "target.start_line")?,
@@ -954,6 +976,33 @@ mod tests {
             matches!(result, Err(TuicrError::InvalidInput(message)) if message.contains("target.end_line")),
             "malformed nested target was accepted or returned the wrong error"
         );
+    }
+
+    #[test]
+    fn should_reject_explicit_targets_that_discard_location_fields() {
+        for target in [
+            r#"{"type":"review","file":"src/main.rs"}"#,
+            r#"{"type":"file","file":"src/main.rs","start_line":2}"#,
+            r#"{"type":"line","file":"src/main.rs","line":2,"end_line":3}"#,
+            r#"{"type":"range","file":"src/main.rs","line":2,"start_line":3,"end_line":4}"#,
+        ] {
+            let target: JsonCommentTarget = serde_json::from_str(target).unwrap();
+            assert!(target.into_comment_target().is_err());
+        }
+    }
+
+    #[test]
+    fn should_accept_a_typed_line_with_equal_endpoints() {
+        for target in [
+            r#"{"type":"line","file":"src/main.rs","line":2,"end_line":2}"#,
+            r#"{"type":"line","file":"src/main.rs","start_line":2,"end_line":2}"#,
+        ] {
+            let target: JsonCommentTarget = serde_json::from_str(target).unwrap();
+            assert!(matches!(
+                target.into_comment_target().unwrap(),
+                CommentTarget::Line { line: 2, .. }
+            ));
+        }
     }
 
     #[test]

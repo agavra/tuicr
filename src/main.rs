@@ -66,15 +66,26 @@ fn should_probe_keyboard_enhancement(output_to_stdout: bool, stdin_is_terminal: 
     !output_to_stdout && stdin_is_terminal
 }
 
+// Panic hooks run on every thread. Workers may unwind while the main
+// thread continues drawing on the same terminal.
+fn on_current_thread(restore: impl Fn()) -> impl Fn() {
+    let owner = std::thread::current().id();
+    move || {
+        if std::thread::current().id() == owner {
+            restore();
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     // SAFETY: first thing in `main`, before any other thread exists.
     let mut resume = unsafe { ResumeReporter::take_from_env() };
     profile::init_from_env();
 
-    // Setup panic hook to restore terminal on panic
+    let restore_terminal = on_current_thread(tuicr::terminal_state::restore_stdio_best_effort);
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_info| {
-        tuicr::terminal_state::restore_stdio_best_effort();
+        restore_terminal();
         original_hook(panic_info);
     }));
 
@@ -755,6 +766,20 @@ fn run_editor_from_tui<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_panic_restore_only_runs_on_the_owner_thread() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let restores = AtomicUsize::new(0);
+        let restore = on_current_thread(|| {
+            restores.fetch_add(1, Ordering::Relaxed);
+        });
+        std::thread::scope(|scope| scope.spawn(&restore).join().unwrap());
+        assert_eq!(restores.load(Ordering::Relaxed), 0);
+        restore();
+        assert_eq!(restores.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn only_bare_mouse_motion_skips_the_redraw() {

@@ -65,11 +65,24 @@ pub fn clear_expired_ctrl_c(app: &mut App) -> bool {
 /// `supports_keyboard_enhancement` is false and `cursor_down` /
 /// `cursor_up` never walk: j/k stop at the file's edges.
 pub fn handle_key_release(app: &mut App, key: KeyEvent) {
-    if matches!(key.code, KeyCode::Down | KeyCode::Char('j')) {
-        app.down_released_since_arm = true;
+    if app.key_context() != Some(KeyContext::Diff)
+        || !(app.primed_walk_next || app.primed_walk_prev)
+    {
+        return;
     }
-    if matches!(key.code, KeyCode::Up | KeyCode::Char('k')) {
-        app.up_released_since_arm = true;
+    let chord = KeyChord::from(key);
+    // A sequence runs on its final chord, whose release completes the press.
+    for (keys, action) in app.keymap.bindings(KeyContext::Diff) {
+        if keys
+            .last()
+            .is_some_and(|bound| bound.same_physical_key(&chord))
+        {
+            match action {
+                Action::CursorDown(_) => app.down_released_since_arm = true,
+                Action::CursorUp(_) => app.up_released_since_arm = true,
+                _ => {}
+            }
+        }
     }
 }
 
@@ -1843,8 +1856,9 @@ fn handle_pr_filter_action(app: &mut App, action: Action) {
         }
         Action::DeleteChar => app.pr_filter_delete_char(),
         Action::DeleteWord => {
-            // Soft word-delete: collapses to clear-line for the v1 cut.
-            app.pr_filter_clear();
+            if let Some(draft) = app.pr_filter_draft.as_mut() {
+                delete_word_before(draft, draft.len());
+            }
         }
         Action::ClearLine => app.pr_filter_clear(),
         Action::SubmitInput => app.commit_pr_filter(),

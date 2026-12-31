@@ -35,14 +35,14 @@ pub(crate) enum CommentLocation {
 /// UTF-8 paths stay plain strings (so existing files read unchanged); on Unix
 /// any other path is written as `"\0unix-hex:<hex bytes>"` (a path cannot
 /// contain NUL, so the tag is unambiguous) and decoded back to the exact bytes.
-mod path_codec {
+pub(crate) mod path_codec {
     use serde::{Deserialize, Deserializer, Serializer};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
     const TAG: &str = "\0unix-hex:";
 
-    fn encode(path: &Path) -> String {
+    pub(crate) fn encode(path: &Path) -> String {
         if let Some(s) = path.to_str() {
             return s.to_string();
         }
@@ -62,7 +62,7 @@ mod path_codec {
         }
     }
 
-    fn decode(s: String) -> PathBuf {
+    pub(crate) fn decode(s: String) -> PathBuf {
         #[cfg(unix)]
         if let Some(hex) = s.strip_prefix(TAG) {
             use std::os::unix::ffi::OsStringExt;
@@ -283,6 +283,7 @@ pub enum SessionDiffSource {
 pub struct ReviewSession {
     pub id: String,
     pub version: String,
+    #[serde(with = "path_codec")]
     pub repo_path: PathBuf,
     #[serde(default)]
     pub branch_name: Option<String>,
@@ -1570,6 +1571,23 @@ mod tests {
         assert!(invalidated);
         assert!(!session.is_file_reviewed(&path));
         assert_eq!(session.files.get(&path).unwrap().content_hash, Some(999));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_round_trip_checkout_path_and_keep_utf8_json_compatible() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut session = test_session();
+        let legacy = serde_json::to_value(&session).unwrap();
+        assert_eq!(legacy["repo_path"], "/repo");
+        let loaded: ReviewSession = serde_json::from_value(legacy).unwrap();
+        assert_eq!(loaded.repo_path, PathBuf::from("/repo"));
+
+        session.repo_path = PathBuf::from(std::ffi::OsStr::from_bytes(b"/repo-\xff"));
+        let json = serde_json::to_string(&session).unwrap();
+        let loaded: ReviewSession = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.repo_path, session.repo_path);
     }
 
     #[cfg(unix)]

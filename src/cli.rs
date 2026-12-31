@@ -540,7 +540,7 @@ impl Cli {
             (true, Some(command_name)) => Err(clap::Error::raw(
                 clap::error::ErrorKind::ArgumentConflict,
                 format!(
-                    "TUI options cannot be used with `tuicr {command_name}`; run `tuicr {command_name} --help` for command options"
+                    "TUI options cannot be used with `tuicr {command_name}`; run `tuicr {command_name} --help` for command options\n"
                 ),
             )),
             _ => {
@@ -604,7 +604,7 @@ impl Cli {
                 if args.remote.is_some() && args.repo_url.is_some() {
                     return Err(clap::Error::raw(
                         clap::error::ErrorKind::ArgumentConflict,
-                        "--remote cannot be used with --repo-url",
+                        "--remote cannot be used with --repo-url\n",
                     ));
                 }
                 Ok(args)
@@ -696,6 +696,26 @@ mod tests {
 
     fn parse_for_test(args: &[&str]) -> Result<CliArgs, clap::Error> {
         Cli::try_parse_from(args).and_then(Cli::try_into_args)
+    }
+
+    #[test]
+    fn merged_option_conflicts_end_with_a_newline() {
+        for args in [
+            [
+                "tuicr",
+                "--remote",
+                "a",
+                "tui",
+                "--repo-url",
+                "https://github.com/o/r",
+            ]
+            .as_slice(),
+            ["tuicr", "--theme", "dark", "review", "list"].as_slice(),
+        ] {
+            let error = parse_for_test(args).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+            assert!(error.to_string().ends_with('\n'), "{error}");
+        }
     }
 
     #[test]
