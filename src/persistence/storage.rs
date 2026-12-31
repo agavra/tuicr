@@ -45,6 +45,8 @@ use crate::slug::{
 const LEGACY_STORAGE_LOCK_FILENAME: &str = ".tuicr.lock";
 const STORAGE_LOCK_FILENAME: &str = ".tuicr.advisory.lock";
 const STORAGE_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+const LEGACY_LOCK_STALE_WITHOUT_PID: Duration = Duration::from_secs(60);
+const LEGACY_LOCK_STALE_WITH_PID: Duration = Duration::from_secs(12 * 60 * 60);
 const ACTIVE_SESSIONS_FILENAME: &str = "active_sessions.json";
 const CORRUPT_ACTIVE_SESSIONS_FILENAME: &str = "active_sessions.json.corrupt";
 // Allow two 30-second TUI heartbeat intervals for live owners to re-register.
@@ -1358,31 +1360,41 @@ fn acquire_legacy_reviews_dir_lock(path: &Path, started: Instant) -> Result<Stri
             Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => pending = err.file,
             Err(err) => return Err(path_io_error(path, err.error)),
         }
-        match fs::read_to_string(path) {
-            Ok(contents) => {
-                let owner = contents
-                    .split_whitespace()
-                    .next()
-                    .and_then(|pid| pid.parse::<u32>().ok());
-                if owner.is_some_and(|pid| {
-                    pid != 0
-                        && (!cfg!(unix) || i32::try_from(pid).is_ok())
-                        && !process_is_running(pid)
-                }) && fs::read_to_string(path).as_deref().ok() == Some(contents.as_str())
-                {
-                    match fs::remove_file(path) {
-                        Ok(()) => continue,
-                        Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                        Err(err) => return Err(path_io_error(path, err)),
-                    }
-                }
-            }
+        match remove_stale_legacy_lock(path) {
+            Ok(true) => continue,
+            Ok(false) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            // An old writer can briefly have an incomplete lock. Only clear a known dead PID.
-            Err(err) if err.kind() == io::ErrorKind::InvalidData => {}
             Err(err) => return Err(path_io_error(path, err)),
         }
         wait_for_storage_lock(path, started)?;
+    }
+}
+
+fn remove_stale_legacy_lock(path: &Path) -> io::Result<bool> {
+    let modified = fs::metadata(path)?.modified().ok();
+    let contents = fs::read(path).ok();
+    let owner = contents
+        .as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|text| text.split_whitespace().next())
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .filter(|&pid| pid != 0 && (!cfg!(unix) || i32::try_from(pid).is_ok()));
+    let age = modified.and_then(|modified| modified.elapsed().ok());
+    let stale = match owner {
+        Some(pid) => {
+            // The advisory lock rules out a current writer in this process.
+            pid == std::process::id()
+                || !process_is_running(pid)
+                || age.is_some_and(|age| age >= LEGACY_LOCK_STALE_WITH_PID)
+        }
+        // An older writer can briefly leave the file empty before writing its PID.
+        None => age.is_some_and(|age| age >= LEGACY_LOCK_STALE_WITHOUT_PID),
+    };
+    if stale && fs::read(path).ok() == contents && fs::metadata(path)?.modified().ok() == modified {
+        fs::remove_file(path)?;
+        Ok(true)
+    } else {
+        Ok(false)
     }
 }
 
@@ -2669,28 +2681,64 @@ mod tests {
         assert!(reviews_dir.join(STORAGE_LOCK_FILENAME).exists());
     }
 
+    fn claim_legacy_lock_without_waiting(path: &Path) -> Result<String> {
+        acquire_legacy_reviews_dir_lock(path, Instant::now() - STORAGE_LOCK_TIMEOUT)
+    }
+
     #[test]
-    fn should_wait_for_a_live_legacy_lock_owner() {
+    fn should_recover_an_empty_legacy_lock_after_one_minute() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(LEGACY_STORAGE_LOCK_FILENAME);
-        let owned_by_live_process = format!("{} {}", std::process::id(), Utc::now());
-        fs::write(&path, &owned_by_live_process).unwrap();
+        let file = fs::File::create(&path).unwrap();
+        let timed_out = claim_legacy_lock_without_waiting(&path).unwrap_err();
+        assert!(matches!(timed_out, TuicrError::Io(err) if err.kind() == io::ErrorKind::TimedOut));
+        assert_eq!(fs::read(&path).unwrap(), b"");
 
-        let timed_out =
-            acquire_legacy_reviews_dir_lock(&path, Instant::now() - STORAGE_LOCK_TIMEOUT)
-                .unwrap_err();
+        file.set_modified(SystemTime::now() - Duration::from_secs(61))
+            .unwrap();
+        drop(file);
+        let claimed = claim_legacy_lock_without_waiting(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), claimed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_wait_for_a_live_legacy_lock_owner_until_twelve_hours() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LEGACY_STORAGE_LOCK_FILENAME);
+        let pid = u32::try_from(unsafe { libc::getppid() }).unwrap();
+        assert_ne!(pid, std::process::id());
+        assert!(process_is_running(pid));
+        let owned_by_live_process = format!("{pid} {}", Utc::now());
+        fs::write(&path, &owned_by_live_process).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(12 * 60 * 60 - 60))
+            .unwrap();
+
+        let timed_out = claim_legacy_lock_without_waiting(&path).unwrap_err();
         assert!(matches!(timed_out, TuicrError::Io(err) if err.kind() == io::ErrorKind::TimedOut));
         assert_eq!(fs::read_to_string(&path).unwrap(), owned_by_live_process);
 
-        fs::remove_file(&path).unwrap();
-        let guard = acquire_reviews_dir_lock(dir.path()).unwrap();
-        let contents = fs::read_to_string(&path).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(12 * 60 * 60 + 1))
+            .unwrap();
+        drop(file);
+        let claimed = claim_legacy_lock_without_waiting(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), claimed);
+    }
+
+    #[test]
+    fn should_recover_a_legacy_lock_with_our_own_pid_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LEGACY_STORAGE_LOCK_FILENAME);
+        let pid = std::process::id();
+        fs::write(&path, pid.to_string()).unwrap();
+
+        let claimed = claim_legacy_lock_without_waiting(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), claimed);
         assert_eq!(
-            contents.split_whitespace().next(),
-            Some(std::process::id().to_string().as_str())
+            claimed.split_whitespace().next(),
+            Some(pid.to_string().as_str())
         );
-        drop(guard);
-        assert!(!path.exists());
     }
 
     #[test]

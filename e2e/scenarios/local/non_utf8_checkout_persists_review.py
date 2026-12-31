@@ -15,8 +15,9 @@ def main(s: Scenario) -> None:
     try:
         parent.mkdir()
     except OSError as exc:
-        if exc.errno in (errno.EILSEQ, errno.EINVAL):
-            s.skip("The filesystem rejects non-UTF-8 paths")
+        if sys.platform == "darwin" and exc.errno in (errno.EILSEQ, errno.EINVAL):
+            print("note: this macOS filesystem rejects non-UTF-8 paths")
+            return
         raise
 
     repo = repos.git_repo(parent / "repo")
