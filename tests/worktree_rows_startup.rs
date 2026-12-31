@@ -85,10 +85,14 @@ fn cursor_row(app: &App) -> String {
 #[test]
 fn git_startup_always_shows_both_rows_and_starts_on_content() {
     let temp = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    // Sessions created at startup must not reach the real data dir.
+    // Sessions created at startup must not reach the real data dir (HOME on
+    // macOS, XDG_DATA_HOME on Linux).
+    let home = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this process, set before any thread starts.
-    unsafe { std::env::set_var("XDG_DATA_HOME", data.path()) };
+    unsafe {
+        std::env::set_var("HOME", home.path());
+        std::env::set_var("XDG_DATA_HOME", home.path().join("data"));
+    }
 
     let repo = Repository::init(temp.path()).unwrap();
     let first = commit_file(&repo, "first\n", "first commit");
@@ -143,4 +147,8 @@ fn git_startup_always_shows_both_rows_and_starts_on_content() {
     drop(app);
 
     std::env::set_current_dir(original_dir).unwrap();
+    assert!(
+        fs::read_dir(home.path()).unwrap().next().is_some(),
+        "startup should have created its reviews dir under the temporary HOME"
+    );
 }

@@ -24,6 +24,23 @@ fn tmux(socket: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// The tmux shell command running tuicr with `args`. An isolated HOME keeps the
+/// session file out of the user's data dir. Every word is quoted, so paths may
+/// contain spaces.
+fn tuicr_command(home: &Path, args: &[&str]) -> String {
+    let env = [
+        format!("HOME={}", home.display()),
+        format!("XDG_CONFIG_HOME={}", home.join(".config").display()),
+        format!("XDG_DATA_HOME={}", home.join(".local/share").display()),
+    ];
+    let words = ["env"]
+        .into_iter()
+        .chain(env.iter().map(String::as_str))
+        .chain([env!("CARGO_BIN_EXE_tuicr"), "--no-update-check"])
+        .chain(args.iter().copied());
+    shlex::try_join(words).expect("quote command")
+}
+
 #[test]
 fn should_open_with_the_cursor_on_the_requested_line() {
     if !tmux_available() {
@@ -38,14 +55,7 @@ fn should_open_with_the_cursor_on_the_requested_line() {
     std::fs::write(&file, body).expect("write file");
     let socket = dir.path().join("tmux.sock");
 
-    // An isolated HOME keeps the session file out of the user's data dir.
-    let command = format!(
-        "env HOME={home} XDG_CONFIG_HOME={home}/.config XDG_DATA_HOME={home}/.local/share \
-         {bin} --no-update-check --file {file} --line 80",
-        home = home.display(),
-        bin = env!("CARGO_BIN_EXE_tuicr"),
-        file = file.display(),
-    );
+    let command = tuicr_command(&home, &["--file", file.to_str().unwrap(), "--line", "80"]);
     tmux(
         &socket,
         &["new-session", "-d", "-x", "100", "-y", "30", &command],
@@ -116,11 +126,7 @@ fn summary_dd_refreshes_selection_between_queued_inputs_and_persists_deletion() 
     )
     .unwrap();
     git(&["add", "main.rs"]);
-    let command = format!(
-        "env HOME={home} XDG_CONFIG_HOME={home}/.config XDG_DATA_HOME={home}/.local/share {bin} --no-update-check -w",
-        home = home.display(),
-        bin = env!("CARGO_BIN_EXE_tuicr"),
-    );
+    let command = tuicr_command(&home, &["-w"]);
     tmux(
         &socket,
         &[

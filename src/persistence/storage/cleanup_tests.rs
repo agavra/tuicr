@@ -1305,7 +1305,16 @@ fn should_persist_successful_prune_removals_after_a_later_delete_fails() {
     )
     .unwrap_err();
 
-    assert!(matches!(err, TuicrError::Io(_)));
+    // Both aliases of the first file are gone; the cause is the denied unlink.
+    let first_aliases: Vec<_> = aliases[0].iter().map(|p| reviews_dir.join(p)).collect();
+    assert!(
+        matches!(
+            &err,
+            TuicrError::PartialCleanup { cause, deleted }
+                if matches!(**cause, TuicrError::Io(_)) && *deleted == first_aliases
+        ),
+        "{err:?}"
+    );
     assert!(!paths[0].exists());
     assert_eq!(fs::read(&paths[1]).unwrap(), failed_before);
     assert_eq!(fs::read(&paths[2]).unwrap(), last_before);

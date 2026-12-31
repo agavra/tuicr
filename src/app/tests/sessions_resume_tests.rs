@@ -394,7 +394,9 @@ fn should_resume_a_pr_session_through_the_forge_open_path() {
     // the Pull Requests tab's open path rather than refusing.
     let _reviews = TestReviewsDir::new();
     let (mut app, calls) = build_app(vec![commit("ccc")]);
-    let repository = crate::forge::traits::ForgeRepository::github("github.com", "owner", "repo");
+    // The open runs on a detached worker with a real backend, so the forge is a
+    // loopback port that refuses connections: no CLI, nothing off this machine.
+    let repository = crate::forge::traits::ForgeRepository::gerrit("127.0.0.1:9", "owner/repo");
     let mut session = ReviewSession::new(
         PathBuf::from("/tmp"),
         "deadbee".to_string(),
@@ -410,7 +412,7 @@ fn should_resume_a_pr_session_through_the_forge_open_path() {
     let session_ref = store.save_review(&session).expect("persist PR session");
     app.sessions_tab.apply_load(Ok(vec![SessionSummary {
         session_ref,
-        slug: "gh:owner/repo/pr/7".to_string(),
+        slug: "ge:owner/repo/pr/7".to_string(),
         kind: SessionKind::Pr,
         updated_at: Utc::now(),
         comment_count: 1,

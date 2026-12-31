@@ -61,6 +61,13 @@ impl VcsBackend for DummyVcs {
     }
 }
 
+/// A forge that refuses connections on loopback. Submitting and refetching
+/// threads build a real backend from the PR's repository on a detached thread,
+/// so a real one here would run the forge CLI with the developer's login.
+fn offline_repository() -> ForgeRepository {
+    ForgeRepository::gerrit("127.0.0.1:9", "agavra/tuicr")
+}
+
 fn make_pr_app_with_single_modified_file(file_path: &str) -> App {
     let vcs_info = VcsInfo {
         root_path: PathBuf::from("/tmp/repo"),
@@ -111,11 +118,7 @@ fn make_pr_app_with_single_modified_file(file_path: &str) -> App {
         content_hash: 0,
     };
     let pr_source = PullRequestDiffSource {
-        key: PrSessionKey::new(
-            ForgeRepository::github("github.com", "agavra", "tuicr"),
-            125,
-            "abcdef0123".to_string(),
-        ),
+        key: PrSessionKey::new(offline_repository(), 125, "abcdef0123".to_string()),
         base_sha: "0000".to_string(),
         title: "test pr".to_string(),
         url: "https://github.com/agavra/tuicr/pull/125".to_string(),
@@ -984,7 +987,7 @@ fn make_in_flight(
         moved_to_summary_count,
         head_sha_snapshot: head_sha.to_string(),
         pr_head_sha: "abcdef0123".to_string(),
-        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
+        repository: offline_repository(),
         pr_number: 125,
         started_at: Instant::now(),
     }
@@ -1307,7 +1310,7 @@ fn should_emit_success_message_with_review_id_and_counts_for_published_submit() 
     // then
     let msg = app.message.as_ref().expect("info message");
     assert_eq!(msg.message_type, MessageType::Info);
-    assert!(msg.content.contains("Submitted GitHub review #123456"));
+    assert!(msg.content.contains("Submitted Gerrit review #123456"));
     assert!(msg.content.contains("1 inline"));
     assert!(msg.content.contains("2 moved to summary"));
 }
@@ -1329,7 +1332,7 @@ fn should_emit_draft_message_with_pr_url_for_draft_submit() {
     app.finish_pr_submit(in_flight, Ok(response));
     // then
     let msg = app.message.as_ref().expect("info message");
-    assert!(msg.content.contains("Pushed pending GitHub review #999"));
+    assert!(msg.content.contains("Pushed pending Gerrit review #999"));
     assert!(
         msg.content
             .contains("https://github.com/agavra/tuicr/pull/125"),
@@ -1394,7 +1397,7 @@ fn should_persist_late_submit_receipt_to_its_own_session_when_another_pr_is_open
     add_line_comment(&mut app, "src/lib.rs", 11, comment);
     let mut origin = app.session.clone();
     origin.pr_session_key = Some(PrSessionKey::new(
-        ForgeRepository::github("github.com", "agavra", "tuicr"),
+        offline_repository(),
         125,
         "OLD_HEAD".to_string(),
     ));
@@ -1460,7 +1463,7 @@ fn should_apply_result_via_poll_when_head_sha_matches() {
     let (tx, rx) = std::sync::mpsc::channel();
     app.pr_submit_rx = Some(rx);
     tx.send(PrSubmitEvent::Done {
-        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
+        repository: offline_repository(),
         pr_number: 125,
         head_sha: "abcdef0123".to_string(),
         result: Ok(make_response(123, "u", "COMMENTED")),
@@ -1839,7 +1842,7 @@ fn should_yank_remote_review_summary() {
 fn should_yank_top_level_pr_comment() {
     let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
     let details = PullRequestDetails {
-        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
+        repository: offline_repository(),
         number: 125,
         title: "test pr".into(),
         url: "https://github.com/agavra/tuicr/pull/125".into(),
@@ -1952,7 +1955,7 @@ fn should_lock_comments_that_posted_before_the_submit_failed() {
     app.pr_submit_rx = Some(rx);
     // when the forge reports a failure after the body and first comment landed
     tx.send(PrSubmitEvent::Done {
-        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
+        repository: offline_repository(),
         pr_number: 125,
         head_sha: "abcdef0123".to_string(),
         result: Err("HTTP 500".to_string()),
@@ -2079,6 +2082,10 @@ fn should_let_request_changes_retry_bare_on_forges_that_vote_separately() {
 #[test]
 fn should_not_allow_bare_request_changes_on_github() {
     let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
+    set_forge(
+        &mut app,
+        ForgeRepository::github("github.com", "agavra", "tuicr"),
+    );
     app.session.review_comments.push(locked(Comment::new(
         "b".to_string(),
         CommentType::from_id("note"),
@@ -2122,7 +2129,7 @@ fn fail_submit_with(app: &mut App, in_flight: SubmitInFlightState, partial: Subm
     let (tx, rx) = std::sync::mpsc::channel();
     app.pr_submit_rx = Some(rx);
     tx.send(PrSubmitEvent::Done {
-        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
+        repository: offline_repository(),
         pr_number: 125,
         head_sha: "abcdef0123".to_string(),
         result: Err("HTTP 500".to_string()),
@@ -2217,7 +2224,7 @@ fn should_persist_late_partial_receipts_to_their_own_session_when_another_pr_is_
     add_line_comment(&mut app, "src/lib.rs", 12, unposted);
     let mut origin = app.session.clone();
     origin.pr_session_key = Some(PrSessionKey::new(
-        ForgeRepository::github("github.com", "agavra", "tuicr"),
+        offline_repository(),
         125,
         "OLD_HEAD".to_string(),
     ));
@@ -2564,7 +2571,7 @@ fn should_drop_a_delete_result_for_a_pr_that_is_no_longer_open() {
     let (tx, rx) = std::sync::mpsc::channel();
     app.pr_draft_delete_rx = Some(rx);
     tx.send(PrDraftDeleteEvent::Done {
-        repository: ForgeRepository::github("github.com", "agavra", "other"),
+        repository: ForgeRepository::gerrit("127.0.0.1:9", "agavra/other"),
         pr_number: 7,
         head_sha: "abcdef0123".to_string(),
         result: Err("boom".to_string()),
@@ -2580,7 +2587,7 @@ fn should_refetch_the_threads_once_the_forge_has_deleted_the_draft() {
     // given a deletion that succeeded, on a Gerrit change whose host refuses
     // connections so the refetch it starts stays off the network
     let mut app = app_with_remote_draft(true, 1);
-    set_forge(&mut app, ForgeRepository::gerrit("127.0.0.1:9", "proj"));
+    set_forge(&mut app, offline_repository());
     let (tx, rx) = std::sync::mpsc::channel();
     app.pr_draft_delete_rx = Some(rx);
     let DiffSource::PullRequest(pr) = &app.diff_source else {
@@ -2605,7 +2612,7 @@ fn should_refetch_the_threads_once_the_forge_has_deleted_the_draft() {
 
 fn pr_details(is_draft: bool) -> PullRequestDetails {
     PullRequestDetails {
-        repository: ForgeRepository::github("github.com", "agavra", "tuicr"),
+        repository: offline_repository(),
         number: 125,
         title: "test pr".into(),
         url: "https://github.com/agavra/tuicr/pull/125".into(),
@@ -2723,7 +2730,7 @@ fn should_warn_when_the_forge_cannot_change_draft_state() {
     let message = app.message.as_ref().expect("a warning");
     assert_eq!(message.message_type, MessageType::Warning);
     assert!(
-        message.content.contains("not supported for GitHub"),
+        message.content.contains("not supported for Gerrit"),
         "{}",
         message.content
     );
@@ -2767,7 +2774,7 @@ fn should_refuse_to_change_draft_state_of_a_closed_pr() {
 fn should_clear_draft_marks_once_the_forge_marks_the_pr_ready() {
     // given the forge has marked the open PR ready
     let mut app = app_with_draft_pr(true);
-    let repository = ForgeRepository::github("github.com", "agavra", "tuicr");
+    let repository = offline_repository();
     send_draft_state_result(&mut app, repository, 125, false, Ok(None));
     // when the result is applied
     app.poll_pr_draft_state_events();
@@ -2787,7 +2794,7 @@ fn should_clear_draft_marks_once_the_forge_marks_the_pr_ready() {
 fn should_show_the_title_the_forge_rewrote_to_change_draft_state() {
     // given Gitea-style draft state carried in the title
     let mut app = app_with_draft_pr(false);
-    let repository = ForgeRepository::github("github.com", "agavra", "tuicr");
+    let repository = offline_repository();
     let title = "WIP: Add the thing".to_string();
     send_draft_state_result(&mut app, repository, 125, true, Ok(Some(title.clone())));
     // when the result is applied
@@ -2808,7 +2815,7 @@ fn should_show_the_title_the_forge_rewrote_to_change_draft_state() {
 fn should_keep_draft_marks_and_report_when_the_forge_refuses() {
     // given the forge refused to mark the PR ready
     let mut app = app_with_draft_pr(true);
-    let repository = ForgeRepository::github("github.com", "agavra", "tuicr");
+    let repository = offline_repository();
     send_draft_state_result(
         &mut app,
         repository,
@@ -2833,7 +2840,7 @@ fn should_keep_draft_marks_and_report_when_the_forge_refuses() {
 #[test]
 fn should_drop_a_draft_state_failure_for_a_pr_that_is_no_longer_open() {
     let mut app = app_with_draft_pr(true);
-    let other = ForgeRepository::github("github.com", "agavra", "other");
+    let other = ForgeRepository::gerrit("127.0.0.1:9", "agavra/other");
     send_draft_state_result(&mut app, other, 7, false, Err("boom".to_string()));
     app.poll_pr_draft_state_events();
     assert!(app.pr_draft_state_rx.is_none());
@@ -2893,7 +2900,7 @@ fn should_refuse_submit_dispatch_when_same_head_reload_marks_pr_read_only_while_
             let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
             // A refusing loopback forge: if the guard is missing, the background
             // dispatch fails on the closed port instead of reaching a real forge.
-            set_forge(&mut app, ForgeRepository::gerrit("127.0.0.1:9", "proj"));
+            set_forge(&mut app, offline_repository());
             add_line_comment(
                 &mut app,
                 "src/lib.rs",
@@ -2937,7 +2944,7 @@ fn should_refuse_submit_dispatch_when_same_head_reload_marks_pr_read_only_while_
 
     // A Comment confirmation that outlives the reload is still allowed to dispatch.
     let mut app = make_pr_app_with_single_modified_file("src/lib.rs");
-    set_forge(&mut app, ForgeRepository::gerrit("127.0.0.1:9", "proj"));
+    set_forge(&mut app, offline_repository());
     add_line_comment(
         &mut app,
         "src/lib.rs",
@@ -2961,7 +2968,7 @@ fn should_refuse_draft_state_dispatch_when_same_head_reload_marks_pr_read_only_w
         for draft in [true, false] {
             // given an open PR whose :draft / :ready confirmation modal is up
             let mut app = app_with_draft_pr(true);
-            set_forge(&mut app, ForgeRepository::gerrit("127.0.0.1:9", "proj"));
+            set_forge(&mut app, offline_repository());
             app.pr_info = Some(PullRequestInfo::from_details(pr_details(!draft)));
             app.begin_set_draft_state(draft);
             let expected_action = if draft {
