@@ -175,9 +175,14 @@ pub fn append_issue_comments_section(
             crate::ui::diff_view::skip_comment_box(lines, line_idx, rows);
             continue;
         }
-        for mut comment_line in
-            format_issue_comment_lines(&app.theme, comment, content_width, &presentation)
-        {
+        for mut comment_line in comment_panel::format_comment_lines(
+            &app.theme,
+            presentation.clone(),
+            &comment.body,
+            None,
+            content_width,
+            comment.author.as_deref(),
+        ) {
             let indicator = cursor_indicator(*line_idx, current_line_idx);
             comment_line.spans.insert(
                 0,
@@ -198,11 +203,10 @@ pub fn build_pr_info_lines(
     let content_width = width.max(1);
     let details = &info.details;
 
-    push_section_header(
-        &mut lines,
+    lines.push(section_header_line(
         theme,
         format!("═══ PR #{} {} ", details.number, details.title),
-    );
+    ));
 
     let body = if details.body.trim().is_empty() {
         "(no description)".to_string()
@@ -216,11 +220,10 @@ pub fn build_pr_info_lines(
     ));
 
     push_blank(&mut lines);
-    push_section_header(
-        &mut lines,
+    lines.push(section_header_line(
         theme,
         format!("═══ PR #{} Status ", details.number),
-    );
+    ));
 
     let mut status_parts = Vec::new();
     if details.merged_at.is_some() {
@@ -272,29 +275,19 @@ pub fn build_pr_info_lines(
         );
     }
 
-    let approved = reviews_by_state(&info.latest_reviews, "APPROVED");
-    let changes = reviews_by_state(&info.latest_reviews, "CHANGES_REQUESTED");
-    let commented = reviews_by_state(&info.latest_reviews, "COMMENTED");
-    if !approved.is_empty() {
-        push_wrapped_line(
-            &mut lines,
-            format!("Approved: {}", format_users(&approved)),
-            content_width,
-        );
-    }
-    if !changes.is_empty() {
-        push_wrapped_line(
-            &mut lines,
-            format!("Changes requested: {}", format_users(&changes)),
-            content_width,
-        );
-    }
-    if !commented.is_empty() {
-        push_wrapped_line(
-            &mut lines,
-            format!("Commented: {}", format_users(&commented)),
-            content_width,
-        );
+    for (state, label) in [
+        ("APPROVED", "Approved"),
+        ("CHANGES_REQUESTED", "Changes requested"),
+        ("COMMENTED", "Commented"),
+    ] {
+        let users = reviews_by_state(&info.latest_reviews, state);
+        if !users.is_empty() {
+            push_wrapped_line(
+                &mut lines,
+                format!("{label}: {}", format_users(&users)),
+                content_width,
+            );
+        }
     }
 
     if !info.checks.is_empty() {
@@ -313,26 +306,6 @@ pub fn issue_comment_display_lines(
     viewport_width: usize,
 ) -> usize {
     comment_panel::comment_box_rows(&comment.body, viewport_width)
-}
-
-fn format_issue_comment_lines(
-    theme: &Theme,
-    comment: &PullRequestIssueComment,
-    width: usize,
-    presentation: &CommentTypePresentation,
-) -> Vec<Line<'static>> {
-    comment_panel::format_comment_lines(
-        theme,
-        presentation.clone(),
-        &comment.body,
-        None,
-        width,
-        comment.author.as_deref(),
-    )
-}
-
-fn push_section_header(lines: &mut Vec<Line<'static>>, theme: &Theme, title: String) {
-    lines.push(section_header_line(theme, title));
 }
 
 fn section_header_line(theme: &Theme, title: String) -> Line<'static> {
@@ -356,7 +329,8 @@ fn push_blank(lines: &mut Vec<Line<'static>>) {
 }
 
 fn format_check_line(check: &PullRequestCheckStatus, theme: &Theme) -> Line<'static> {
-    // The summary stays one span; the outer wrap pass breaks the row.
+    // The summary stays one span; the outer wrap pass breaks the row when
+    // diff wrap is on, otherwise the row scrolls horizontally.
     let summary = format!("{} {}", check_glyph(check), format_check_summary(check));
     let mut spans = vec![Span::raw(summary)];
     if let Some(url) = check.url.as_deref().filter(|url| !url.is_empty()) {

@@ -966,9 +966,14 @@ impl App {
     /// Whether the annotation at `idx` is a side-by-side commit-message row:
     /// these render full-width (no split into Old/New columns), so selection
     /// paint and hit-testing use the whole pane instead of the half-pane
-    /// geometry a regular side-by-side row would.
+    /// geometry a regular side-by-side row would. Wrapped continuation rows
+    /// and horizontally-panned rows reshape the content outside the full-pane
+    /// geometry's reach, so the override only applies when neither is active.
     pub(crate) fn sbs_commit_message_at(&self, idx: usize) -> bool {
         if self.diff_view_mode != DiffViewMode::SideBySide {
+            return false;
+        }
+        if self.diff_state.wrap_lines || self.diff_state.scroll_x > 0 {
             return false;
         }
         match self.line_annotations.get(idx) {

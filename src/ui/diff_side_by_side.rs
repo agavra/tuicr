@@ -657,7 +657,7 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         .take(inner.height as usize)
         .collect();
 
-    let max_content_width = sbs_meta
+    let sbs_max_content_width = sbs_meta
         .values()
         .flat_map(|meta| {
             [
@@ -669,25 +669,31 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
             spans.iter().map(|span| span.content.width()).sum::<usize>() + cut.total
         })
         .max()
-        .unwrap_or(0)
-        // Full-pane commit-message rows render outside `sbs_meta`, but their
-        // horizontal extent still gates scroll_x — include them here so `l`
-        // can pan long commit-message prose into view.
-        .max(max_full_width_content);
+        .unwrap_or(0);
+    // Full-pane commit-message rows render OUTSIDE `sbs_meta`. Their scroll
+    // budget is `msg_width - (inner.width - 3)` (3 = indicator + 2-space
+    // indent), but `scroll_right` subtracts the half-pane width from
+    // `max_content_width` for SBS. Pre-add the half-pane so the arithmetic
+    // works out: `max_content_width - half_pane == msg_width - (inner.width - 3)`
+    // caps scroll_x exactly at the end of the prose.
+    let full_pane_viewport = (inner.width as usize).saturating_sub(3);
+    let full_width_contribution = max_full_width_content
+        .saturating_sub(full_pane_viewport)
+        .saturating_add(content_width);
+    let max_content_width = sbs_max_content_width.max(full_width_contribution);
 
     app.diff_state.max_content_width = max_content_width;
 
     let scroll_offset = app.diff_state.scroll_offset;
-    let visible_lines_unscrolled_for_overlay = visible_lines_unscrolled.clone();
     // Single pass: wrap each logical line once, producing both the visual
     // rows to render and the per-line height used by every row-mapping
     // consumer below, so the two can't disagree.
     let (row_heights, wrapped_lines): (Vec<usize>, Option<Vec<Line>>) = if wrap && content_width > 0
     {
-        let mut heights = Vec::with_capacity(visible_lines_unscrolled_for_overlay.len());
+        let mut heights = Vec::with_capacity(visible_lines_unscrolled.len());
         let mut out: Vec<Line> = Vec::new();
         let (left_prefix_blank, right_prefix_blank) = sbs_blank_prefixes(&app.theme, lw);
-        for (i, line) in visible_lines_unscrolled_for_overlay.iter().enumerate() {
+        for (i, line) in visible_lines_unscrolled.iter().enumerate() {
             let logical_idx = scroll_offset + i;
             match sbs_meta.get(&logical_idx) {
                 Some(m) => {
@@ -723,7 +729,7 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         }
         (heights, Some(out))
     } else {
-        (vec![1; visible_lines_unscrolled_for_overlay.len()], None)
+        (vec![1; visible_lines_unscrolled.len()], None)
     };
     app.diff_state.visible_line_count = populate_row_to_annotation(
         &mut app.diff_row_to_annotation,
@@ -743,23 +749,25 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
     }
 
     let scroll_x = app.diff_state.scroll_x;
+    // Only the no-wrap path needs owned per-row copies for the pan/transform;
+    // the wrap path has already consumed `visible_lines_unscrolled` by reference.
     let visible_lines: Vec<Line> = match wrapped_lines {
         Some(out) => out,
         None => visible_lines_unscrolled
-            .into_iter()
+            .iter()
             .enumerate()
             .map(|(i, line)| {
-                if comment_box_row(&line).is_some() {
-                    line
+                if comment_box_row(line).is_some() {
+                    line.clone()
                 } else {
                     sbs_meta
                         .get(&(scroll_offset + i))
                         .map(|meta| pan_sbs_row(meta, scroll_x, content_width))
                         .unwrap_or_else(|| {
                             if scroll_x == 0 {
-                                line
+                                line.clone()
                             } else {
-                                apply_horizontal_scroll(line, scroll_x)
+                                apply_horizontal_scroll(line.clone(), scroll_x)
                             }
                         })
                 }
@@ -773,7 +781,7 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
 
     let overlay_ctx = crate::ui::diff_view::DiffOverlayPaint {
         inner,
-        visible_lines_unscrolled: &visible_lines_unscrolled_for_overlay,
+        visible_lines_unscrolled: &visible_lines_unscrolled,
         row_widths: &row_widths,
         row_heights: &row_heights,
         viewport_width: inner.width as usize,
@@ -783,6 +791,9 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         comment_bars: &comment_bars,
         fixed_gutters: true,
         lineno_width: lw,
+        // Side-by-side continuation rows carry a blank-styled prefix from
+        // `sbs_blank_prefixes`, so the bar column stays safe to stamp.
+        continuation_rows_have_gutter: true,
     };
 
     // Section-marker row tint (hunk headers + expand/hidden stubs).
@@ -791,13 +802,7 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
     let diff = Paragraph::new(visible_lines).style(styles::panel_style(&app.theme));
     frame.render_widget(diff, inner);
 
-    paint_cursor_line_highlight(
-        frame,
-        inner,
-        &visible_lines_unscrolled_for_overlay,
-        &row_heights,
-        app,
-    );
+    paint_cursor_line_highlight(frame, inner, &visible_lines_unscrolled, &row_heights, app);
 
     // Move the `▶` caret onto the active side for the cursor row.
     paint_sbs_active_side_caret(frame, inner, app, lw, content_width, &row_heights);
@@ -1205,11 +1210,9 @@ fn render_deletion_addition_pair_side_by_side(
             let del_changed = del_window
                 .as_ref()
                 .and_then(|window| window.changed(changed_at(start_idx + offset)));
-            let del_changed = del_changed.as_deref();
             let add_changed = add_window
                 .as_ref()
                 .and_then(|window| window.changed(changed_at(add_start + offset)));
-            let add_changed = add_changed.as_deref();
             let search = ctx.search_for(line_idx);
             let del_search = del_window.as_ref().and_then(|window| window.search(search));
             let del_search = as_matcher(&del_search);

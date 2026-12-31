@@ -1013,6 +1013,10 @@ pub(super) struct DiffOverlayPaint<'a> {
     /// sits in the stage-cell column (`inner.x + lineno_width + 1`) so wider
     /// line numbers aren't overwritten by its glyph.
     pub lineno_width: usize,
+    /// Whether wrapped continuation rows keep a gutter in the bar column. True
+    /// for side-by-side (sbs_blank_prefixes) and unified gutter-wrap; false
+    /// for unified flow-wrap (content starts at column 0 on continuations).
+    pub continuation_rows_have_gutter: bool,
 }
 
 /// Records that an inline comment box anchors to one or more source lines.
@@ -1191,15 +1195,34 @@ pub(super) fn paint_comment_box_bar(frame: &mut Frame, ctx: &DiffOverlayPaint) {
         visual_row += rows;
     }
 
+    let is_box_at = |logical: usize| -> bool {
+        logical
+            .checked_sub(ctx.scroll_offset)
+            .and_then(|i| ctx.visible_lines_unscrolled.get(i))
+            .and_then(comment_box_row)
+            .is_some()
+    };
     for anchor in ctx.comment_bars {
         if anchor.height == 0 {
             continue;
         }
-        // Bar covers the anchor's source-line rows: `[source - height + 1,
-        // source]`. Stacking boxes on the same anchor keeps the same cap
-        // row — idempotent, no clobbering — because they share `source_line_row`.
+        // Walk backward from the anchor source row across logical rows,
+        // skipping comment-box rows, until we've visited `height - 1` more
+        // real source rows (the cap sits on the earliest one). This lets a
+        // range comment whose covered lines straddle an existing comment box
+        // still extend its bar back to the true first source line.
         let bar_bottom = anchor.source_line_row;
-        let bar_top = bar_bottom.saturating_sub(anchor.height.saturating_sub(1));
+        let mut bar_top = bar_bottom;
+        let mut remaining = anchor.height.saturating_sub(1);
+        let mut cursor = bar_bottom;
+        while remaining > 0 && cursor > 0 {
+            cursor -= 1;
+            if is_box_at(cursor) {
+                continue;
+            }
+            bar_top = cursor;
+            remaining -= 1;
+        }
         for (logical, y, rows) in &row_visual {
             if *logical > bar_bottom {
                 break;
@@ -1208,15 +1231,22 @@ pub(super) fn paint_comment_box_bar(frame: &mut Frame, ctx: &DiffOverlayPaint) {
                 continue;
             }
             // Skip rows that are themselves comment-box borders: stacked boxes
-            // already own their col-5 glyph, and overwriting it with `│` would
-            // destroy `├`/`╰` corners.
-            let in_window = logical
-                .checked_sub(ctx.scroll_offset)
-                .and_then(|i| ctx.visible_lines_unscrolled.get(i));
-            if in_window.and_then(comment_box_row).is_some() {
+            // already own their gutter glyph, and overwriting it with `│`
+            // would destroy `├`/`╰` corners.
+            if is_box_at(*logical) {
                 continue;
             }
-            for r in 0..*rows {
+            // Fill every visual row of this logical row when the bar column
+            // is in the gutter on continuations too (side-by-side's blank
+            // prefix, unified gutter-wrap). Under unified flow-wrap the
+            // continuation rows start content at column 0, so stamping the
+            // bar column there would overwrite source text — limit to r == 0.
+            let max_r = if ctx.continuation_rows_have_gutter {
+                *rows
+            } else {
+                1
+            };
+            for r in 0..max_r {
                 let y = *y + r as u16;
                 if y >= ctx.inner.y + ctx.inner.height {
                     break;

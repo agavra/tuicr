@@ -343,7 +343,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             let content_spans = line_spans.split_off(content_start);
                             line_spans.extend(crate::ui::text_utils::apply_word_emphasis_spans(
                                 content_spans,
-                                &changed,
+                                changed,
                                 styles::word_emphasis_style(
                                     &app.theme,
                                     diff_line.origin,
@@ -886,15 +886,14 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
     app.diff_state.max_content_width = max_content_width;
 
     let scroll_offset = app.diff_state.scroll_offset;
-    let visible_lines_unscrolled_for_bg = visible_lines_unscrolled.clone();
     // Single pass: wrap each logical line once, producing both the visual
     // rows to render and the per-line height used by every row-mapping
     // consumer below, so the two can't disagree.
     let (row_heights, wrapped_lines): (Vec<usize>, Option<Vec<Line>>) =
         if wrap && viewport_width > 0 {
-            let mut heights = Vec::with_capacity(visible_lines_unscrolled_for_bg.len());
+            let mut heights = Vec::with_capacity(visible_lines_unscrolled.len());
             let mut out: Vec<Line> = Vec::new();
-            for (i, line) in visible_lines_unscrolled_for_bg.iter().enumerate() {
+            for (i, line) in visible_lines_unscrolled.iter().enumerate() {
                 let rows = wrap_unified_row(
                     &line.spans,
                     content_start(scroll_offset + i),
@@ -906,7 +905,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
             }
             (heights, Some(out))
         } else {
-            (vec![1; visible_lines_unscrolled_for_bg.len()], None)
+            (vec![1; visible_lines_unscrolled.len()], None)
         };
     app.diff_state.visible_line_count = populate_row_to_annotation(
         &mut app.diff_row_to_annotation,
@@ -926,15 +925,17 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
     }
 
     let scroll_x = app.diff_state.scroll_x;
+    // Only the no-wrap path needs owned per-row copies for the pan transform;
+    // the wrap path has already consumed `visible_lines_unscrolled` by reference.
     let visible_lines: Vec<Line> = match wrapped_lines {
         Some(out) => out,
         None => visible_lines_unscrolled
-            .into_iter()
+            .iter()
             .enumerate()
             .map(|(i, line)| {
                 let cut = cuts.get(&(scroll_offset + i));
                 let before = cut.map_or(0, |cut| cut.before);
-                apply_horizontal_scroll(line, scroll_x.saturating_sub(before))
+                apply_horizontal_scroll(line.clone(), scroll_x.saturating_sub(before))
             })
             .collect(),
     };
@@ -943,7 +944,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
     paint_unified_diff_rows_with(
         frame,
         inner,
-        &visible_lines_unscrolled_for_bg,
+        &visible_lines_unscrolled,
         &row_heights,
         |_idx, line| unified_line_bg_style(line, &app.theme),
     );
@@ -954,7 +955,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
 
     let overlay_ctx = crate::ui::diff_view::DiffOverlayPaint {
         inner,
-        visible_lines_unscrolled: &visible_lines_unscrolled_for_bg,
+        visible_lines_unscrolled: &visible_lines_unscrolled,
         row_widths: &row_widths,
         row_heights: &row_heights,
         viewport_width: inner.width as usize,
@@ -964,6 +965,9 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
         comment_bars: &comment_bars,
         fixed_gutters: false,
         lineno_width: lw,
+        // Flow-wrap wraps the whole row from the left edge; its continuations
+        // have no gutter. Gutter-wrap pads them to start after the lineno.
+        continuation_rows_have_gutter: app.wrap_style == WrapStyle::Gutter,
     };
 
     // Section-marker row tint (hunk headers + expand/hidden stubs). Painted
@@ -977,13 +981,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
 
     // Cursor-line bg has to land after the paragraph: spans on +/- lines carry
     // explicit diff_add_bg/diff_del_bg that would mask a pre-paint over the code.
-    paint_cursor_line_highlight(
-        frame,
-        inner,
-        &visible_lines_unscrolled_for_bg,
-        &row_heights,
-        app,
-    );
+    paint_cursor_line_highlight(frame, inner, &visible_lines_unscrolled, &row_heights, app);
 
     if let Some(sel) = app.visual_selection {
         paint_visual_selection_overlay(frame, inner, app, sel, &app.theme);
@@ -2565,6 +2563,11 @@ mod remote_comments_snapshot_tests {
         };
         let mut app = make_revision_app(vec![file]);
         app.set_diff_wrap(true);
+        // Gutter-wrap preserves the gutter column on wrapped continuation
+        // rows, so the bar can safely extend across them without overwriting
+        // the source text (flow-wrap's continuations start at column 0 and
+        // stamping there would clobber content — see `s09-...` findings).
+        app.wrap_style = WrapStyle::Gutter;
 
         let file_review = app
             .session
@@ -2623,6 +2626,95 @@ mod remote_comments_snapshot_tests {
                 "expected │ at ({bar_x},{y}) between cap ({cap_y}) and box top ({box_top_y}), got {glyph:?}"
             );
         }
+    }
+
+    #[test]
+    fn should_not_overwrite_wrapped_source_text_in_flow_wrap_mode() {
+        use crate::model::{Comment, CommentType};
+
+        // Flow-wrap wraps the row from column 0, so the gutter does NOT
+        // appear on continuation rows. The comment-box bar must leave those
+        // continuation cells alone instead of stamping `│` onto source text.
+        let long: String = "x".repeat(200);
+        let hunk = DiffHunk {
+            header: "@@ -0,0 +1,1 @@".to_string(),
+            lines: vec![DiffLine {
+                origin: LineOrigin::Addition,
+                content: long.clone(),
+                old_lineno: None,
+                new_lineno: Some(1),
+                raw_content: None,
+                highlighted_spans: None,
+                stage: None,
+            }],
+            old_start: 0,
+            old_count: 0,
+            new_start: 1,
+            new_count: 1,
+        };
+        let hunks = vec![hunk];
+        let content_hash = DiffFile::compute_content_hash(&hunks);
+        let path = PathBuf::from("src/lib.rs");
+        let file = DiffFile {
+            old_path: Some(path.clone()),
+            new_path: Some(path.clone()),
+            status: FileStatus::Modified,
+            hunks,
+            is_binary: false,
+            is_too_large: false,
+            is_commit_message: false,
+            content_hash,
+        };
+        let mut app = make_revision_app(vec![file]);
+        app.set_diff_wrap(true);
+        // Default wrap_style is Flow.
+        let file_review = app
+            .session
+            .get_file_mut(&path)
+            .expect("file registered in session");
+        file_review.add_line_comment(
+            1,
+            Comment::new(
+                "needs a rename".to_string(),
+                CommentType::from_id("note"),
+                None,
+            ),
+        );
+        app.rebuild_annotations();
+
+        let backend = TestBackend::new(80, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| super::render_unified_diff(frame, &mut app, Rect::new(0, 0, 80, 20)))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+
+        let mut cap: Option<(u16, u16)> = None;
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                if buffer[(x, y)].symbol() == "╭" {
+                    cap = Some((x, y));
+                }
+            }
+        }
+        let (bar_x, cap_y) = cap.expect("expected one ╭ cap");
+
+        // Continuation rows of the long addition sit between cap and box top,
+        // and their content fills the whole row with `x`. The cell under the
+        // bar column on those rows must remain `x`, not get rewritten to `│`.
+        let box_top_y = (cap_y + 1..buffer.area.height)
+            .find(|&y| buffer[(bar_x, y)].symbol() == "├")
+            .expect("expected ├ box top");
+        let mut continuation_rows_with_x = 0;
+        for y in (cap_y + 1)..box_top_y {
+            if buffer[(bar_x, y)].symbol() == "x" {
+                continuation_rows_with_x += 1;
+            }
+        }
+        assert!(
+            continuation_rows_with_x > 0,
+            "flow-wrap continuation rows must preserve their source text under the bar column (found zero `x`s)"
+        );
     }
 
     #[test]
