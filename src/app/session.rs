@@ -519,6 +519,20 @@ impl App {
                     base_review.map(|review| &review.reviewed_diffs),
                     &latest_review.reviewed_diffs,
                 );
+                // Coverage is immutable evidence for an active diff mark.
+                // Merge additions only after marks, so an external unmark or
+                // a local unmark against stale disk also removes its evidence.
+                current_review
+                    .reviewed_diff_hunks
+                    .retain(|hash, _| current_review.reviewed_diffs.contains(hash));
+                for (hash, keys) in &latest_review.reviewed_diff_hunks {
+                    if current_review.is_diff_reviewed(*hash) {
+                        let coverage = current_review.reviewed_diff_hunks.entry(*hash).or_default();
+                        let before = coverage.len();
+                        coverage.extend(keys.iter().cloned());
+                        changed += coverage.len() - before;
+                    }
+                }
                 current_review.derive_reviewed_from_diffs();
             }
         }
@@ -1015,6 +1029,7 @@ impl App {
             FileReview {
                 reviewed: previous_review.is_diff_reviewed(file.content_hash),
                 reviewed_diffs: previous_review.reviewed_diffs.clone(),
+                reviewed_diff_hunks: previous_review.reviewed_diff_hunks.clone(),
                 reviewed_hunks,
                 file_comments,
                 line_comments,

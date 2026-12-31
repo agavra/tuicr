@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use super::comment::{Comment, LineSide};
@@ -131,6 +131,10 @@ pub struct FileReview {
     /// `reviewed` still answers for the whole review's diff (`content_hash`).
     #[serde(default)]
     pub(crate) reviewed_diffs: BTreeSet<u64>,
+    /// Hunk coverage captured when a whole diff was marked. Kept separate
+    /// from explicit hunk marks so unmarking a file does not erase those.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) reviewed_diff_hunks: BTreeMap<u64, BTreeSet<String>>,
 }
 
 /// `FileReview` as stored, read through `From` so a file saved before
@@ -149,6 +153,8 @@ struct StoredFileReview {
     content_hash: Option<u64>,
     #[serde(default)]
     reviewed_diffs: BTreeSet<u64>,
+    #[serde(default)]
+    reviewed_diff_hunks: BTreeMap<u64, BTreeSet<String>>,
 }
 
 impl From<StoredFileReview> for FileReview {
@@ -170,6 +176,7 @@ impl From<StoredFileReview> for FileReview {
             reviewed_hunks: stored.reviewed_hunks,
             content_hash: stored.content_hash,
             reviewed_diffs,
+            reviewed_diff_hunks: stored.reviewed_diff_hunks,
         }
     }
 }
@@ -185,6 +192,7 @@ impl FileReview {
             reviewed_hunks: BTreeSet::new(),
             content_hash: Some(content_hash),
             reviewed_diffs: BTreeSet::new(),
+            reviewed_diff_hunks: BTreeMap::new(),
         }
     }
 
@@ -211,11 +219,24 @@ impl FileReview {
             self.reviewed_diffs.insert(content_hash);
         } else {
             self.reviewed_diffs.remove(&content_hash);
+            self.reviewed_diff_hunks.remove(&content_hash);
         }
         if self.content_hash == Some(content_hash) {
             self.reviewed = reviewed;
         }
         reviewed
+    }
+
+    /// Mark the displayed diff without changing the parent review's hash.
+    /// Recording its hunks makes a whole-file mark reusable in a later range.
+    pub(crate) fn mark_diff_reviewed(&mut self, file: &DiffFile) -> bool {
+        let added = self.reviewed_diffs.insert(file.content_hash);
+        self.reviewed_diff_hunks.insert(
+            file.content_hash,
+            file.hunk_review_keys().into_iter().collect(),
+        );
+        self.derive_reviewed_from_diffs();
+        added
     }
 
     /// Tests mark the whole review's diff as `r` does, keeping `reviewed` and the set in step.
@@ -544,6 +565,7 @@ impl ReviewSession {
                 }
                 file.reviewed = false;
                 file.reviewed_diffs.clear();
+                file.reviewed_diff_hunks.clear();
                 file.reviewed_hunks.clear();
             }
         }
@@ -565,6 +587,7 @@ impl ReviewSession {
             file.line_comments.clear();
             file.reviewed = false;
             file.reviewed_diffs.clear();
+            file.reviewed_diff_hunks.clear();
             file.reviewed_hunks.clear();
         }
         self.pr_description_reviewed = false;
@@ -646,6 +669,106 @@ mod tests {
         let (cleared, unreviewed) = session.clear_comments(ClearScope::CommentsAndReviewed);
         assert_eq!(cleared, 0);
         assert_eq!(unreviewed, 0);
+    }
+
+    #[test]
+    fn should_record_whole_diff_coverage_without_creating_explicit_hunk_marks() {
+        let file = test_diff_file(
+            "a.rs",
+            vec![test_hunk(10, "first"), test_hunk(40, "second")],
+        );
+        let mut session = test_session();
+        session.add_diff_file(&file);
+        let review = session.get_file_mut(file.display_path()).unwrap();
+
+        assert!(review.mark_diff_reviewed(&file));
+        assert!(!review.mark_diff_reviewed(&file));
+        assert!(review.is_reviewed());
+        assert!(review.reviewed_hunks.is_empty());
+        assert_eq!(
+            review.reviewed_diff_hunks[&file.content_hash],
+            file.hunk_review_keys().into_iter().collect()
+        );
+
+        let restored: ReviewSession =
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        assert_eq!(
+            restored.files[file.display_path()].reviewed_diff_hunks,
+            session.files[file.display_path()].reviewed_diff_hunks
+        );
+    }
+
+    #[test]
+    fn should_keep_explicit_hunk_marks_when_unmarking_whole_diff_coverage() {
+        let file = test_diff_file("a.rs", vec![test_hunk(10, "first")]);
+        let mut review =
+            FileReview::new(file.display_path().clone(), file.status, file.content_hash);
+        let key = file.hunk_review_keys()[0].clone();
+        review.toggle_hunk_reviewed(key.clone());
+        review.mark_diff_reviewed(&file);
+
+        assert!(!review.toggle_diff_reviewed(file.content_hash));
+        assert!(review.reviewed_diff_hunks.is_empty());
+        assert!(review.reviewed_hunks.contains(&key));
+        assert!(!review.is_reviewed());
+    }
+
+    #[test]
+    fn should_preserve_other_selections_coverage_and_parent_hash() {
+        let whole = test_diff_file(
+            "a.rs",
+            vec![test_hunk(10, "first"), test_hunk(40, "second")],
+        );
+        let subset = test_diff_file("a.rs", vec![test_hunk(10, "first")]);
+        let mut session = test_session();
+        session.add_diff_file(&whole);
+        session
+            .get_file_mut(whole.display_path())
+            .unwrap()
+            .mark_diff_reviewed(&subset);
+        let review = &session.files[whole.display_path()];
+        assert_eq!(review.content_hash, Some(whole.content_hash));
+        assert!(!review.is_reviewed());
+        assert!(review.is_diff_reviewed(subset.content_hash));
+        assert_eq!(review.reviewed_diff_hunks.len(), 1);
+
+        session.add_diff_file(&whole);
+        assert!(
+            session.files[whole.display_path()]
+                .reviewed_diff_hunks
+                .contains_key(&subset.content_hash)
+        );
+        session.clear_comments(ClearScope::CommentsOnly);
+        assert!(
+            !session.files[whole.display_path()]
+                .reviewed_diff_hunks
+                .is_empty()
+        );
+        session.clear_comments(ClearScope::CommentsAndReviewed);
+        assert!(
+            session.files[whole.display_path()]
+                .reviewed_diff_hunks
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn should_load_legacy_file_marks_without_inventing_hunk_coverage() {
+        let mut session = test_session();
+        let file = test_diff_file("a.rs", vec![test_hunk(10, "first")]);
+        session.add_diff_file(&file);
+        session
+            .get_file_mut(file.display_path())
+            .unwrap()
+            .mark_reviewed();
+        let mut json = serde_json::to_value(&session).unwrap();
+        let stored = json["files"]["a.rs"].as_object_mut().unwrap();
+        stored.remove("reviewed_diff_hunks");
+        stored.remove("reviewed_diffs");
+        let restored: ReviewSession = serde_json::from_value(json).unwrap();
+        let review = &restored.files[file.display_path()];
+        assert!(review.is_diff_reviewed(file.content_hash));
+        assert!(review.reviewed_diff_hunks.is_empty());
     }
 
     #[test]
@@ -1570,6 +1693,7 @@ mod tests {
                 reviewed_hunks: BTreeSet::new(),
                 content_hash: None,
                 reviewed_diffs: BTreeSet::new(),
+                reviewed_diff_hunks: BTreeMap::new(),
             },
         );
 
