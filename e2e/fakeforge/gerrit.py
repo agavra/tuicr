@@ -64,7 +64,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 self._reply(404, b"no")
                 return
             body = (")]}'\n" + open(os.path.join(d, f)).read()).encode()
-        except Exception:  # noqa: BLE001 - a crash of the fake must fail the scenario, not look like a 500 from Gerrit
+        except Exception:  # a crash of the fake must fail the scenario, not look like a 500 from Gerrit
             record("GET", p, None, "UNEXPECTED: fake crashed: " + traceback.format_exc().replace("\n", " | "))
             self._reply(500, b"fake crashed")
             return

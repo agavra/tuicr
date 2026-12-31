@@ -14,7 +14,7 @@ def main(s: Scenario) -> None:
         assert grep(MATCH, tui.cursor_row()), f"the cursor is not on a match: {tui.cursor_row()!r}"
 
     tui.keys("/").type(MATCH).keys("Enter")
-    tui.wait_for(r"\[1/[0-9]+\]").expect(r"\[1/3\]")
+    tui.wait_for(r"\[1/3\]")
     on_match()
     first = tui.cursor_row()
     tui.keys("n").wait_for(r"\[2/3\]")

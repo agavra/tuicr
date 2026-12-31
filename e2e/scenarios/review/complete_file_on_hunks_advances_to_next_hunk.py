@@ -6,12 +6,11 @@ from e2e import Scenario, because, repos, scenario
 
 @scenario
 def main(s: Scenario) -> None:
-    repo = repos.git_repo(s.dir / "repo")
     repos.write(
         s.dir / "config" / "tuicr" / "config.toml",
         "complete_file_on_hunks = true\nadvance_on_reviewed = true\nshow_reviewed = false\n",
     )
-    tui = s.start("-r", "HEAD~2..HEAD", cwd=repo, keep=True).wait_for("Files · 0/8").keys("Escape")
+    tui = s.diff(keep=True)
     tui.keys("g").wait_for(r"┌ README\.md ─")
     tui.cursor_on("second line")
     # data.bin comes next but is binary, so the next hunk is gone.txt's

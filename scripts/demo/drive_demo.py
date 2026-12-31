@@ -3,7 +3,7 @@
 
 This script is intended to run under asciinema. It launches tuicr in the
 generated fixture repository, sends the demo keystrokes with readable pacing,
-then proves `:clip` by printing a short `pbpaste` preview.
+then proves `:clip` by pasting the Markdown it copied into `claude`.
 """
 
 from __future__ import annotations
@@ -49,13 +49,6 @@ class OutputCapture:
     def text(self) -> str:
         return "".join(self.parts)
 
-    def find_after_last_expect(self, needle: str) -> int:
-        idx = self.text().find(needle, self.expect_pos)
-        return idx
-
-    def advance_past(self, idx: int, needle_len: int) -> None:
-        self.expect_pos = idx + needle_len
-
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -87,18 +80,6 @@ def pretype(capture: OutputCapture, command: str, delay: float) -> None:
     capture.write("\r\n")
     capture.flush()
     time.sleep(0.18)
-
-
-def drain_output(child: pexpect.spawn) -> None:
-    # pexpect only mirrors child output to logfile_read during read calls.
-    # Without a drain after each send, tuicr's redraws accumulate in the PTY
-    # buffer and get mirrored in a burst at the next expect(), which collapses
-    # all per-keystroke frames into a single moment in the asciinema cast.
-    try:
-        while True:
-            child.read_nonblocking(size=16384, timeout=0)
-    except pexpect.TIMEOUT, pexpect.EOF:
-        pass
 
 
 def sleep_and_drain(child: pexpect.spawn, delay: float) -> None:
@@ -140,32 +121,16 @@ def send_unbracketed_paste(child: pexpect.spawn, text: str) -> None:
             sleep_and_drain(child, 0.04)
 
 
-def expect(
-    child: pexpect.spawn,
-    pattern: str,
-    capture: OutputCapture | None = None,
-    timeout: int = 20,
-) -> None:
+def expect(child: pexpect.spawn, pattern: str, capture: OutputCapture, timeout: int = 20) -> None:
     # sleep_and_drain pulls bytes off pexpect's internal buffer so they show up
     # in the asciinema cast at the right time, which means child.expect() can
-    # no longer see them. Search the mirrored capture first; only fall back to
-    # child.expect() when the pattern hasn't arrived yet.
-    if capture is not None:
-        idx = capture.find_after_last_expect(pattern)
-        if idx >= 0:
-            capture.advance_past(idx, len(pattern))
-            return
+    # no longer see them. Search the mirrored capture instead.
     deadline = time.time() + timeout
-    while True:
-        sleep_and_drain(child, 0.05)
-        if capture is not None:
-            idx = capture.find_after_last_expect(pattern)
-            if idx >= 0:
-                capture.advance_past(idx, len(pattern))
-                return
+    while (idx := capture.text().find(pattern, capture.expect_pos)) < 0:
         if time.time() >= deadline:
-            tail = capture.text()[-2000:] if capture is not None else ""
-            raise SystemExit(f"error: timed out waiting for {pattern!r}\n\nrecent output:\n{tail}")
+            raise SystemExit(f"error: timed out waiting for {pattern!r}\n\nrecent output:\n{capture.text()[-2000:]}")
+        sleep_and_drain(child, 0.05)
+    capture.expect_pos = idx + len(pattern)
 
 
 def add_line_comment(
@@ -186,16 +151,9 @@ def add_line_comment(
 
 
 def read_pasteboard() -> str:
-    try:
-        result = subprocess.run(
-            ["pbpaste"],
-            check=True,
-            text=True,
-            capture_output=True,
-        )
-    except FileNotFoundError, subprocess.CalledProcessError:
-        return ""
-    return result.stdout
+    with contextlib.suppress(FileNotFoundError, subprocess.CalledProcessError):
+        return subprocess.run(["pbpaste"], check=True, text=True, capture_output=True).stdout
+    return ""
 
 
 def expected_comments_missing(content: str) -> list[str]:
@@ -204,17 +162,10 @@ def expected_comments_missing(content: str) -> list[str]:
 
 
 def copy_to_pasteboard(content: str) -> bool:
-    try:
-        subprocess.run(
-            ["pbcopy"],
-            check=True,
-            text=True,
-            input=content,
-            capture_output=True,
-        )
-    except FileNotFoundError, subprocess.CalledProcessError:
-        return False
-    return True
+    with contextlib.suppress(FileNotFoundError, subprocess.CalledProcessError):
+        subprocess.run(["pbcopy"], check=True, text=True, input=content, capture_output=True)
+        return True
+    return False
 
 
 def decode_latest_osc52(output: str) -> str | None:
@@ -259,7 +210,7 @@ def run_claude_paste(
     cols: int,
     rows: int,
 ) -> None:
-    """Spawn `claude --bare`, paste the markdown via bracketed paste, exit."""
+    """Spawn `claude --bare`, paste the markdown without bracketed-paste markers, then kill it."""
     claude_bin = shutil.which("claude")
     if claude_bin is None:
         capture.write("\r\n[claude not found on PATH]\r\n")
@@ -313,6 +264,10 @@ def main() -> int:
     env.pop("NO_COLOR", None)
     env.setdefault("CLICOLOR_FORCE", "1")
     env.setdefault("FORCE_COLOR", "1")
+
+    # The comment texts are constants: empty the pasteboard so an earlier recording's copy cannot pass for this one's.
+    if not copy_to_pasteboard(""):
+        raise SystemExit("error: could not clear the pasteboard with pbcopy")
 
     capture = OutputCapture(sys.stdout)
     pretype(capture, "tuicr", args.typing_delay)

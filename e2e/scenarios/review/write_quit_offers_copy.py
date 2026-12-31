@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # `:wq` saves the session and asks whether to copy the review; `n` quits without copying, `y` copies it then quits.
-from e2e import Scenario, repos, scenario
+from e2e import Scenario, flows, repos, scenario
 
 
 @scenario
@@ -14,7 +14,9 @@ def main(s: Scenario) -> None:
         tui.wait_for("Files · 0/8").keys("Escape")
         tui.cursor_on("4 ▌ second line")
         tui.comment(f"note for {answer}")  # autosaved
-        tui.keys("r").wait_for("Files · 1/8")  # the unsaved part :wq has to write
+        with flows.read_only_store(s, name):  # the mark's autosave fails, so :wq has to write it
+            tui.keys("r").wait_for("Reviewed mark not saved")
+        assert not s.session_reviewed("README.md", name), "the mark was saved before :wq"
         tui.cmd("wq")
         tui.wait_for(r"Copy review to clipboard\?")
         assert tui.alive(), ":wq quit before the prompt was answered"

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # <leader>p file picker: Ctrl-w deletes a word in the / filter draft (#1089).
-# Ctrl-w/Alt-Backspace delete the previous word; Esc closes without moving.
+# Ctrl-w deletes the previous word; Esc cancels the draft, a second Esc closes the picker.
 from e2e import Scenario, scenario
 
 
 @scenario
 def main(s: Scenario) -> None:
-    """Ctrl-w deletes the previous word in the file-picker filter draft."""
     tui = s.diff()
     tui.keys(";p").wait_for(r"Go to File \(8/8\)")
     tui.keys("/").type("src main.rs")

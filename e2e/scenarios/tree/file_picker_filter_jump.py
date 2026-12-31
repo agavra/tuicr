@@ -6,8 +6,6 @@ from e2e import Scenario, scenario
 
 @scenario
 def main(s: Scenario) -> None:
-    """Fuzzy `/` filter ranks partial matches best-first; Enter jumps to the top match;
-    Esc closes the picker without moving the diff selection."""
     tui = s.diff()
     tui.keys(";p").wait_for(r"Go to File \(8/8\)")
     # "tb" is not a substring of tabs.txt (tabs has ta/ab/bs, not tb), but fuzzy

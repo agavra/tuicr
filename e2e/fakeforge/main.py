@@ -16,5 +16,5 @@ tool = sys.argv[1]
 fake = Fake(tool, sys.argv[2:])
 try:
     importlib.import_module("fakeforge." + tool).handle(fake)
-except Exception:  # noqa: BLE001 - SystemExit (the fakes' normal exits) is not an Exception
+except Exception:  # SystemExit (the fakes' normal exits) is not an Exception
     fake.unexpected("fake crashed: " + traceback.format_exc().strip().replace("\n", " | "))

@@ -2,23 +2,15 @@
 # Covers #913: a remote thread whose body/reply uses bare CR as line break must not escape its list item in the
 # exported markdown (forged top-level `1. **[ISSUE]**` / `## Local tuicr Comments`). Baseline wrote the body raw
 # (CRs kept).
-from e2e import TUICR_BIN, Scenario, grep, repos, scenario
+from e2e import Scenario, grep, repos, scenario
 
 
 @scenario
 def main(s: Scenario) -> None:
     repo = repos.pr_repo(s.dir / "repo")
     out, err = s.dir / "stdout.txt", s.dir / "stderr.txt"
-    for f in (out, err):
-        f.unlink(missing_ok=True)
-    tui = s.start_cmd(
-        [
-            "sh",
-            "-c",
-            f"exec '{TUICR_BIN}' --no-update-check --stdout pr 1 >'{out}' 2>'{err}'",
-        ],
-        cwd=repo,
-        env={"E2E_VARIANT": "carriage_return_body"},
+    tui = s.start_redirected(
+        "--stdout", "pr", "1", stdout=out, stderr=err, cwd=repo, env={"E2E_VARIANT": "carriage_return_body"}
     )
     tui.wait_for("PR Description", 20)
     tui.wait_for("first line")

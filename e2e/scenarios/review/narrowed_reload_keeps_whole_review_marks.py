@@ -2,28 +2,13 @@
 # #1028 (part of #247): `:e` while narrowed to one commit is a reload of that partial view. It must not
 # promote a mark made on the commit's diff into the whole-review `reviewed` flag (which the exit
 # summary and `tuicr review list` count), nor lose a whole-range mark made before narrowing.
-from pathlib import Path
-
 from e2e import Scenario, repos, scenario
-
-
-def three_commit_repo(path: Path) -> Path:
-    r = repos.fresh(path)
-    repos.run(r, "git", "init", "-q", "-b", "main", str(r))
-    repos.write(r / "a.txt", "one\n")
-    repos.git(r, "add", "-A")
-    repos.git(r, "commit", "-qm", "c1")
-    repos.write(r / "a.txt", "one\ntwo\n")
-    repos.git(r, "commit", "-qam", "c2")
-    repos.write(r / "a.txt", "one\ntwo\nthree\n")
-    repos.git(r, "commit", "-qam", "c3")
-    return r
 
 
 @scenario
 def main(s: Scenario) -> None:
     # A mark made on one commit stays scoped to that commit after a narrowed reload.
-    r = three_commit_repo(s.dir / "repo")
+    r = repos.three_commit_repo(s.dir / "repo")
     tui = s.start("-r", "HEAD~2..HEAD", cwd=r)
     tui.wait_for("Files · 0/1").keys("Escape")
     tui.keys(")").wait_for(r"Commit Message \(").settle()  # c2 alone
@@ -36,7 +21,7 @@ def main(s: Scenario) -> None:
     assert not fr["reviewed"], f"narrowed mark became the whole-review reviewed flag: {fr}"
 
     # A whole-range mark survives a narrowed reload and counts again after widening.
-    r = three_commit_repo(s.dir / "repo_reverse")
+    r = repos.three_commit_repo(s.dir / "repo_reverse")
     name = f"{s.name}_reverse"
     tui = s.start("-r", "HEAD~2..HEAD", cwd=r, name=name)
     tui.wait_for("Files · 0/1").keys("Escape")

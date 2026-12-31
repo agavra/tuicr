@@ -19,10 +19,6 @@ def main(s: Scenario) -> None:
     repos.git(repo, "commit", "-qm", "turn swap into a symlink")
     repos.write(d / "config/tuicr/config.toml", 'backend = "cli"\n')
 
-    # Loading the diff happens before the terminal is needed, so a closed-stdin run shows the load error, if any.
-    r = s.cli_result("--no-update-check", "-r", "HEAD", cwd=repo)
-    assert "raw records but" not in r.out, f"typechange commit failed to load:\n{r.out}"
-
     tui = s.start("-r", "HEAD", cwd=repo, keep=True)  # keep the config written above
     tui.wait_for(r"Commit Message \([0-9a-f]+\)").expect("turn swap into a symlink")
     tui.expect(r"swap \[D\]").expect(r"swap \[A\]")

@@ -5,7 +5,7 @@
 # FAIL with E2E_REQUIRE_HG=1).
 import re
 
-from e2e import TUICR_BIN, Scenario, grep, repos, scenario
+from e2e import Scenario, grep, repos, scenario
 
 
 @scenario
@@ -21,16 +21,7 @@ def main(s: Scenario) -> None:
     repos.write(repo / "a.txt", "a_new\n")
     repos.write(repo / "z.txt", "z_new\n")
     out, err = d / "stdout.txt", d / "stderr.txt"
-    out.unlink(missing_ok=True)
-    err.unlink(missing_ok=True)
-    tui = s.start_cmd(
-        [
-            "sh",
-            "-c",
-            f"exec '{TUICR_BIN}' --no-update-check --stdout >'{out}' 2>'{err}'",
-        ],
-        cwd=repo,
-    )
+    tui = s.start_redirected("--stdout", stdout=out, stderr=err, cwd=repo)
     tui.wait_for("Unstaged changes").keys("Enter")
     tui.wait_for("Files · 0/2").keys("Escape").cursor_on("1 ▌ z_new")
     tui.comment("hg exported note")

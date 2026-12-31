@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# win-line-counts: a stalled blob read must leave the PR interactive, and a
+# Covers #1130: a stalled blob read must leave the PR interactive, and a
 # same-head reload must reuse the completed counts.
 from e2e.core import E2E_DIR
 
@@ -24,6 +24,9 @@ def main(s: Scenario) -> None:
     tui.wait_forge_log("RELEASED blob line counts", notes=True)
     tui.wait_for(r"expand \(2 lines\)")
     tui.cmd("e").wait_for("Reloaded PR", 10)
+    # the gap is there in the reloaded view: had the reload dropped the counts, this waits for the worker's refetch,
+    # which the count below then sees
+    tui.wait_for(r"expand \(2 lines\)").settle()
     assert tui.forge_count(r"object\(expression") == 1, "same-head reload repeated the blob batch"
     tui.forge_reject(r":src/greet\.rs|/contents/src/greet\.rs")
     tui.quit()

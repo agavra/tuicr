@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# win-line-counts: narrowing to an amended jj change refreshes the EOF line count.
+# Covers #1130: narrowing to an amended jj change refreshes the EOF line count.
 from e2e import Scenario, repos, scenario
 
 

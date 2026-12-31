@@ -6,15 +6,7 @@ from e2e import Scenario, repos, scenario
 
 @scenario
 def main(s: Scenario) -> None:
-    r = repos.fresh(s.dir / "repo")
-    repos.run(r, "git", "init", "-q", "-b", "main", str(r))
-    repos.write(r / "a.txt", "one\n")
-    repos.git(r, "add", "-A")
-    repos.git(r, "commit", "-qm", "c1")
-    repos.write(r / "a.txt", "one\ntwo\n")
-    repos.git(r, "commit", "-qam", "c2")
-    repos.write(r / "a.txt", "one\ntwo\nthree\n")
-    repos.git(r, "commit", "-qam", "c3")
+    r = repos.three_commit_repo(s.dir / "repo")
     tui = s.start("-r", "HEAD~2..HEAD", cwd=r)
     tui.wait_for("Files · 0/1").keys("Escape")
     tui.keys(")").wait_for(r"Commit Message \(").settle()

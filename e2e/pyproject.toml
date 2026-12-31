@@ -7,6 +7,10 @@
 target-version = "py314"
 line-length = 120
 
+# scripts/demo runs under the recorder's Python, which can be 3.11.
+[tool.ruff.per-file-target-version]
+"drive_demo.py" = "py311"
+
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "ANN"]
 ignore = [

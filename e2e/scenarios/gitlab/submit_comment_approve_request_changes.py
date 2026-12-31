@@ -10,7 +10,7 @@ from e2e import Scenario, pr_comment, scenario
 def main(s: Scenario) -> None:
     tui = s.forge_open("https://gitlab.com/octo/demo.git")
     pr_comment(tui, "inline gl note")
-    tui.keys(";c").wait_for("COMMENT").keys("gl overall").keys("Enter").wait_for("gl overall")
+    tui.comment("gl overall", key=";c")
     tui.cmd("submit comment").wait_for("Submit review to GitLab").expect("Event: Comment").keys("y")
     tui.wait_for("Submitted GitLab review")
     calls = tui.forge_posts("glab")

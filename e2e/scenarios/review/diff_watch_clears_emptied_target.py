@@ -12,7 +12,7 @@ def main(s: Scenario) -> None:
     repos.git(repo, "commit", "-qm", "commit staged target")
     tui.wait_for("No staged changes", 15).wait_gone("staged addition")
     tui.cmd("commits").wait_for(r"Staged changes.*\(no changes\)")
-    tui.keys("j", "Enter").wait_for("No staged changes")
+    tui.keys("j", "Enter").wait_gone(r"Staged changes.*\(no changes\)")  # the selector closed
     repos.write(repo / "staged.txt", "replacement staged line\n")
     repos.git(repo, "add", "staged.txt")
     tui.wait_for("replacement staged line", 15)

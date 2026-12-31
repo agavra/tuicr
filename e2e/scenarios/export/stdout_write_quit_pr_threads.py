@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Regression related to #1006: --stdout :wq exports unresolved PR threads even without local drafts.
-from e2e import TUICR_BIN, Scenario, repos, scenario
+from e2e import Scenario, repos, scenario
 
 
 @scenario
@@ -8,12 +8,7 @@ def main(s: Scenario) -> None:
     repo = repos.pr_repo(s.dir / "repo")
     for variant, name in (("default", "empty"), ("threads_and_commits", "threads")):
         out = s.dir / f"{name}.txt"
-        tui = s.start_cmd(
-            ["sh", "-c", f"exec '{TUICR_BIN}' --no-update-check --stdout pr 1 >'{out}'"],
-            cwd=repo,
-            name=name,
-            env={"E2E_VARIANT": variant},
-        )
+        tui = s.start_redirected("--stdout", "pr", "1", stdout=out, cwd=repo, name=name, env={"E2E_VARIANT": variant})
         tui.wait_for("PR Description", 20)
         if variant == "threads_and_commits":
             tui.wait_for("remote open thread")

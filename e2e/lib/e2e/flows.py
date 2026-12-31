@@ -1,11 +1,13 @@
-"""Shared flows: open a review, a fake clipboard and URL opener, a minimal PATH."""
+"""Shared flows: open a review, a read-only session store, a fake clipboard and URL opener, a minimal PATH."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
 import stat
+from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +31,26 @@ def open_review(s: Scenario, *args: str, **start_kw: Any) -> Tui:
 def diff(s: Scenario, **start_kw: Any) -> Tui:
     """Open the 2-commit range and move focus from the commit selector to the diff."""
     return open_review(s, **start_kw).wait_for("Files · 0/8").keys("Escape")
+
+
+@contextlib.contextmanager
+def read_only_store(s: Scenario, name: str | None = None) -> Generator[None]:
+    """The TUI's saved-session directories are read-only inside the block, so every save fails: a change made there
+    stays unsaved until something saves again after the block. A session must have been saved already. SKIPs as root,
+    which ignores directory permissions."""
+    if os.getuid() == 0:
+        s.skip("root ignores directory permissions")
+    files = s.session_files(name)
+    assert files, "no saved session yet: there is no store to make read-only"
+    dirs = {d for f in files for d in (f.parent, f.parent.parent)}
+    modes = {d: d.stat().st_mode for d in dirs}
+    try:
+        for d, mode in modes.items():
+            d.chmod(mode & ~0o222)
+        yield
+    finally:
+        for d, mode in modes.items():
+            d.chmod(mode)
 
 
 class FakeClipboard:

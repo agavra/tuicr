@@ -74,13 +74,12 @@ def handle(f: Fake) -> None:
         f.out("[]")
     if rest == "merge_requests/1/approvals":
         f.serve("mr_approvals.json")
-    if rest == "merge_requests/1/discussions":
+    if rest == "merge_requests/1/discussions" and method == "GET":
         disc = os.environ.get("E2E_GL_DISCUSSIONS")
         f.out(open(disc).read() if disc and first_page else "[]")
     if method == "POST" and rest in ("merge_requests/1/notes", "merge_requests/1/discussions"):
-        f.out(
-            {"id": "9f" * 10 if rest.endswith("discussions") else 7}
-        )  # published review pieces: logged, not served back
+        # published review pieces: logged, not served back
+        f.out({"id": "9f" * 10 if rest.endswith("discussions") else 7})
     if method == "POST" and rest == "merge_requests/1/approve":
         f.out({})
     if rest == "merge_requests/1/draft_notes":

@@ -3,6 +3,7 @@
 # caller's block, passing the block ID as the session (`-s`). Runs against a fake rex and tuicr; needs jq.
 from __future__ import annotations
 
+import shlex
 import shutil
 import subprocess
 
@@ -18,7 +19,10 @@ def main(s: Scenario) -> None:
     bindir = s.dir / "bin"
     bindir.mkdir()
     calls = s.dir / "rex.args"
-    repos.write(bindir / "rex", f'#!/bin/sh\nprintf \'%s\\n\' "$@" >{calls}\necho \'{{"block":"block:new"}}\'\n')
+    repos.write(
+        bindir / "rex",
+        f'#!/bin/sh\nprintf \'%s\\n\' "$@" >{shlex.quote(str(calls))}\necho \'{{"block":"block:new"}}\'\n',
+    )
     repos.write(bindir / "tuicr", "#!/bin/sh\n")
     for fake in ("rex", "tuicr"):
         (bindir / fake).chmod(0o755)

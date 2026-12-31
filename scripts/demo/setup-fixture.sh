@@ -301,94 +301,22 @@ store_text = store_text.replace(
 store_path.write_text(store_text)
 
 path = Path("src/auth.rs")
-old = path.read_text()
-new = """//! Authentication helpers used by the tuicr-demo crate.
-//!
-//! This module models a tiny session store so review demos have a realistic
-//! diff to look at. None of the cryptography is real.
-
-use std::time::Duration;
-
-/// Configuration for token issuance and refresh behavior.
-///
-/// Defaults favor aggressive expiry so flaky upstreams roll over fast.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionConfig {
-    /// Identifier embedded in every token this issuer produces.
-    pub issuer: String,
-    /// How long a freshly minted token remains valid.
-    pub token_ttl: Duration,
-    /// Window before expiry where proactive refresh kicks in.
-    pub refresh_skew: Duration,
-    /// Cap on consecutive refresh failures before forcing reauth.
-    pub max_refresh_attempts: u32,
-}
-
-impl Default for SessionConfig {
-    fn default() -> Self {
-        Self {
-            issuer: "tuicr-demo".to_string(),
-            token_ttl: Duration::from_secs(15),
-            refresh_skew: Duration::from_secs(5),
-            max_refresh_attempts: 3,
-        }
-    }
-}
-
-/// Effective lifetime of a token before refresh is required.
-pub fn token_expires_after(config: &SessionConfig) -> Duration {
-    config.token_ttl.saturating_sub(config.refresh_skew)
-}
-
-/// Tracks a single client's session state in memory.
-#[derive(Debug, Clone)]
-pub struct Session {
-    pub config: SessionConfig,
-    pub failed_attempts: u32,
-}
-
-impl Session {
-    pub fn new(config: SessionConfig) -> Self {
-        Self {
-            config,
-            failed_attempts: 0,
-        }
-    }
-
-    pub fn record_failure(&mut self) {
-        self.failed_attempts = self.failed_attempts.saturating_add(1);
-    }
-
-    pub fn reset_failures(&mut self) {
-        self.failed_attempts = 0;
-    }
-
-    pub fn is_locked_out(&self) -> bool {
-        self.failed_attempts >= self.config.max_refresh_attempts
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn token_expiry_leaves_refresh_skew() {
-        let config = SessionConfig::default();
-        assert_eq!(token_expires_after(&config), Duration::from_secs(10));
-    }
-
-    #[test]
-    fn lockout_after_max_attempts() {
-        let mut session = Session::new(SessionConfig::default());
-        for _ in 0..3 {
-            session.record_failure();
-        }
-        assert!(session.is_locked_out());
-    }
-}
-"""
-path.write_text(new)
+text = path.read_text()
+for old, new in (
+    (
+        "/// Configuration for token issuance and refresh behavior.\n",
+        "/// Configuration for token issuance and refresh behavior.\n///\n"
+        "/// Defaults favor aggressive expiry so flaky upstreams roll over fast.\n",
+    ),
+    ("token_ttl: Duration::from_secs(3_600),", "token_ttl: Duration::from_secs(15),"),
+    ("refresh_skew: Duration::from_secs(30),", "refresh_skew: Duration::from_secs(5),"),
+    ("max_refresh_attempts: 5,", "max_refresh_attempts: 3,"),
+    ("Duration::from_secs(3_570)", "Duration::from_secs(10)"),
+    ("for _ in 0..5 {", "for _ in 0..3 {"),
+):
+    assert old in text, old
+    text = text.replace(old, new)
+path.write_text(text)
 PY
 
 git add src/auth.rs src/retry/policy.rs src/session/store.rs
@@ -434,8 +362,8 @@ extra_tests = """
     }
 """
 text = text.rstrip()
-if text.endswith("}"):
-    text = text[:-1].rstrip() + extra_tests + "}\n"
+assert text.endswith("}"), "src/auth.rs must end with its test module"
+text = text[:-1].rstrip() + extra_tests + "}\n"
 path.write_text(text)
 PY
 

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import os
 import subprocess
 from pathlib import Path
 
@@ -15,14 +14,6 @@ def main(s: Scenario) -> None:
     diff = subprocess.check_output(["git", "diff"], cwd=repo, text=True)
     target.write_text(original, encoding="utf-8")
 
-    tuicr_bin = os.environ.get(
-        "TUICR_BIN",
-        str(Path(__file__).resolve().parents[3] / "target/release/tuicr"),
-    )
-    tui = s.start_cmd(
-        ["sh", "-c", 'printf \'%s\' "$TUICR_STDIN_DIFF" | "$1" --no-update-check --stdin', "_", tuicr_bin],
-        cwd=repo,
-        env={"TUICR_STDIN_DIFF": diff},
-    )
+    tui = s.start_stdin(diff, cwd=repo)
     tui.wait_for(r"piped diff").wait_for(r"Files · 0/1").wait_for(r"README\.md").wait_for(r"7 ▌ // piped via --stdin")
     tui.quit()

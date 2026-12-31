@@ -63,7 +63,8 @@ e2e/
                         cursor_on, comment/cmd/save/quit, fake-forge call log readers
     waits.py            wait_file, wait_grep, wait_cmd (state outside the screen)
     repos.py            fixture repositories (git_repo, git_merge_base, pr_repo, wide_repo, long_file_repo, hg_repo, jj_repo, use_hg/use_jj)
-    flows.py            open_review/diff, FakeClipboard (recording pbcopy/xclip/wl-copy), FakeOpener (recording
+    sgr.py              cell colours of a captured screen
+    flows.py            open_review/diff, read_only_store, FakeClipboard (recording pbcopy/xclip/wl-copy), FakeOpener (recording
                         open/xdg-open), minimal_path
     forge.py            pr_open/forge_open, pr_comment, gerrit_open (REST server), pr_editor_snapshot
     ttyrelay.py         a pty between the pane and tuicr that logs how each synchronized frame arrives (argv, frames)
@@ -114,6 +115,8 @@ the `Tui`, so steps chain: `tui.cmd("theme").wait_for("Switch Theme").keys("Ente
 `s.start(*tuicr_args, cwd=, env=, keep=, name=, cols=, rows=)` (tuicr with `--no-update-check` in a tmux pane; `cwd`
 defaults to `<scratch>/work`; `env` is a **dict** of extra child variables; `keep=True` keeps home/data so a restart sees
 saved sessions; `name=` starts a second TUI), `s.start_cmd(argv, ...)` (any command, same environment),
+`s.start_redirected(*args, stdout=, stderr=, ...)` (`start` with output redirected to files), `s.start_stdin(diff, cwd=)`
+(`--stdin` with the diff piped in),
 `s.cli(*args, input=, env=, path=, cwd=, check=True)` (non-interactive tuicr, returns stdout, fails on a non-zero exit),
 `s.cli_result(*args, cwd=)` (`.rc`, `.out` = stdout+stderr, never fails), `s.session()` (the one saved session, parsed JSON),
 `s.session_comments()` (every comment text in it), `s.session_reviewed(path)` (a file's `reviewed` flag),
@@ -125,12 +128,15 @@ the TUIs stop; never install signal or atexit handlers), `s.allow_unexpected_for
 Fixtures: `s.diff()` / `s.open(*args)` (git fixture, tuicr started), `s.pr_open(variant)` / `s.forge_open(url, variant)`
 (PR #1 through the fake `gh`/`glab`/`tea`/`bkt`, picked by the origin URL; `env=` for the fake), `e2e.pr_comment(tui, text)`,
 `s.gerrit_open("root"|"threads", host=, project=, target=)` / `s.gerrit_stop()`, `e2e.forge.pr_editor_snapshot(s)`,
+`e2e.forge.reload_merged_under_confirm(...)`, `e2e.forge.gerrit_wait_open(s, tui)`,
+`e2e.flows.read_only_store(s)` (a block in which every session save fails), `e2e.sgr.cells(row)` / `.plain(row)` /
+`.fg_colours(screen, text)` (cell colours of `screen(colors=True)`),
 `s.fake_clipboard()` (create it before starting; `.text()` waits for what was copied, `.copied` says whether anything was),
 `s.fake_opener()` (a recording `open`/`xdg-open`; create it before starting; `.urls(n)` waits for n opened URLs),
 `e2e.flows.GitCalls(s)` (a recording `git` first on the child's PATH; `.calls(name)`, `.cli_backend(name)` proves `backend = "cli"` took effect; create it before starting),
 `s.minimal_path(dir, "git")` (a PATH holding only those tools; pass as `path=` to `s.cli`), `s.use_hg()` / `s.use_jj()`
 (SKIP without the real tool, FAIL with `E2E_REQUIRE_HG=1`/`E2E_REQUIRE_JJ=1`), and in `e2e.repos`: `git_repo`,
-`empty_repo` (empty git repo on main), `git_merge_base` (`.repo .base .main .topic`), `pr_repo`, `wide_repo`, `long_file_repo`, `hg_repo`, `jj_repo`, `git(repo, *args)`,
+`empty_repo` (empty git repo on main), `three_commit_repo` (a.txt grown over c1..c3), `git_merge_base` (`.repo .base .main .topic`), `pr_repo`, `wide_repo`, `long_file_repo`, `hg_repo`, `jj_repo`, `git(repo, *args)`,
 `run(cwd, *argv)`, `write(path, text_or_bytes)`. `e2e.ttyrelay.argv(log, *cmd)` wraps a command for `s.start_cmd` in a
 pty of its own and logs each synchronized frame it draws; `e2e.ttyrelay.frames(log)` reads back `{"bytes", "reads"}` per
 frame. `da1_only=True` answers the startup keyboard probe as tmux does, and `e2e.ttyrelay.controls(log)` reads back the
@@ -146,12 +152,12 @@ editor closed back to `^ NORMAL ` with no status-line error and `text` is in the
 `forge_mark()`, `forge_calls(where=, since=, notes=)`, `forge_count(regex)`, `forge_expect` / `forge_reject`,
 `wait_forge_log(regex, timeout, count=1)`, `posts()` (review POSTs of the fake `gh`), `forge_posts(tool)`,
 `mutations(tool)`. Timeouts default to `E2E_TIMEOUT` (10 s). Module functions: `wait_file(path)`, `wait_grep(path, regex)`,
-`wait_cmd(timeout, argv_or_callable)`, `grep(regex, text)`, `because(message)` (context manager: a failing wait inside reports your message plus the evidence), `must_fail(fn, message, exc)` (harness self-tests).
+`wait_cmd(timeout, callable)`, `grep(regex, text)`, `because(message)` (context manager: a failing wait inside reports your message plus the evidence), `must_fail(fn, message, exc)` (harness self-tests).
 
 Rules that keep scenarios reliable:
 
 * **Wait for the effect, never `sleep`.** After keys that start something asynchronous wait for the text it
-  produces (`wait_for`/`wait_gone`), a file (`wait_file`, `wait_grep`), a command (`wait_cmd`), a fake-forge call
+  produces (`wait_for`/`wait_gone`), a file (`wait_file`, `wait_grep`), a condition (`wait_cmd`), a fake-forge call
   (`wait_forge_log`) or process exit (`wait_exit(timeout, status)`). For "the UI finished redrawing" with nothing
   specific to look for use `settle()` (screen unchanged for 0.25 s). `save()` runs `:w` and waits for `Saved to`.
 * **Wait first, then assert absence.** `reject` only proves something is absent *now*; put a positive barrier

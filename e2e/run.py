@@ -7,7 +7,8 @@
 A filter is a substring of `<area>/<behaviour>` (e.g. `pr/submit`, `tree/`, `theme/picker_preview_revert_keep`);
 no filter runs everything. Results: PASS, FAIL (includes timeouts), SKIP (scenario exit 77, e.g. no Mercurial),
 and QPASS/QFAIL for quarantined scenarios (a module-level `QUARANTINE = "<reason>"`: run and reported, never gating).
-A quarantine only covers a failing body: a quarantined scenario that skips is a SKIP and one that times out a FAIL.
+A quarantine only covers a failing body: a quarantined scenario that skips is a SKIP, and one that times out or ends
+without ever running through @scenario (import error, early exit) a FAIL.
 A scenario proves it ran by printing the `E2E-RAN` line scenario() ends with; exit 0 without it is a FAIL (a script
 that never reached @scenario, or exited early).
 Exit 0 only if at least one scenario ran, none FAILed, and (with E2E_REQUIRE_SKIPS_ZERO=1) none was skipped.
@@ -107,12 +108,15 @@ def run_scenario(
             start_new_session=True,
             env=dict(os.environ, E2E_SCENARIO=str(script), E2E_SOCKET=scenario_socket),
         )
-        with procs_lock:
-            active_procs.add(proc)
 
         def kill_group(sig: int = signal.SIGKILL) -> None:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, sig)
+
+        with procs_lock:
+            active_procs.add(proc)
+            if stop_event.is_set():  # interrupted between the check above and here: stop_workers() did not see it
+                kill_group()
 
         try:
             rc = proc.wait(timeout)
@@ -148,7 +152,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def resolve_jobs(cli_jobs: int | None) -> int | None:
+def resolve_jobs(cli_jobs: int | None) -> int:
     if cli_jobs is not None:
         return cli_jobs
     env_jobs = os.environ.get("E2E_JOBS", "").strip()
@@ -163,7 +167,7 @@ def resolve_jobs(cli_jobs: int | None) -> int | None:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     jobs = resolve_jobs(args.jobs)
-    if jobs is None or jobs < 1:
+    if jobs < 1:
         print("e2e: --jobs / E2E_JOBS must be a positive integer", file=sys.stderr)
         return 2
     if args.sample is not None and args.sample < 1:
@@ -205,7 +209,7 @@ def main(argv: list[str]) -> int:
     if own_root:
         os.environ["E2E_ROOT"] = tempfile.mkdtemp(prefix="tuicr-e2e.", dir=os.environ.get("TMPDIR", "/tmp"))
     root = Path(os.environ["E2E_ROOT"])
-    # empty counts as unset, as in run.sh
+    # empty counts as unset
     socket = os.environ["E2E_SOCKET"] = (
         os.environ.get("E2E_SOCKET") or f"{cfg.get('socket_prefix', 'tuicr-e2e')}-{os.getpid()}"
     )
@@ -231,6 +235,14 @@ def main(argv: list[str]) -> int:
             for child in root.iterdir():
                 if child.name != "out":
                     shutil.rmtree(child, ignore_errors=True)
+
+    def stop_workers() -> None:
+        """Keep queued scenarios from starting and kill the running ones."""
+        stop_event.set()
+        with procs_lock:
+            for proc in list(active_procs):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
 
     def write_results() -> None:
         ordered = sorted(results, key=lambda r: str(r["name"]))
@@ -267,13 +279,13 @@ def main(argv: list[str]) -> int:
             res = "SKIP"
             reason = next((ln for ln in text.splitlines() if ln.startswith("SKIP")), "")
             line = f"SKIP {name}  {reason}{q}"
-        elif quarantine is not None and rc != 124:
+        elif quarantine is not None and ran and rc != 124:
             res = "QPASS" if rc == 0 else "QFAIL"
             line = f"{res} {name} ({secs}s){q}"
         elif rc == 0:
             res = "PASS"
             line = f"PASS {name} ({secs}s)"
-        else:  # a quarantined scenario that times out fails too: a hang is not the failure it was quarantined for
+        else:  # quarantined too: a hang or a script that never ran is not the failure it was quarantined for
             res = "FAIL"
             line = f"FAIL {name} ({secs}s, rc={rc})  log: {log}{q}"
         with state_lock:
@@ -293,16 +305,16 @@ def main(argv: list[str]) -> int:
                 execute_one(idx, name)
         else:
             with concurrent.futures.ThreadPoolExecutor(max_workers=effective_jobs) as pool:
-                futures = [pool.submit(execute_one, idx, name) for idx, name in enumerate(selected)]
-                for fut in concurrent.futures.as_completed(futures):
-                    fut.result()
+                try:
+                    futures = [pool.submit(execute_one, idx, name) for idx, name in enumerate(selected)]
+                    for fut in concurrent.futures.as_completed(futures):
+                        fut.result()
+                except BaseException:  # leaving the `with` joins the pool, so stop the workers first
+                    stop_workers()
+                    raise
     except KeyboardInterrupt:
-        stop_event.set()
+        stop_workers()
         print("\ne2e: interrupted")
-        with procs_lock:
-            for proc in list(active_procs):
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
         counts["FAIL"] += 1  # keep the scratch dir
         cleanup()
         return 130

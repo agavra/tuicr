@@ -13,6 +13,8 @@ def main(s: Scenario) -> None:
     # Continuous view: g must land on the first visible src/ file, not hidden file 0.
     tui.keys("g", "r").wait_for("Files · 1/2")
     # Single-file view: g must render a visible src/ file, not a blank hidden file 0.
-    tui.cmd("focus").settle()
-    tui.keys("g").wait_for(r"┌ src/")
+    tui.cmd("focus").wait_for(r"┌ src/lib\.rs")
+    tui.keys("j", "j", "j").wait_for(r"▶.*a\(\) -> u32 \{ 2 \}")  # below the top, so g has to move
+    tui.keys("g").wait_for("▶ @@ -1 [+]1 @@")
+    tui.expect(r"┌ src/lib\.rs")
     tui.quit()

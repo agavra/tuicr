@@ -32,7 +32,6 @@ def main(s: Scenario) -> None:
             if word in line:
                 pairing.append(f"{word} in {f}")
     print("\n".join(pairing))
-    (s.dir / "pairing.txt").write_text("".join(p + "\n" for p in pairing))
     want = ["a_added in a", "m_old in m", "z_new in z", "z_old in z"]
     assert sorted(pairing) == want, f"hunks paired with the wrong files: {pairing}\n{scr}"
     tui.quit()

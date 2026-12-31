@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# win-line-counts: EOF expanders inserted above the viewport preserve its top row.
+# Covers #1130: EOF expanders inserted above the viewport preserve its top row.
 from e2e.tui import Tui
 
 from e2e import Scenario, repos, scenario
