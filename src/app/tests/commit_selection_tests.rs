@@ -2148,3 +2148,65 @@ fn should_count_a_merged_file_holding_only_marks_as_a_change() {
 
     assert!(changed > 0, "the merged mark does not count as a change");
 }
+
+/// A session saved with each commit's own mark but no whole-review mark, as
+/// before marks added up, opens reviewed in total.
+#[test]
+fn should_review_a_file_in_total_on_open_when_each_commit_is_already_reviewed() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    let review = app.session.files.get_mut(&path).unwrap();
+    review.reviewed_diffs.extend([30, 20, 10]);
+    assert!(!app.session.is_file_reviewed(&path));
+
+    show_every_commit(&mut app);
+
+    assert!(
+        app.session.is_file_reviewed(&path),
+        "review list and the exit summary still count the file unreviewed"
+    );
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(!app.is_diff_partly_reviewed(file));
+}
+
+/// Unmarking the whole review's diff unmarks each commit too, or opening the
+/// review again would review it in total from them.
+#[test]
+fn should_unmark_each_commit_when_unmarking_the_whole_review() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    for row in [0, 1, 2] {
+        mark_on_commit(&mut app, row, &path);
+    }
+    show_every_commit(&mut app);
+    assert!(app.session.is_file_reviewed(&path));
+
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
+    show_every_commit(&mut app);
+
+    assert!(
+        !app.session.is_file_reviewed(&path),
+        "the whole review is reviewed again from its commits"
+    );
+}
+
+/// Unmarking the whole review only unmarks each commit when every commit
+/// was marked, the one case the open would mark it again from: marking and
+/// unmarking it in between keeps a partial review.
+#[test]
+fn should_keep_some_commits_marks_when_the_whole_review_is_marked_and_unmarked() {
+    let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    for row in [0, 1] {
+        mark_on_commit(&mut app, row, &path);
+    }
+    show_every_commit(&mut app);
+
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
+
+    let review = &app.session.files[&path];
+    assert!(
+        review.is_diff_reviewed(30) && review.is_diff_reviewed(20),
+        "marking and unmarking the whole review dropped c's and b's own marks"
+    );
+    let file = &app.diff_files[loaded_file_idx(&app, &path)];
+    assert!(app.is_diff_partly_reviewed(file));
+}

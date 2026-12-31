@@ -351,17 +351,26 @@ impl App {
     /// only: a PR's whole-review mark is never built from its commits' marks
     /// (`load_single_commit_diffs`), so a commit's unmark must not drop it.
     fn sync_whole_review_mark(&mut self, path: &Path, reviewed: bool) {
-        if matches!(self.diff_source, DiffSource::PullRequest(_))
-            || !Self::is_strict_commit_selection(
-                self.commit_selection_range,
-                self.review_commits.len(),
-            )
-        {
+        if matches!(self.diff_source, DiffSource::PullRequest(_)) {
             return;
         }
         let Some((start, end)) = self.commit_selection_range else {
             return;
         };
+        if !Self::is_strict_commit_selection(self.commit_selection_range, self.review_commits.len())
+        {
+            // The whole review's own diff: once every commit is marked,
+            // unmarking it unmarks each of them too, or
+            // `promote_whole_review_marks` would mark it again. Short of that,
+            // their marks stay, so marking and unmarking it keeps `◩`.
+            if !reviewed && self.review_commits.len() >= 2 && self.has_commit_marks() {
+                self.load_single_commit_diffs();
+                if self.is_reviewed_in_each_row(path, start, end) {
+                    self.unmark_each_row(path, start, end);
+                }
+            }
+            return;
+        }
         // Unmarking needs the rows too: a later rename names the whole
         // review's file.
         self.load_single_commit_diffs();
@@ -380,6 +389,36 @@ impl App {
         if !reviewed || reviewed_in_each_row {
             review.set_diff_reviewed(whole, reviewed);
         }
+    }
+
+    /// A file whose every commit has its own diff marked is reviewed in total
+    /// even with no mark of the whole: a session saved before marks added up
+    /// (#1028) opens that way, and `tuicr review list` reads the saved mark.
+    pub(in crate::app) fn promote_whole_review_marks(&mut self) {
+        if matches!(self.diff_source, DiffSource::PullRequest(_)) || self.review_commits.len() < 2 {
+            return;
+        }
+        let last = self.review_commits.len() - 1;
+        let promoted: Vec<(PathBuf, u64)> = self
+            .session
+            .files
+            .iter()
+            .filter_map(|(path, review)| {
+                let whole = review.content_hash?;
+                (!review.is_diff_reviewed(whole) && self.is_reviewed_in_each_row(path, 0, last))
+                    .then(|| (path.clone(), whole))
+            })
+            .collect();
+        if promoted.is_empty() {
+            return;
+        }
+        for (path, whole) in promoted {
+            if let Some(review) = self.session.get_file_mut(&path) {
+                review.set_diff_reviewed(whole, true);
+            }
+        }
+        self.dirty = true;
+        self.autosave_marks();
     }
 
     /// Unmarking a diff of several commits unmarks each of them, so it does

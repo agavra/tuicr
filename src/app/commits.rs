@@ -1284,10 +1284,13 @@ impl App {
     }
 
     /// Partial marks need every commit's own diff. Until some commit holds a
-    /// mark of its own there is nothing to show, so skip the requests.
+    /// mark of its own there is nothing to show, so skip the requests. Once
+    /// loaded, a file every commit reviews is reviewed in total
+    /// (`promote_whole_review_marks`).
     pub(in crate::app) fn load_single_commit_diffs_for_partial_marks(&mut self) {
         if self.has_commit_marks() {
             self.load_single_commit_diffs();
+            self.promote_whole_review_marks();
         }
     }
 
