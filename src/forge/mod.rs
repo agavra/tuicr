@@ -13,6 +13,8 @@ pub mod gitea;
 pub mod github;
 pub mod gitlab;
 pub mod local_git;
+#[cfg(test)]
+mod offline;
 pub mod pr_open;
 pub mod remote_comments;
 pub mod remote_url;
@@ -290,6 +292,17 @@ fn local_has_commits(repo_root: &Path, first_sha: &str, second_sha: &str) -> Opt
     Some(())
 }
 
+/// The program to spawn for the forge CLI `name`. Unit tests get a name that
+/// does not exist, so host detection and fork lookups see "not installed"
+/// instead of the developer's own login.
+pub(crate) fn forge_cli(name: &'static str) -> &'static str {
+    if cfg!(test) {
+        "tuicr-unit-tests-run-no-forge-cli"
+    } else {
+        name
+    }
+}
+
 /// TLS settings for agents that talk to forge hosts directly over HTTPS.
 ///
 /// Self-hosted Gerrit and Azure DevOps Server instances are often signed by a
@@ -508,8 +521,23 @@ impl Default for ForgeBackendOptions {
 /// Routes to the GitHub backend (via `gh`), the GitLab backend (via `glab`),
 /// the Gitea backend (via `tea`), the Bitbucket Cloud backend (via `bkt`),
 /// the Azure DevOps backend (via `az`), or the Gerrit backend (REST, no CLI)
-/// based on `repo.kind`.
+/// based on `repo.kind`. Unit tests get a backend that refuses every request.
 pub fn create_forge_backend(
+    repo: &ForgeRepository,
+    local_checkout: Option<PathBuf>,
+    options: ForgeBackendOptions,
+) -> Box<dyn ForgeBackend + Sync> {
+    #[cfg(test)]
+    let create = |_: &ForgeRepository, local_checkout, _: ForgeBackendOptions| {
+        Box::new(offline::OfflineBackend { local_checkout }) as Box<dyn ForgeBackend + Sync>
+    };
+    #[cfg(not(test))]
+    let create = create_live_forge_backend;
+    create(repo, local_checkout, options)
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn create_live_forge_backend(
     repo: &ForgeRepository,
     local_checkout: Option<PathBuf>,
     options: ForgeBackendOptions,
@@ -552,6 +580,59 @@ pub(crate) static GIT_SSH_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new
 mod tests {
     use super::*;
     use crate::forge::local_git::test_support::{clone_without_blobs, git, init_repo_with_commit};
+
+    #[test]
+    fn unit_tests_never_get_a_live_forge_backend() {
+        for repo in [
+            ForgeRepository::github("github.com", "o", "r"),
+            ForgeRepository::gitlab("gitlab.com", "o", "r"),
+            ForgeRepository::gitea("gitea.com", "o", "r"),
+            ForgeRepository::bitbucket("bitbucket.org", "o", "r"),
+            ForgeRepository::azure("dev.azure.com", "o/p", "r"),
+            ForgeRepository::gerrit("gerrit.example.com", "o/r"),
+        ] {
+            let backend = create_forge_backend(
+                &repo,
+                Some(PathBuf::from("/checkout")),
+                ForgeBackendOptions::default(),
+            );
+            assert!(
+                backend.is_offline_test_backend(),
+                "{repo:?}: expected offline test backend before making any request"
+            );
+            let target = PullRequestTarget::with_repository(repo.clone(), 1, "1");
+            let err = backend.get_pull_request(target).unwrap_err();
+            assert!(
+                err.to_string().contains("never contact a forge"),
+                "{repo:?}: {err}"
+            );
+            assert_eq!(
+                backend.local_checkout_path(),
+                Some(PathBuf::from("/checkout"))
+            );
+        }
+    }
+
+    #[test]
+    fn unit_tests_never_run_an_installed_forge_cli() {
+        use crate::forge::gitea::tea::{SystemTeaRunner, TeaCommandError, TeaCommandRunner};
+        use crate::forge::github::gh::{GhCommandError, GhCommandRunner, SystemGhRunner};
+        use crate::forge::gitlab::glab::{GlabCommandError, GlabCommandRunner, SystemGlabRunner};
+
+        let args = ["--version".to_string()];
+        assert!(matches!(
+            SystemGhRunner.run(&args),
+            Err(GhCommandError::MissingGh)
+        ));
+        assert!(matches!(
+            SystemGlabRunner.run(&args),
+            Err(GlabCommandError::MissingGlab)
+        ));
+        assert!(matches!(
+            SystemTeaRunner.run(&args, None),
+            Err(TeaCommandError::MissingTea)
+        ));
+    }
 
     #[test]
     fn local_merge_base_does_not_lazy_fetch_a_missing_commit() {

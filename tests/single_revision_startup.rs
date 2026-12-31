@@ -39,13 +39,17 @@ fn should_select_the_only_commit_when_started_with_one_revision() {
     drop(repo);
 
     // App::new discovers the repository from the process cwd and writes its
-    // session under the user's data dir. This is the only test in its own
-    // process, so redirecting both cannot race anything else.
+    // session under the user's data dir (HOME on macOS, XDG_DATA_HOME on
+    // Linux). This is the only test in its own process, so redirecting them
+    // cannot race anything else.
     let home = tempfile::tempdir().unwrap();
     let original_dir = std::env::current_dir().unwrap();
     std::env::set_current_dir(temp.path()).unwrap();
     // SAFETY: single-threaded test process; nothing else reads the environment.
-    unsafe { std::env::set_var("HOME", home.path()) };
+    unsafe {
+        std::env::set_var("HOME", home.path());
+        std::env::set_var("XDG_DATA_HOME", home.path().join("data"));
+    }
 
     let app = App::new(
         Theme::dark(),
@@ -75,6 +79,12 @@ fn should_select_the_only_commit_when_started_with_one_revision() {
     )
     .unwrap();
     std::env::set_current_dir(original_dir).unwrap();
+    // Windows resolves the data dir through a known folder that no environment
+    // variable moves, so there is nothing to find here.
+    assert!(
+        cfg!(windows) || fs::read_dir(home.path()).unwrap().next().is_some(),
+        "startup should have created its reviews dir under the temporary HOME"
+    );
 
     // The selector path selects the lone commit, which is what stamps new
     // comments with its sha. The pane itself stays hidden.

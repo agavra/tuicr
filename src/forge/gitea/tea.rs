@@ -94,7 +94,7 @@ pub struct SystemTeaRunner;
 impl TeaCommandRunner for SystemTeaRunner {
     fn run(&self, args: &[String], stdin: Option<&str>) -> TeaCommandResult<TeaResponse> {
         let streams = run_command_streams(
-            "tea",
+            crate::forge::forge_cli("tea"),
             None,
             args.iter().map(|arg| OsStr::new(arg.as_str())),
             stdin,
@@ -223,8 +223,11 @@ fn gitea_error_message(body: &str) -> String {
 fn tea_logins() -> &'static [TeaLoginHost] {
     static LOGINS: OnceLock<Vec<TeaLoginHost>> = OnceLock::new();
     LOGINS.get_or_init(|| {
-        let Ok(output) = run_command_output("tea", None, ["logins", "list", "--output", "json"])
-        else {
+        let Ok(output) = run_command_output(
+            crate::forge::forge_cli("tea"),
+            None,
+            ["logins", "list", "--output", "json"],
+        ) else {
             return Vec::new();
         };
         let Ok(logins) = serde_json::from_str::<Vec<TeaLogin>>(&output) else {

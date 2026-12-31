@@ -240,9 +240,9 @@ impl AzHttp for AzCliHttp {
 /// `Command::new("az")` won't resolve, so retry with `az.cmd` on NotFound.
 fn run_az_program(args: &[String]) -> std::result::Result<String, CommandOutputError> {
     let osargs = || args.iter().map(|a| OsStr::new(a.as_str()));
-    match run_command_output("az", None, osargs()) {
+    match run_command_output(crate::forge::forge_cli("az"), None, osargs()) {
         Err(err) if err.kind == CommandOutputErrorKind::NotFound && cfg!(windows) => {
-            run_command_output("az.cmd", None, osargs())
+            run_command_output(crate::forge::forge_cli("az.cmd"), None, osargs())
         }
         other => other,
     }

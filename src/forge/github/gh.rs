@@ -85,13 +85,17 @@ pub struct SystemGhRunner;
 
 impl GhCommandRunner for SystemGhRunner {
     fn run(&self, args: &[String]) -> GhCommandResult<String> {
-        run_command_output("gh", None, args.iter().map(|arg| OsStr::new(arg.as_str())))
-            .map_err(GhCommandError::from)
+        run_command_output(
+            crate::forge::forge_cli("gh"),
+            None,
+            args.iter().map(|arg| OsStr::new(arg.as_str())),
+        )
+        .map_err(GhCommandError::from)
     }
 
     fn run_with_stdin(&self, args: &[String], stdin: &str) -> GhCommandResult<String> {
         run_command_output_with_stdin(
-            "gh",
+            crate::forge::forge_cli("gh"),
             None,
             args.iter().map(|arg| OsStr::new(arg.as_str())),
             stdin,

@@ -24,6 +24,23 @@ fn tmux(socket: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// The tmux shell command running tuicr with `args`. An isolated HOME keeps the
+/// session file out of the user's data dir. Every word is quoted, so paths may
+/// contain spaces.
+fn tuicr_command(home: &Path, args: &[&str]) -> String {
+    let env = [
+        format!("HOME={}", home.display()),
+        format!("XDG_CONFIG_HOME={}", home.join(".config").display()),
+        format!("XDG_DATA_HOME={}", home.join(".local/share").display()),
+    ];
+    let words = ["env"]
+        .into_iter()
+        .chain(env.iter().map(String::as_str))
+        .chain([env!("CARGO_BIN_EXE_tuicr"), "--no-update-check"])
+        .chain(args.iter().copied());
+    shlex::try_join(words).expect("quote command")
+}
+
 /// tuicr annotating a six-line file with the cursor on `row 3`, in its own
 /// tmux server. The server is stopped on drop, including on a failed assert.
 struct Pane {
@@ -44,14 +61,7 @@ impl Pane {
             _dir: dir,
         };
 
-        // An isolated HOME keeps the session file out of the user's data dir.
-        let command = format!(
-            "env HOME={home} XDG_CONFIG_HOME={home}/.config XDG_DATA_HOME={home}/.local/share \
-             {bin} --no-update-check --file {file} --line 3",
-            home = home.display(),
-            bin = env!("CARGO_BIN_EXE_tuicr"),
-            file = file.display(),
-        );
+        let command = tuicr_command(&home, &["--file", file.to_str().unwrap(), "--line", "3"]);
         tmux(
             &pane.socket,
             &["new-session", "-d", "-x", "100", "-y", "30", &command],

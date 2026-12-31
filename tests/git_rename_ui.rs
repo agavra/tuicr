@@ -234,10 +234,13 @@ fn should_render_an_unstaged_rename_without_changing_the_repository() {
         .iter()
         .all(|token| screen.contains(token))
     });
-    assert!(
-        data.join("tuicr/reviews").is_dir(),
-        "session storage must be isolated"
-    );
+    // The platform data dir ignores XDG_DATA_HOME on macOS; HOME moves it there.
+    let reviews = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/tuicr/reviews")
+    } else {
+        data.join("tuicr/reviews")
+    };
+    assert!(reviews.is_dir(), "session storage must be isolated");
     let tree: String = screen
         .lines()
         .filter_map(|line| line.split('│').nth(1))
