@@ -58,4 +58,7 @@ impl ForgeBackend for OfflineBackend {
     fn local_checkout_path(&self) -> Option<PathBuf> {
         self.local_checkout.clone()
     }
+    fn is_offline_test_backend(&self) -> bool {
+        true
+    }
 }

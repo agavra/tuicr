@@ -851,6 +851,11 @@ pub trait ForgeBackend {
     ) -> Result<Vec<crate::forge::remote_comments::RemoteReviewSummary>> {
         Ok(Vec::new())
     }
+    /// Whether this backend is the `cfg(test)` offline guard.
+    #[cfg(test)]
+    fn is_offline_test_backend(&self) -> bool {
+        false
+    }
     /// List the commits that make up a pull request, in chronological order
     /// (oldest first; the App reverses to newest-first display order). The
     /// list scopes the inline commit selector so users can narrow a PR's

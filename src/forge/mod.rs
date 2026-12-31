@@ -596,6 +596,10 @@ mod tests {
                 Some(PathBuf::from("/checkout")),
                 ForgeBackendOptions::default(),
             );
+            assert!(
+                backend.is_offline_test_backend(),
+                "{repo:?}: expected offline test backend before making any request"
+            );
             let target = PullRequestTarget::with_repository(repo.clone(), 1, "1");
             let err = backend.get_pull_request(target).unwrap_err();
             assert!(
