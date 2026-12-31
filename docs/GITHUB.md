@@ -83,9 +83,12 @@ fetching PR conversation comments, and `show_pr_checks = true` to show CI check 
   write access to the pull request (its author or a collaborator with write permission).
 - **`You already have a pending review on this PR`**: GitHub allows one pending review per user.
   Submit or discard the existing one on GitHub, then retry.
-- **`HTTP 406: Sorry, the diff exceeded the maximum number`** or **`exceeds the 3000-file REST API limit`**:
-  GitHub does not send the diff of a PR this large. Run `tuicr pr` in a checkout that holds the PR's base
-  and head commits (for example, after `git fetch origin pull/<N>/head`). tuicr then reads the diff from git.
+- **`(diff unavailable)`** on a file, **`HTTP 406: Sorry, the diff exceeded the maximum number`** after
+  selecting commits, or **`exceeds the 3000-file REST API limit`**:
+  GitHub does not send the full diff of a PR above 300 files or 20,000 lines. tuicr then reads the PR's
+  file list, which leaves out some patches (binary and large files) and stops at 3,000 files. For the
+  full diff, run `tuicr pr` in a checkout that holds the PR's base and head commits (for example, after
+  `git fetch origin pull/<N>/head`). tuicr then reads the diff from git.
 - **`the selected commit is not part of this PR`**: the PR was force-pushed since you opened it.
   Reload with `:e` and submit again.
 - **`GitHub's REST API returned 250 commits without reaching the pull request head`**:

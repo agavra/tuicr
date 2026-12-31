@@ -15,6 +15,7 @@ struct ReviewedFile {
     new_path: Option<PathBuf>,
     status: FileStatus,
     is_binary: bool,
+    is_unavailable: bool,
 }
 
 impl App {
@@ -178,6 +179,7 @@ impl App {
             new_path: file.new_path.clone(),
             status: file.status,
             is_binary: file.is_binary,
+            is_unavailable: file.is_unavailable,
         };
         // PR mode's root_path is the synthetic forge:host/owner/repo
         // identity, never a real directory.
@@ -264,17 +266,18 @@ impl App {
         // Blob reads and forge responses are lossy UTF-8, so snapshotting a
         // binary file would corrupt it; the worktree copy is the only one safe
         // to hand over.
+        let binary_target = || match worktree.clone().filter(|path| path.exists()) {
+            Some(path) => Ok(EditorTarget {
+                path,
+                line,
+                label: display_path.clone(),
+            }),
+            None => Err(format!(
+                "Cannot open {display_path}: binary file is not in the local checkout"
+            )),
+        };
         if file.is_binary {
-            return match worktree.filter(|path| path.exists()) {
-                Some(path) => Ok(EditorTarget {
-                    path,
-                    line,
-                    label: display_path,
-                }),
-                None => Err(format!(
-                    "Cannot open {display_path}: binary file is not in the local checkout"
-                )),
-            };
+            return binary_target();
         }
 
         let content = match checkout.and_then(|root| read_blob(root, &sha, &revision_path)) {
@@ -290,6 +293,11 @@ impl App {
                 }
             },
         };
+
+        // The forge did not say whether this file is binary, so its content must.
+        if file.is_unavailable && content.contains(['\0', char::REPLACEMENT_CHARACTER]) {
+            return binary_target();
+        }
 
         if let Some(path) = worktree
             && std::fs::read_to_string(&path).is_ok_and(|on_disk| on_disk == content)

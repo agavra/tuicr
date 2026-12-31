@@ -366,6 +366,7 @@ fn should_keep_unchanged_folders_collapsed_on_pr_reload() {
         hunks: Vec::new(),
         is_binary: false,
         is_too_large: false,
+        is_unavailable: false,
         is_commit_message: false,
         content_hash,
     };

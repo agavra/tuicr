@@ -14,9 +14,12 @@ pub struct FilePatch {
     pub old_path: Option<PathBuf>,
     pub new_path: Option<PathBuf>,
     pub status: FileStatus,
+    /// The blob id instead when `is_unavailable`, only to tell two contents apart.
     pub patch: String,
     pub is_binary: bool,
     pub is_too_large: bool,
+    /// The backend omitted the patch without identifying why.
+    pub is_unavailable: bool,
 }
 
 impl FilePatch {
@@ -33,6 +36,7 @@ impl FilePatch {
             patch: patch.into(),
             is_binary: false,
             is_too_large: false,
+            is_unavailable: false,
         }
     }
 
@@ -116,6 +120,8 @@ pub struct DiffFile {
     pub hunks: Vec<DiffHunk>,
     pub is_binary: bool,
     pub is_too_large: bool,
+    /// The backend omitted the patch without identifying why.
+    pub is_unavailable: bool,
     pub is_commit_message: bool,
     pub content_hash: u64,
 }

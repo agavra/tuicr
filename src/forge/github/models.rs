@@ -6,17 +6,25 @@ use crate::error::{Result, TuicrError};
 use crate::forge::traits::{
     ForgeRepository, PullRequestCommit, PullRequestDetails, PullRequestSummary,
 };
-use crate::model::FileStatus;
+use crate::model::{FilePatch, FileStatus};
 use crate::vcs::git::raw::FileMetadata;
 use crate::vcs::split_commit_message;
 
 /// Machine-readable entry from the pull-request files REST endpoint.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct GhPullRequestFile {
     pub filename: String,
     pub status: String,
     #[serde(default)]
     pub previous_filename: Option<String>,
+    /// Blob id of the file at the PR head (of the removed blob for a deletion).
+    /// `null` for some rows, such as mode-only changes.
+    #[serde(default)]
+    pub sha: Option<String>,
+    /// Hunks for this file. GitHub omits it for binary files and for files
+    /// whose own diff is too large, so absent does not mean unchanged.
+    #[serde(default)]
+    pub patch: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -37,6 +45,20 @@ pub struct GhComparisonCommit {
 }
 
 impl GhPullRequestFile {
+    pub(crate) fn into_file_patch(mut self) -> Result<FilePatch> {
+        let patch = self.patch.take().unwrap_or_default();
+        let sha = self.sha.take().unwrap_or_default();
+        let metadata = self.into_metadata()?;
+        let mut file = FilePatch::new(metadata.old_path, metadata.new_path, metadata.status, patch);
+        // GitHub does not say whether an omitted patch is binary or too large.
+        if file.patch.is_empty() {
+            file.is_unavailable = true;
+            // Hashed as the file's identity, so a reviewed mark drops when the content changes.
+            file.patch = sha;
+        }
+        Ok(file)
+    }
+
     pub(crate) fn into_metadata(self) -> Result<FileMetadata> {
         let new_path = PathBuf::from(&self.filename);
         let metadata = match self.status.as_str() {
@@ -255,6 +277,91 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    #[test]
+    fn fallback_preserves_metadata_and_hunks() {
+        for (status, previous, old, new) in [
+            ("added", None, None, Some("新 b/file.txt")),
+            ("removed", None, Some("新 b/file.txt"), None),
+            (
+                "modified",
+                None,
+                Some("新 b/file.txt"),
+                Some("新 b/file.txt"),
+            ),
+            (
+                "renamed",
+                Some("旧 a/file.txt"),
+                Some("旧 a/file.txt"),
+                Some("新 b/file.txt"),
+            ),
+            (
+                "copied",
+                Some("旧 a/file.txt"),
+                Some("旧 a/file.txt"),
+                Some("新 b/file.txt"),
+            ),
+        ] {
+            let file = GhPullRequestFile {
+                filename: "新 b/file.txt".into(),
+                status: status.into(),
+                previous_filename: previous.map(str::to_owned),
+                sha: None,
+                patch: Some("@@ -1 +1 @@\n-a\n+b".into()),
+            }
+            .into_file_patch()
+            .unwrap();
+            assert_eq!(file.old_path.as_deref(), old.map(Path::new));
+            assert_eq!(file.new_path.as_deref(), new.map(Path::new));
+            assert_eq!(file.patch, "@@ -1 +1 @@\n-a\n+b");
+            assert!(!file.is_unavailable);
+        }
+    }
+
+    #[test]
+    fn fallback_marks_missing_and_empty_patches_without_guessing_the_cause() {
+        for patch in [None, Some(String::new())] {
+            let file = GhPullRequestFile {
+                filename: "logo.png".into(),
+                status: "modified".into(),
+                previous_filename: None,
+                sha: None,
+                patch,
+            }
+            .into_file_patch()
+            .unwrap();
+            assert!(file.is_unavailable);
+            assert!(!file.is_binary);
+            assert!(!file.is_too_large);
+        }
+    }
+
+    #[test]
+    fn patchless_file_hash_follows_its_blob() {
+        let hash = |sha: Option<&str>| {
+            let row = serde_json::json!({"filename": "logo.png", "status": "modified", "sha": sha});
+            let file: GhPullRequestFile = serde_json::from_value(row).unwrap();
+            let patches = vec![file.into_file_patch().unwrap()];
+            crate::vcs::diff_parser::parse_file_patches(patches).unwrap()[0].content_hash
+        };
+        assert_eq!(hash(Some("aaa")), hash(Some("aaa")));
+        assert_ne!(hash(Some("aaa")), hash(Some("bbb")));
+        // GitHub sends `"sha": null` for mode-only changes
+        assert_ne!(hash(None), hash(Some("aaa")));
+    }
+
+    #[test]
+    fn fallback_validates_metadata() {
+        for status in ["renamed", "copied", "unknown"] {
+            let file = GhPullRequestFile {
+                filename: "after.rs".into(),
+                status: status.into(),
+                previous_filename: None,
+                sha: None,
+                patch: None,
+            };
+            assert!(file.into_file_patch().is_err());
+        }
+    }
     #[test]
     fn should_read_commit_body_from_the_nested_message() {
         // given

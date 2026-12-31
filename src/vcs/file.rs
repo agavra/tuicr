@@ -245,6 +245,7 @@ impl FileBackend {
             let content_hash = DiffFile::compute_identity_hash(&hunks, &[&identity]);
             return Some(LoadedFile {
                 diff: DiffFile {
+                    is_unavailable: false,
                     old_path: None,
                     new_path: Some(rel_path),
                     status: FileStatus::Added,
@@ -325,6 +326,7 @@ impl FileBackend {
         let hunks = vec![hunk];
         let content_hash = DiffFile::compute_content_hash(&hunks);
         let mut file = DiffFile {
+            is_unavailable: false,
             old_path: None,
             new_path: Some(rel_path),
             status: file_status,

@@ -118,6 +118,7 @@ fn app_with(content: &str) -> App {
         hunks,
         is_binary: false,
         is_too_large: false,
+        is_unavailable: false,
         is_commit_message: false,
         content_hash,
     };
