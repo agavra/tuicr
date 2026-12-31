@@ -178,6 +178,7 @@ impl App {
             InputMode::CommitSelect if self.pr_filter_editing() => return None,
             InputMode::ThemePicker if self.theme_picker_filtering() => return None,
             InputMode::FilePicker if self.file_picker_filtering() => return None,
+            InputMode::ApplyReview if self.apply_review_filtering() => return None,
             InputMode::Normal => match self.focused_panel {
                 FocusedPanel::Diff => KeyContext::Diff,
                 FocusedPanel::FileList => KeyContext::FileTree,
@@ -195,6 +196,7 @@ impl App {
             InputMode::CommitSelect => KeyContext::Targets,
             InputMode::ThemePicker => KeyContext::ThemePicker,
             InputMode::FilePicker => KeyContext::FilePicker,
+            InputMode::ApplyReview => KeyContext::ApplyReview,
         })
     }
 

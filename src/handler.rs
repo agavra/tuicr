@@ -300,6 +300,7 @@ fn dispatch_once(app: &mut App, invocation: Invocation) {
         InputMode::SubmitActionPicker => handle_submit_action_picker_action(app, action),
         InputMode::ThemePicker => handle_theme_picker_action(app, action),
         InputMode::FilePicker => handle_file_picker_action(app, action),
+        InputMode::ApplyReview => handle_apply_review_action(app, action),
         InputMode::Normal => handle_normal_action(app, action),
     }
 }
@@ -347,6 +348,7 @@ fn handle_mode_independent_action(app: &mut App, invocation: &Invocation) -> boo
         Action::Summary => app.enter_summary_mode(),
         Action::ThemePicker => app.enter_theme_picker_mode(),
         Action::FilePicker => app.enter_file_picker_mode(),
+        Action::ApplyReview => app.enter_apply_review(),
         Action::Version => app.set_message(format!("tuicr v{}", env!("CARGO_PKG_VERSION"))),
         Action::CheckUpdate => check_for_updates(app),
         Action::Redraw => app.request_full_redraw(),
@@ -498,7 +500,7 @@ fn map_text_key(app: &App, key: KeyEvent) -> Action {
     match app.input_mode {
         InputMode::Command => map_command_key(key),
         InputMode::Comment => map_comment_key(key),
-        InputMode::FilePicker => map_file_picker_filter_key(key),
+        InputMode::FilePicker | InputMode::ApplyReview => map_file_picker_filter_key(key),
         InputMode::ThemePicker => map_picker_filter_key(key),
         _ => map_prompt_key(key),
     }
@@ -529,6 +531,9 @@ pub fn handle_mouse_event(app: &mut App, event: MouseEvent) {
                 }
                 InputMode::FilePicker => {
                     app.move_file_picker_selection(if scroll_up { -1 } else { 1 });
+                }
+                InputMode::ApplyReview => {
+                    app.move_apply_review_selection(if scroll_up { -1 } else { 1 });
                 }
                 InputMode::CommitSelect | InputMode::Normal if over_commit_list => {
                     wheel_commit_list(app, scroll_up);
@@ -1123,6 +1128,9 @@ pub fn handle_paste(app: &mut App, text: String) {
         }
         InputMode::FilePicker if app.file_picker_filtering() => {
             handle_file_picker_action(app, action)
+        }
+        InputMode::ApplyReview if app.apply_review_filtering() => {
+            handle_apply_review_action(app, action)
         }
         _ => {}
     }
@@ -2025,6 +2033,29 @@ fn handle_file_tree_prompt_action(app: &mut App, action: Action) {
         Action::ClearLine => app.file_tree_prompt_clear_line(),
         Action::SubmitInput => app.commit_file_tree_prompt(),
         Action::ExitMode => app.cancel_file_tree_prompt(),
+        _ => {}
+    }
+}
+
+/// Filtering owns text input; Enter applies the highlighted source without
+/// resuming it, and Escape first discards a filter before closing the picker.
+pub fn handle_apply_review_action(app: &mut App, action: Action) {
+    if app.apply_review_filtering() {
+        match action {
+            Action::CursorDown(n) => app.move_apply_review_selection(n as isize),
+            Action::CursorUp(n) => app.move_apply_review_selection(-(n as isize)),
+            Action::SubmitInput => app.confirm_apply_review(),
+            Action::ExitMode => app.cancel_apply_review_filter(),
+            action => app.edit_apply_review_filter(action),
+        }
+        return;
+    }
+    match action {
+        Action::CursorDown(n) => app.move_apply_review_selection(n as isize),
+        Action::CursorUp(n) => app.move_apply_review_selection(-(n as isize)),
+        Action::EnterSearchMode => app.begin_apply_review_filter(),
+        Action::Select => app.confirm_apply_review(),
+        Action::ExitMode => app.cancel_apply_review(),
         _ => {}
     }
 }

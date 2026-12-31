@@ -189,7 +189,11 @@ fn should_map_a_symbol_the_same_with_shift_or_altgr() {
         let symbols = ('!'..='~').filter(char::is_ascii_punctuation);
         for c in symbols.filter(|c| !context.skipped.contains(&ch(*c))) {
             // The pickers open their filter on an unmodified `/` only.
-            let exact = c == '/' && matches!(context.name, "theme picker" | "file picker");
+            let exact = c == '/'
+                && matches!(
+                    context.name,
+                    "theme picker" | "file picker" | "apply review"
+                );
             let expected = if exact {
                 A::None
             } else {
@@ -259,6 +263,7 @@ fn contexts() -> Vec<Context> {
         ),
         Context::new("theme picker", in_mode(InputMode::ThemePicker), picker()),
         Context::new("file picker", in_mode(InputMode::FilePicker), picker()),
+        Context::new("apply review", in_mode(InputMode::ApplyReview), picker()),
         // Text inputs. An open prompt owns the keys, whichever pane has focus.
         Context::new("command line", in_mode(InputMode::Command), command_line()).rest(typed),
         Context::new("search", in_mode(InputMode::Search), prompt()).rest(typed),
@@ -266,6 +271,12 @@ fn contexts() -> Vec<Context> {
         Context::new("target filter", target_filter(), prompt()).rest(typed),
         Context::new("theme filter", theme_filter(), picker_filter()).rest(typed),
         Context::new("file filter", file_filter(), file_picker_filter()).rest(typed),
+        Context::new(
+            "apply review filter",
+            apply_review_filter(),
+            file_picker_filter(),
+        )
+        .rest(typed),
         Context::new("comment box", in_mode(InputMode::Comment), comment_box())
             .rest(typed_under_any_modifier),
     ]
@@ -1344,6 +1355,12 @@ fn file_filter() -> App {
     let mut app = review();
     app.enter_file_picker_mode();
     app.begin_file_picker_filter();
+    app
+}
+
+fn apply_review_filter() -> App {
+    let mut app = in_mode(InputMode::ApplyReview);
+    app.begin_apply_review_filter();
     app
 }
 

@@ -316,6 +316,42 @@ terminals like zellij web. `Tab` cycles the comment type in Normal
 mode and inserts `comment_tab_width` spaces (default 4) in Insert mode; `Ctrl-s`
 also saves.
 
+## Apply reviewed state
+
+Open the new local commit range, then run `:apply-review` and choose a saved local
+diff review from the same checkout. This imports only reviewed marks, merging with
+your current progress and saving immediately. Your selected range, comments,
+notes, and the source review are unchanged.
+There is no default single-stroke binding; the action name is `apply-review`.
+
+| Key | Action |
+|-----|--------|
+| `j` / `↓` | Select next source review |
+| `k` / `↑` | Select previous source review |
+| `/` | Filter review slugs (case-insensitive substring); type to narrow, `↑` / `↓` select, `Ctrl-w` deletes a word |
+| `Enter` | Apply the selected source's marks, including while filtering |
+| `Esc` | Discard an open filter first; otherwise cancel without applying |
+
+Matches require exact relative file paths and reuse tuicr's hunk fingerprints
+(the same keys used by `R`). Fingerprints include line kinds, contents, and
+context; unique hunks ignore header line numbers, so an unchanged hunk can move.
+Duplicate hunks use line-aware fingerprints instead. Changed context,
+split/merged hunks, ambiguous duplicates, and renamed paths are not matched
+fuzzily. Whole-file marks also cover their original hunks, so adding a new hunk
+does not reopen unrelated reviewed hunks. Binary and metadata-only changes need
+an exact whole-diff identity match. `complete_file_on_hunks` still controls
+whether all marked hunks complete a file.
+
+The operation covers the current commit selection, including files hidden by
+temporary tree/reviewed filters, without clearing marks elsewhere in the session.
+Save or reload a pending `:clear`/`:clearc` before applying.
+
+Older reviews did not save the hunk coverage of whole-file marks. tuicr can recover
+it from available saved commits only when the reconstructed diff hash matches
+the reviewed hash; it never re-resolves an old symbolic range against today's
+branches. Unverifiable coverage is skipped with a warning. Explicit hunk marks
+and exact whole-file matches can still be used.
+
 ## Commands
 
 In command mode,
@@ -343,6 +379,7 @@ In command mode,
 | `:commits` (`:targets`) | Select commits to review |
 | `:prs` | Open the review target selector on Pull Requests |
 | `:sessions` (`:reviews`) | Resume a saved review for this checkout |
+| `:apply-review` | Apply matching reviewed marks from another saved review in this checkout |
 | `:submit` | Open submit picker (Comment / Approve / Request changes / Draft) |
 | `:submit comment` | Submit a Comment review |
 | `:submit approve` | Submit an Approve review |

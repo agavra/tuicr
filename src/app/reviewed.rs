@@ -420,7 +420,7 @@ impl App {
     /// Land somewhere sensible after marking `file_idx` reviewed hid it: the
     /// next file still visible after it, wrapping to the first, or the overview
     /// when the queue is empty.
-    fn advance_past_hidden_file(&mut self, file_idx: usize) {
+    pub(in crate::app) fn advance_past_hidden_file(&mut self, file_idx: usize) {
         match self.next_unreviewed_file(file_idx) {
             Some(idx) => self.jump_to_file(idx),
             None => {

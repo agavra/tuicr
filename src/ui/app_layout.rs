@@ -134,6 +134,9 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     if app.input_mode == InputMode::FilePicker {
         file_picker::render_file_picker(frame, app);
     }
+    if app.input_mode == InputMode::ApplyReview {
+        super::apply_review::render_apply_review(frame, app);
+    }
 
     // Position terminal cursor for IME when in Comment mode
     // Always set a cursor position to prevent IME from showing at (0,0)

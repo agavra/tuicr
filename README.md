@@ -22,6 +22,7 @@ clipboard for your agent.
 - **Generated files collapse by default.** Press `Space` to expand them in the diff.
 - **PR-style comments.** Comment on a line, a range, a file or the whole review, and suggest code changes.
 - **Review tracking.** Mark files or hunks reviewed. The marks persist across sessions.
+- **Reuse earlier reviews.** Apply saved reviewed marks to a new commit range with `:apply-review`, leaving new changes open.
 - **git, jj and Mercurial.** Uncommitted changes, commit ranges, or a forge PR/MR.
 - **Two ways out.** Copy numbered, agent-ready markdown, or push a real inline review to six forges.
 
@@ -71,6 +72,11 @@ tuicr pr 125                # or a PR/MR/change on any supported forge
 5. `:wq` saves and quits (with comments, it first offers to copy the review). Reopen the same target later and your comments and marks are still there.
 
 Press `?` at any time for the full key reference.
+
+To revisit an updated commit range, open it and run `:apply-review`. Choose a saved
+local review from the same checkout to collapse matching reviewed hunks. Comments
+are not copied and the original review is unchanged. See
+[applying reviewed state](docs/KEYBINDINGS.md#apply-reviewed-state) for matching rules and limitations.
 
 ## Using it with a coding agent
 

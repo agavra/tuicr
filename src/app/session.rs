@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::review_marks::FileCompletion;
 
 impl App {
     /// Slug for the currently active session, derived from the session's
@@ -238,6 +239,47 @@ impl App {
         self.mark_current_session_active_at(&path);
         self.rebuild_annotations();
         Ok(path)
+    }
+
+    /// Compute against the latest persisted destination under the write lock,
+    /// publishing neither the imported marks nor external changes on failure.
+    pub(in crate::app) fn persist_applied_review_marks(
+        &mut self,
+        source: &ReviewSession,
+    ) -> Result<crate::model::review_marks::AppliedReviewMarks> {
+        let completion = if self.complete_file_on_hunks {
+            FileCompletion::AllHunksReviewed
+        } else {
+            FileCompletion::ExplicitOnly
+        };
+        let (path, saved, applied) = crate::persistence::storage::save_session_by_identity(
+            &self.session,
+            self.session_path.as_deref(),
+            |persisted| {
+                let mut merged = self.session.clone();
+                if let Some(latest) = persisted.as_ref() {
+                    Self::merge_external_session_changes(
+                        &mut merged,
+                        &self.persisted_session_snapshot,
+                        latest,
+                    );
+                }
+                let applied = crate::model::review_marks::apply_review_marks(
+                    source,
+                    &mut merged,
+                    &self.diff_files,
+                    completion,
+                );
+                if applied.files + applied.hunks > 0 {
+                    merged.updated_at = Utc::now();
+                }
+                Ok((merged, applied))
+            },
+        )?;
+        self.mark_session_saved(path.clone(), saved);
+        self.mark_current_session_active_at(&path);
+        self.ephemeral_session_paths.insert(path);
+        Ok(applied)
     }
 
     pub(in crate::app) fn persist_diff_reconciliation(

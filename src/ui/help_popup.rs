@@ -384,6 +384,25 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ),
         help_row(keys(K::Targets, &[A::ExitMode]), "Return to the diff"),
         Line::from(""),
+        help_heading("Apply Reviewed State"),
+        Line::from(""),
+        help_row(
+            keys(K::ApplyReview, &[A::CursorDown(1), A::CursorUp(1)]),
+            "Navigate saved source reviews in this checkout",
+        ),
+        help_row(
+            keys(K::ApplyReview, &[A::EnterSearchMode]),
+            "Filter source review slugs",
+        ),
+        help_row(
+            keys(K::ApplyReview, &[A::Select]),
+            "Apply matching reviewed marks (not comments)",
+        ),
+        help_row(
+            keys(K::ApplyReview, &[A::ExitMode]),
+            "Cancel filter / picker",
+        ),
+        Line::from(""),
         help_heading("Submit Action Picker (PR mode)"),
         Line::from(""),
         help_row(
@@ -651,6 +670,10 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         help_row(
             "  :sessions ",
             "Open the selector on Sessions (alias `:reviews`)",
+        ),
+        help_row(
+            "  :apply-review ",
+            "Apply matching marks from a saved review to this local commit range",
         ),
         help_row(
             "  :comments unresolved",
