@@ -370,6 +370,11 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                         line_idx += 1;
                     }
 
+                    // Row of the source line just emitted — shared by every
+                    // comment anchored at this line so their bars cap on the
+                    // real source row, not on each other's borders.
+                    let source_line_row = line_idx.saturating_sub(1);
+
                     // Show line comments for both old side (deleted lines) and new side (added/context)
                     // Old side comments (for deleted lines)
                     if let Some(old_ln) = diff_line.old_lineno {
@@ -443,6 +448,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         push_comment_bar(
                                             &mut comment_bars,
                                             box_top_row,
+                                            source_line_row,
                                             line_range,
                                         );
                                     } else {
@@ -496,6 +502,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         push_comment_bar(
                                             &mut comment_bars,
                                             box_top_row,
+                                            source_line_row,
                                             line_range,
                                         );
                                     }
@@ -508,6 +515,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             &mut lines,
                             &mut line_idx,
                             current_line_idx,
+                            source_line_row,
                             app,
                             &remote_index,
                             path,
@@ -555,7 +563,12 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                 lines.push(input_line);
                                 line_idx += 1;
                             }
-                            push_comment_bar(&mut comment_bars, box_top_row, line_range);
+                            push_comment_bar(
+                                &mut comment_bars,
+                                box_top_row,
+                                source_line_row,
+                                line_range,
+                            );
                         }
                     }
 
@@ -631,6 +644,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         push_comment_bar(
                                             &mut comment_bars,
                                             box_top_row,
+                                            source_line_row,
                                             line_range,
                                         );
                                     } else {
@@ -683,6 +697,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                         push_comment_bar(
                                             &mut comment_bars,
                                             box_top_row,
+                                            source_line_row,
                                             line_range,
                                         );
                                     }
@@ -695,6 +710,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                             &mut lines,
                             &mut line_idx,
                             current_line_idx,
+                            source_line_row,
                             app,
                             &remote_index,
                             path,
@@ -742,7 +758,12 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                                 lines.push(input_line);
                                 line_idx += 1;
                             }
-                            push_comment_bar(&mut comment_bars, box_top_row, line_range);
+                            push_comment_bar(
+                                &mut comment_bars,
+                                box_top_row,
+                                source_line_row,
+                                line_range,
+                            );
                         }
                     }
                 }
@@ -942,6 +963,7 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
         theme: &app.theme,
         comment_bars: &comment_bars,
         fixed_gutters: false,
+        lineno_width: lw,
     };
 
     // Section-marker row tint (hunk headers + expand/hidden stubs). Painted
@@ -1020,6 +1042,7 @@ fn render_remote_threads_for_anchor(
     lines: &mut Vec<ratatui::text::Line<'static>>,
     line_idx: &mut usize,
     current_line_idx: usize,
+    source_line_row: usize,
     app: &App,
     remote_index: &RemoteThreadIndex,
     file_path: &std::path::Path,
@@ -1060,6 +1083,7 @@ fn render_remote_threads_for_anchor(
         push_comment_bar(
             comment_bars,
             box_top_row,
+            source_line_row,
             Some(crate::model::LineRange::single(line)),
         );
     }

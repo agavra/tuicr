@@ -381,6 +381,10 @@ struct SideBySideContext<'a> {
     // intermediate function needing a `&mut Vec` parameter threaded through.
     comment_bars: std::cell::RefCell<Vec<crate::ui::diff_view::CommentBarAnchor>>,
     sbs_meta: std::cell::RefCell<std::collections::HashMap<usize, SbsRowMeta>>,
+    /// Max width (indicator-less) of any full-pane commit-message row emitted
+    /// this frame. Merged into `max_content_width` so horizontal scroll can
+    /// reach the end of the prose even on files whose only rows are messages.
+    max_full_width_content: std::cell::RefCell<usize>,
     // Only fully build spans for diff lines whose `line_idx` falls in this
     // half-open range; off-screen rows push `Line::default()` placeholders.
     visible_start: usize,
@@ -484,6 +488,7 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         remote_index: app.build_remote_thread_index(),
         comment_bars: std::cell::RefCell::new(Vec::new()),
         sbs_meta: std::cell::RefCell::new(std::collections::HashMap::new()),
+        max_full_width_content: std::cell::RefCell::new(0),
         visible_start,
         visible_end,
         search_style: styles::search_match_style(&app.theme),
@@ -630,6 +635,7 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         let mut m = ctx.sbs_meta.borrow_mut();
         std::mem::take(&mut *m)
     };
+    let max_full_width_content = *ctx.max_full_width_content.borrow();
     drop(ctx);
     app.comment_input_annotation_offset = input.annotation_offset;
 
@@ -663,7 +669,11 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
             spans.iter().map(|span| span.content.width()).sum::<usize>() + cut.total
         })
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        // Full-pane commit-message rows render outside `sbs_meta`, but their
+        // horizontal extent still gates scroll_x — include them here so `l`
+        // can pan long commit-message prose into view.
+        .max(max_full_width_content);
 
     app.diff_state.max_content_width = max_content_width;
 
@@ -772,6 +782,7 @@ pub(super) fn render_side_by_side_diff(frame: &mut Frame, app: &mut App, area: R
         theme: &app.theme,
         comment_bars: &comment_bars,
         fixed_gutters: true,
+        lineno_width: lw,
     };
 
     // Section-marker row tint (hunk headers + expand/hidden stubs).
@@ -1110,6 +1121,7 @@ fn render_context_line_side_by_side(
 
     // Add comments if any
     let mut cursor_info_out: Option<SideBySideCursorInfo> = None;
+    let source_line_row = line_idx.saturating_sub(1);
     // A context row exists on both sides, so comments anchored to either
     // line number render beneath it (Old first, matching unified mode).
     for (line_no, side) in [
@@ -1117,8 +1129,16 @@ fn render_context_line_side_by_side(
         (diff_line.new_lineno, LineSide::New),
     ] {
         let Some(line_no) = line_no else { continue };
-        let (next_idx, cursor_info) =
-            add_comments_to_line(line_no, line_comments, side, ctx, file_idx, line_idx, lines);
+        let (next_idx, cursor_info) = add_comments_to_line(
+            line_no,
+            line_comments,
+            side,
+            ctx,
+            file_idx,
+            source_line_row,
+            line_idx,
+            lines,
+        );
         line_idx = next_idx;
         cursor_info_out = cursor_info_out.or(cursor_info);
         if let Some(file) = ctx.app.diff_files.get(file_idx) {
@@ -1127,6 +1147,7 @@ fn render_context_line_side_by_side(
                 side,
                 ctx,
                 file.display_path(),
+                source_line_row,
                 line_idx,
                 lines,
             );
@@ -1316,6 +1337,7 @@ fn render_deletion_addition_pair_side_by_side(
         }
         line_idx += 1;
 
+        let source_line_row = line_idx.saturating_sub(1);
         // Add comments for deletion
         if let Some(del_line) = del_opt
             && let Some(old_ln) = del_line.old_lineno
@@ -1326,6 +1348,7 @@ fn render_deletion_addition_pair_side_by_side(
                 LineSide::Old,
                 ctx,
                 file_idx,
+                source_line_row,
                 line_idx,
                 lines,
             );
@@ -1339,6 +1362,7 @@ fn render_deletion_addition_pair_side_by_side(
                     LineSide::Old,
                     ctx,
                     file.display_path(),
+                    source_line_row,
                     line_idx,
                     lines,
                 );
@@ -1355,6 +1379,7 @@ fn render_deletion_addition_pair_side_by_side(
                 LineSide::New,
                 ctx,
                 file_idx,
+                source_line_row,
                 line_idx,
                 lines,
             );
@@ -1368,6 +1393,7 @@ fn render_deletion_addition_pair_side_by_side(
                     LineSide::New,
                     ctx,
                     file.display_path(),
+                    source_line_row,
                     line_idx,
                     lines,
                 );
@@ -1460,6 +1486,7 @@ fn render_standalone_addition_side_by_side(
 
     // Add comments if any
     let mut cursor_info_out: Option<SideBySideCursorInfo> = None;
+    let source_line_row = line_idx.saturating_sub(1);
     if let Some(new_ln) = diff_line.new_lineno {
         let (new_line_idx, cursor_info) = add_comments_to_line(
             new_ln,
@@ -1467,6 +1494,7 @@ fn render_standalone_addition_side_by_side(
             LineSide::New,
             ctx,
             file_idx,
+            source_line_row,
             line_idx,
             lines,
         );
@@ -1478,6 +1506,7 @@ fn render_standalone_addition_side_by_side(
                 LineSide::New,
                 ctx,
                 file.display_path(),
+                source_line_row,
                 line_idx,
                 lines,
             );
@@ -1509,17 +1538,44 @@ fn render_commit_message_line_side_by_side(
             indicator,
             styles::current_line_indicator_style(ctx.theme),
         )];
-        // Git-style two-space indent, then the message text at full width.
+        // Git-style two-space indent, then the message text at full width. A
+        // search needle highlights within the message exactly like it would on
+        // ordinary rows; feed it through `apply_search_highlight_text` so the
+        // overlay need not know about commit-message geometry.
         spans.push(Span::styled("  ".to_string(), ctx_style));
-        spans.push(Span::styled(diff_line.content.clone(), ctx_style));
+        let search = ctx.search_for(line_idx);
+        let content_spans = match search {
+            Some((needle, hl)) => {
+                apply_search_highlight_text(&diff_line.content, ctx_style, needle, hl)
+                    .map(|pairs| {
+                        pairs
+                            .into_iter()
+                            .map(|(style, text)| Span::styled(text, style))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_else(|| vec![Span::styled(diff_line.content.clone(), ctx_style)])
+            }
+            None => vec![Span::styled(diff_line.content.clone(), ctx_style)],
+        };
+        spans.extend(content_spans);
 
         lines.push(Line::from(spans));
     } else {
         lines.push(Line::default());
     }
+    // Track the message width so `max_content_width` and `scroll_right` can
+    // cap horizontal scroll at the real end of the full-width prose, not just
+    // at the half-pane limits from `sbs_meta`.
+    let msg_width = 2 + diff_line.content.width();
+    let mut max_full = ctx.max_full_width_content.borrow_mut();
+    if msg_width > *max_full {
+        *max_full = msg_width;
+    }
+    drop(max_full);
     line_idx += 1;
 
     let mut cursor_info_out: Option<SideBySideCursorInfo> = None;
+    let source_line_row = line_idx.saturating_sub(1);
     if let Some(new_ln) = diff_line.new_lineno {
         let (new_line_idx, cursor_info) = add_comments_to_line(
             new_ln,
@@ -1527,6 +1583,7 @@ fn render_commit_message_line_side_by_side(
             LineSide::New,
             ctx,
             file_idx,
+            source_line_row,
             line_idx,
             lines,
         );
@@ -1538,6 +1595,7 @@ fn render_commit_message_line_side_by_side(
                 LineSide::New,
                 ctx,
                 file.display_path(),
+                source_line_row,
                 line_idx,
                 lines,
             );
@@ -1676,6 +1734,7 @@ fn add_remote_threads_to_line(
     side: LineSide,
     ctx: &SideBySideContext,
     file_path: &std::path::Path,
+    source_line_row: usize,
     mut line_idx: usize,
     lines: &mut Vec<Line>,
 ) -> usize {
@@ -1708,18 +1767,21 @@ fn add_remote_threads_to_line(
         crate::ui::diff_view::push_comment_bar(
             &mut ctx.comment_bars.borrow_mut(),
             box_top_row,
+            source_line_row,
             Some(crate::model::LineRange::single(line_num)),
         );
     }
     line_idx
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_comments_to_line(
     line_num: u32,
     line_comments: &std::collections::HashMap<u32, Vec<crate::model::Comment>>,
     side: LineSide,
     ctx: &SideBySideContext,
     file_idx: usize,
+    source_line_row: usize,
     mut line_idx: usize,
     lines: &mut Vec<Line>,
 ) -> (usize, Option<SideBySideCursorInfo>) {
@@ -1785,6 +1847,7 @@ fn add_comments_to_line(
                     crate::ui::diff_view::push_comment_bar(
                         &mut ctx.comment_bars.borrow_mut(),
                         box_top_row,
+                        source_line_row,
                         line_range,
                     );
                 } else {
@@ -1822,6 +1885,7 @@ fn add_comments_to_line(
                     crate::ui::diff_view::push_comment_bar(
                         &mut ctx.comment_bars.borrow_mut(),
                         box_top_row,
+                        source_line_row,
                         line_range,
                     );
                 }
@@ -1870,6 +1934,7 @@ fn add_comments_to_line(
         crate::ui::diff_view::push_comment_bar(
             &mut ctx.comment_bars.borrow_mut(),
             box_top_row,
+            source_line_row,
             line_range,
         );
     }

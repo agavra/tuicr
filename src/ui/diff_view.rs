@@ -687,17 +687,22 @@ fn paint_annotation_group(
     paint: &OverlayPaint,
 ) {
     let (ann_idx, first_row, last_row) = group;
-    if paint.geom.content_width == 0 {
+    // Commit-message SBS rows are full-width prose: use their geometry so the
+    // selection highlight lands on the message text, not the empty right half.
+    let geom = if app.sbs_commit_message_at(ann_idx)
+        && let Some(inner) = app.diff_inner_area
+    {
+        app.sbs_commit_message_geometry(inner)
+    } else {
+        paint.geom
+    };
+    if geom.content_width == 0 {
         return;
     }
 
     let side = paint.sel.anchor.side;
     let group_height = (last_row - first_row) as usize + 1;
-    let pane_last_col = paint
-        .geom
-        .content_x_end
-        .saturating_sub(1)
-        .min(paint.inner_right);
+    let pane_last_col = geom.content_x_end.saturating_sub(1).min(paint.inner_right);
 
     let Some(content) = app.content_for_side(ann_idx, side) else {
         // A side-by-side row can be empty on the selection's side; nothing
@@ -728,7 +733,7 @@ fn paint_annotation_group(
         return;
     }
 
-    let row_ranges = app.content_row_char_ranges(content, paint.geom.content_width);
+    let row_ranges = app.content_row_char_ranges(content, geom.content_width);
     for which_row in 0..group_height {
         let (row_char_start, row_char_end) = row_ranges
             .get(which_row)
@@ -741,8 +746,8 @@ fn paint_annotation_group(
         }
         let col_lo_off = col_of_char(content, row_char_start, isect_lo) as u16;
         let col_hi_off = col_of_char(content, row_char_start, isect_hi) as u16;
-        let col_lo = (paint.geom.content_x_start + col_lo_off).min(pane_last_col);
-        let col_hi_excl = paint.geom.content_x_start + col_hi_off;
+        let col_lo = (geom.content_x_start + col_lo_off).min(pane_last_col);
+        let col_hi_excl = geom.content_x_start + col_hi_off;
         if col_hi_excl == 0 {
             continue;
         }
@@ -832,6 +837,13 @@ pub(super) fn is_line_highlighted(app: &App, viewport_idx: usize) -> bool {
 
 pub(super) fn unified_line_bg_style(line: &Line, theme: &Theme) -> Option<Style> {
     let prefix_span = line.spans.get(2)?;
+    // Only diff add/del rows get a solid row background. The prefix span's
+    // first glyph is the one-cell diff marker (`▌`) on those rows; comment
+    // boxes, section headers and the review header can share the span's fg
+    // (e.g. `comment_issue` == `diff_del`) but never start with `▌`.
+    if !prefix_span.content.starts_with('▌') {
+        return None;
+    }
     let default_bg = match prefix_span.style.fg {
         Some(fg) if fg == theme.diff_add => theme.diff_add_bg,
         Some(fg) if fg == theme.diff_del => theme.diff_del_bg,
@@ -997,15 +1009,21 @@ pub(super) struct DiffOverlayPaint<'a> {
     pub comment_bars: &'a [CommentBarAnchor],
     /// Side-by-side scrolls within each content cell, leaving its gutters fixed.
     pub fixed_gutters: bool,
+    /// Line-number column width used to size the gutter; the comment-box bar
+    /// sits in the stage-cell column (`inner.x + lineno_width + 1`) so wider
+    /// line numbers aren't overwritten by its glyph.
+    pub lineno_width: usize,
 }
 
-/// Records that an inline comment box at `box_top_row` (logical line index
-/// in the full diff stream) covers a range `height` rows tall — the bar
-/// painter extends `│` from `box_top_row - 1` up to `box_top_row - height`
-/// and caps the topmost row with `╭`.
+/// Records that an inline comment box anchors to one or more source lines.
+/// The bar painter extends `│` from `source_line_row - height + 1` down to
+/// `source_line_row` (the row of the anchor's `range.end` source line) and
+/// caps the topmost source row with `╭`, skipping any comment-box rows in
+/// between so stacked boxes on the same anchor do not overwrite each other's
+/// borders.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CommentBarAnchor {
-    pub box_top_row: usize,
+    pub source_line_row: usize,
     pub height: usize,
 }
 
@@ -1029,15 +1047,18 @@ pub(super) fn skip_comment_box(lines: &mut Vec<Line<'_>>, line_idx: &mut usize, 
 
 /// Per-call-site helper: record a bar anchor if the comment has a line
 /// range. No-op for file-level / review-level comments which don't anchor
-/// to a covered line span.
+/// to a covered line span. `source_line_row` is the logical row at which
+/// the anchor's `range.end` source line was emitted; the painter walks up
+/// `height - 1` more rows from there to cap the bar.
 pub(super) fn push_comment_bar(
     bars: &mut Vec<CommentBarAnchor>,
-    box_top_row: usize,
+    _box_top_row: usize,
+    source_line_row: usize,
     line_range: Option<crate::model::LineRange>,
 ) {
     if let Some(range) = line_range {
         bars.push(CommentBarAnchor {
-            box_top_row,
+            source_line_row,
             height: (range.end - range.start + 1) as usize,
         });
     }
@@ -1128,20 +1149,24 @@ pub(super) fn paint_comment_box_right_border(frame: &mut Frame, ctx: &DiffOverla
 }
 
 /// Inline comment-box "bar" overlay: for each tracked comment box that has
-/// a line range, draw a vertical bar at col 5 of the visible diff rows the
-/// comment covers, capped with a `╭` at the topmost covered row. Painted
-/// after the paragraph so the glyphs always win on their single cell.
+/// a line range, draw a vertical bar in the stage-cell column of the visible
+/// diff rows the comment covers, capped with a `╭` at the topmost covered
+/// source row. Skips rows that are themselves comment-box borders so a
+/// second box stacked on the same anchor cannot overwrite the first box's
+/// corners. Painted after the paragraph so the glyphs win on their one cell.
 pub(super) fn paint_comment_box_bar(frame: &mut Frame, ctx: &DiffOverlayPaint) {
     if ctx.inner.width == 0 || ctx.viewport_width == 0 || ctx.comment_bars.is_empty() {
         return;
     }
-    if !ctx.fixed_gutters && ctx.scroll_x > 4 {
+    // Place the bar at the stage-cell column: indicator(1) + lineno(lw).
+    let gutter_col = (ctx.lineno_width + 1) as u16;
+    if !ctx.fixed_gutters && ctx.scroll_x >= gutter_col as usize {
         return;
     }
     let bar_screen_col = if ctx.fixed_gutters {
-        ctx.inner.x + 5
+        ctx.inner.x + gutter_col
     } else {
-        ctx.inner.x + 5 - ctx.scroll_x as u16
+        ctx.inner.x + gutter_col - ctx.scroll_x as u16
     };
     if bar_screen_col >= ctx.inner.x + ctx.inner.width {
         return;
@@ -1170,13 +1195,25 @@ pub(super) fn paint_comment_box_bar(frame: &mut Frame, ctx: &DiffOverlayPaint) {
         if anchor.height == 0 {
             continue;
         }
-        let bar_top_logical = anchor.box_top_row.saturating_sub(anchor.height);
-        // Bar covers logical rows [bar_top_logical, box_top_row - 1].
+        // Bar covers the anchor's source-line rows: `[source - height + 1,
+        // source]`. Stacking boxes on the same anchor keeps the same cap
+        // row — idempotent, no clobbering — because they share `source_line_row`.
+        let bar_bottom = anchor.source_line_row;
+        let bar_top = bar_bottom.saturating_sub(anchor.height.saturating_sub(1));
         for (logical, y, rows) in &row_visual {
-            if *logical >= anchor.box_top_row {
+            if *logical > bar_bottom {
                 break;
             }
-            if *logical < bar_top_logical {
+            if *logical < bar_top {
+                continue;
+            }
+            // Skip rows that are themselves comment-box borders: stacked boxes
+            // already own their col-5 glyph, and overwriting it with `│` would
+            // destroy `├`/`╰` corners.
+            let in_window = logical
+                .checked_sub(ctx.scroll_offset)
+                .and_then(|i| ctx.visible_lines_unscrolled.get(i));
+            if in_window.and_then(comment_box_row).is_some() {
                 continue;
             }
             for r in 0..*rows {
@@ -1184,7 +1221,7 @@ pub(super) fn paint_comment_box_bar(frame: &mut Frame, ctx: &DiffOverlayPaint) {
                 if y >= ctx.inner.y + ctx.inner.height {
                     break;
                 }
-                let glyph = if *logical == bar_top_logical && r == 0 {
+                let glyph = if *logical == bar_top && r == 0 {
                     '╭'
                 } else {
                     '│'
@@ -1811,6 +1848,50 @@ pub(super) fn render_culled_run<'a, T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comment_box_top_row_is_not_classified_as_add_or_del() {
+        use crate::theme::Theme;
+        // A comment-box top row shares `comment_issue == diff_del` fg in the dark
+        // theme; the painter must still refuse it a solid del-row background.
+        let theme = Theme::dark();
+        let box_top = Line::from(vec![
+            Span::raw(" "),
+            Span::styled("    ╭── ", Style::default().fg(theme.diff_del)),
+            Span::styled("[ISSUE] ", Style::default().fg(theme.diff_del)),
+        ]);
+        assert!(unified_line_bg_style(&box_top, &theme).is_none());
+        // A real deletion row has `▌` in span 2 — classified as a deletion.
+        let del_row = Line::from(vec![
+            Span::raw(" "),
+            Span::styled("   4 ", Style::default()),
+            Span::styled("▌ ", Style::default().fg(theme.diff_del)),
+            Span::styled("- gone", Style::default().fg(theme.diff_del)),
+        ]);
+        assert_eq!(
+            unified_line_bg_style(&del_row, &theme).and_then(|s| s.bg),
+            Some(theme.diff_del_bg),
+        );
+    }
+
+    #[test]
+    fn stacked_comment_bars_share_source_row_and_single_cap() {
+        let mut bars = Vec::new();
+        let range = Some(crate::model::LineRange::single(4));
+        // Two comments on the same anchor land at different box positions but
+        // the source_line_row stays, so the painter caps `╭` on the same row.
+        push_comment_bar(&mut bars, 10, 9, range);
+        push_comment_bar(&mut bars, 13, 9, range);
+        assert_eq!(bars.len(), 2);
+        assert!(bars.iter().all(|b| b.source_line_row == 9 && b.height == 1));
+    }
+
+    #[test]
+    fn file_level_comment_does_not_push_a_bar() {
+        let mut bars = Vec::new();
+        push_comment_bar(&mut bars, 4, 3, None);
+        assert!(bars.is_empty());
+    }
 
     #[test]
     fn should_build_only_visible_rows_of_a_culled_run() {

@@ -963,6 +963,36 @@ impl App {
         self.horizontal_pan() - usize::from(gutter)
     }
 
+    /// Whether the annotation at `idx` is a side-by-side commit-message row:
+    /// these render full-width (no split into Old/New columns), so selection
+    /// paint and hit-testing use the whole pane instead of the half-pane
+    /// geometry a regular side-by-side row would.
+    pub(crate) fn sbs_commit_message_at(&self, idx: usize) -> bool {
+        if self.diff_view_mode != DiffViewMode::SideBySide {
+            return false;
+        }
+        match self.line_annotations.get(idx) {
+            Some(AnnotatedLine::SideBySideLine { file_idx, .. }) => self
+                .diff_files
+                .get(*file_idx)
+                .is_some_and(|f| f.is_commit_message),
+            _ => false,
+        }
+    }
+
+    /// Full-pane geometry for a side-by-side commit-message row: the message
+    /// starts just past the indicator and its two-space indent and reaches to
+    /// the inner right edge, same as [`render_commit_message_line_side_by_side`].
+    pub(crate) fn sbs_commit_message_geometry(&self, inner: ratatui::layout::Rect) -> PaneGeom {
+        const COMMIT_MSG_LEAD: u16 = 3; // indicator + two-space indent
+        let width = inner.width.saturating_sub(COMMIT_MSG_LEAD);
+        PaneGeom {
+            content_x_start: inner.x + COMMIT_MSG_LEAD,
+            content_x_end: inner.x + COMMIT_MSG_LEAD + width,
+            content_width: width as usize,
+        }
+    }
+
     pub fn pane_geometry(&self, inner: ratatui::layout::Rect, side: LineSide) -> PaneGeom {
         let w = self.lineno_width();
         match self.diff_view_mode {
@@ -1047,7 +1077,14 @@ impl App {
         let idx = self.diff_annotation_at_screen_row(screen_row)?;
         let inner = self.diff_inner_area?;
         let ann = self.line_annotations.get(idx)?;
-        let side = self.side_at_x(inner, screen_col, annotation_side_default(ann));
+        // Commit-message SBS rows are full-width prose; the side split would
+        // place clicks on the message's left half into the Old column (whose
+        // content_for_side is `None`), returning offset 0.
+        let side = if self.sbs_commit_message_at(idx) {
+            LineSide::New
+        } else {
+            self.side_at_x(inner, screen_col, annotation_side_default(ann))
+        };
 
         let zero_point = SelPoint {
             annotation_idx: idx,
@@ -1057,7 +1094,11 @@ impl App {
         let Some(content) = self.content_for_side(idx, side) else {
             return Some(zero_point);
         };
-        let geom = self.pane_geometry(inner, side);
+        let geom = if self.sbs_commit_message_at(idx) {
+            self.sbs_commit_message_geometry(inner)
+        } else {
+            self.pane_geometry(inner, side)
+        };
         if geom.content_width == 0 {
             return Some(zero_point);
         }
