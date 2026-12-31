@@ -302,7 +302,7 @@ fn editor_family(program: &str) -> EditorFamily {
             EditorFamily::PlusLine
         }
         "code" | "code-insiders" | "codium" | "cursor" => EditorFamily::GotoLine,
-        "fresh" => EditorFamily::PathLine,
+        "fresh" | "ms" => EditorFamily::PathLine,
         _ => EditorFamily::Plain,
     }
 }
@@ -435,16 +435,20 @@ mod tests {
     }
 
     #[test]
-    fn fresh_receives_line_suffixed_path() {
-        let command = EditorCommand::from_editor("fresh", &target(Some(42)));
-        assert_eq!(command.program, "fresh");
-        assert_eq!(args(&command), vec!["/repo/src/main.rs:42"]);
+    fn path_line_editors_receive_line_suffixed_path() {
+        for editor in ["fresh", "ms"] {
+            let command = EditorCommand::from_editor(editor, &target(Some(42)));
+            assert_eq!(command.program, editor);
+            assert_eq!(args(&command), vec!["/repo/src/main.rs:42"]);
+        }
     }
 
     #[test]
-    fn fresh_without_line_receives_bare_path() {
-        let command = EditorCommand::from_editor("fresh", &target(None));
-        assert_eq!(args(&command), vec!["/repo/src/main.rs"]);
+    fn path_line_editors_without_line_receive_bare_path() {
+        for editor in ["fresh", "ms"] {
+            let command = EditorCommand::from_editor(editor, &target(None));
+            assert_eq!(args(&command), vec!["/repo/src/main.rs"]);
+        }
     }
 
     #[test]
@@ -477,7 +481,7 @@ mod tests {
 
     #[test]
     fn terminal_and_unknown_editors_claim_the_terminal() {
-        for editor in ["vim", "nvim", "nano", "emacs", "helix", "kak"] {
+        for editor in ["vim", "nvim", "nano", "emacs", "helix", "kak", "ms"] {
             let command = EditorCommand::from_editor(editor, &target(Some(42)));
             assert_eq!(command.surface(), EditorSurface::Terminal, "{editor}");
         }
