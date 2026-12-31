@@ -127,7 +127,7 @@ pub(super) fn file_tree_lines(app: &App, visible_items: &[FileTreeItem]) -> Vec<
                 FileTreeItem::File { file_idx, depth } => {
                     let file = &app.diff_files[*file_idx];
                     let path = file.display_path();
-                    let (checkbox, checkbox_style) = if app.session.is_diff_reviewed(file) {
+                    let (checkbox, checkbox_style) = if app.is_diff_reviewed(file) {
                         (REVIEWED_BOX, styles::reviewed_style(&app.theme))
                     } else if app.is_diff_partly_reviewed(file) {
                         (

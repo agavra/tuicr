@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # PR #1030 review: c3 renames a.txt (edited by c2) to b.txt. Reviewing c3 and c2 together must not count a.txt as a
-# reviewed file of its own in `tuicr review list`. Baseline registered a.txt and marked it.
+# reviewed file of its own in `tuicr review list`. Red against an earlier draft of this branch, which registered a.txt
+# and marked it; since a subset mark leaves each commit's own diff alone, it guards against that.
 import json
 
 from e2e import Scenario, repos, scenario

@@ -123,7 +123,7 @@ impl App {
                 continue;
             }
             total += 1;
-            if self.session.is_diff_reviewed(file) {
+            if self.is_diff_reviewed(file) {
                 reviewed += 1;
             }
         }

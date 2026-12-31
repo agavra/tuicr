@@ -507,9 +507,10 @@ commit marks that commit's change to the file only. Another selection showing a 
 the file shows it unreviewed, and the mark comes back when a selection shows the same diff again.
 In a local review, marks also add up across commits. A file reviewed in every commit that changes
 it is reviewed for the whole review too, and unreviewing it in one of those commits unreviews it
-for the whole review. With several commits selected (but not all), `r` reviews or unreviews the
-file in each of them, and the file shows reviewed once each of them reviews it; reviewed in some of
-them but not all, it shows `◩` in the file tree and its header. A pull request review keeps each
+for the whole review. With several commits selected (but not all), the file shows reviewed once
+each of them reviews it, and reviewed in some of them but not all, it shows `◩` in the file tree
+and its header. `r` there reviews the diff shown only, since it can hide a change one commit made
+and a later one reverted; unreviewing it unreviews it in each selected commit too. A pull request review keeps each
 selection's mark on its own: that would take one forge request per commit.
 Only the whole review's mark counts toward `tuicr review list`'s `reviewed_count`.
 

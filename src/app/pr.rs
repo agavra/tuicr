@@ -759,6 +759,7 @@ impl App {
             self.pr_commits = commits;
         }
         self.commit_diff_cache.clear();
+        self.selection_reviewed.clear();
         self.saved_inline_selection = None;
         self.range_diff_files = (self.review_commits.len() > 1).then(|| self.diff_files.clone());
         self.visible_commit_count = self.review_commits.len();

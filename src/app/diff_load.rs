@@ -590,6 +590,7 @@ impl App {
             self.focused_panel = FocusedPanel::Diff;
         }
         self.commit_diff_cache.clear();
+        self.selection_reviewed.clear();
         self.saved_inline_selection = None;
     }
 
@@ -624,6 +625,7 @@ impl App {
         }
         self.review_commits = review_commits;
         self.commit_diff_cache.clear();
+        self.selection_reviewed.clear();
         self.saved_inline_selection = None;
 
         // `initial_commit_selection = oldest` opens scoped to a single commit; narrow
@@ -1281,6 +1283,7 @@ impl App {
         }
 
         self.diff_files = diff_files;
+        self.refresh_selection_reviewed();
         self.clear_expanded_gaps();
         // A reload can resolve the same change ID to a rewritten commit.
         self.invalidate_local_line_counts();
@@ -1936,6 +1939,7 @@ impl App {
         // refetches, which is the price of not showing one commit's diff under
         // another commit's name.
         self.commit_diff_cache.clear();
+        self.selection_reviewed.clear();
 
         match self.review_commits.len() {
             0 => {

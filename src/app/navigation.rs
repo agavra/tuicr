@@ -693,7 +693,7 @@ impl App {
         let reviewed = self
             .diff_files
             .get(current_file)
-            .is_some_and(|file| self.session.is_diff_reviewed(file));
+            .is_some_and(|file| self.is_diff_reviewed(file));
         if !reviewed && self.reveal_file_if_collapsed(current_file) {
             self.rebuild_annotations();
         }
@@ -1712,11 +1712,7 @@ impl App {
         if !self.file_passes_filter(file) {
             return 0;
         }
-        let banner = if self.session.is_diff_reviewed(file) {
-            1
-        } else {
-            0
-        };
+        let banner = if self.is_diff_reviewed(file) { 1 } else { 0 };
         banner + self.file_render_body_height(file_idx, file)
     }
 

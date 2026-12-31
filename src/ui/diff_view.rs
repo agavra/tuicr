@@ -38,7 +38,7 @@ pub(super) const REVIEWED_BANNER_TEXT: &str = "  Marked reviewed -- r to re-open
 /// single width computation (`row_height`).
 pub(super) fn file_header_prefix_text(app: &App, file_idx: usize, file: &DiffFile) -> String {
     let path = file.display_path();
-    let review_mark = if app.session.is_diff_reviewed(file) {
+    let review_mark = if app.is_diff_reviewed(file) {
         "✓ "
     } else if app.is_diff_partly_reviewed(file) {
         "◩ "
@@ -1559,7 +1559,7 @@ pub(super) fn append_file_preamble<'a>(
     if app.should_collapse_file(file_idx) {
         return FileBody::Collapsed;
     }
-    if app.session.is_diff_reviewed(file) && app.is_single_file_view {
+    if app.is_diff_reviewed(file) && app.is_single_file_view {
         let indicator = cursor_indicator(*line_idx, current_line_idx);
         lines.push(Line::from(vec![
             Span::styled(indicator, styles::current_line_indicator_style(&app.theme)),

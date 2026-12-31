@@ -487,7 +487,11 @@ impl App {
         for (path, latest_review) in &latest.files {
             if !current.files.contains_key(path) {
                 current.files.insert(path.clone(), latest_review.clone());
-                changed += latest_review.comment_count();
+                // Marks count too: a file brought in with only a mark still
+                // changes what the view shows.
+                changed += latest_review.comment_count()
+                    + latest_review.reviewed_diffs.len()
+                    + latest_review.reviewed_hunks.len();
                 continue;
             }
 

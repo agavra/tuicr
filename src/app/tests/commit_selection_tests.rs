@@ -1918,8 +1918,7 @@ fn show_rows(app: &mut App, start: usize, end: usize) {
 }
 
 fn shown_diff_reviewed(app: &App, path: &Path) -> bool {
-    app.session
-        .is_diff_reviewed(&app.diff_files[loaded_file_idx(app, path)])
+    app.is_diff_reviewed(&app.diff_files[loaded_file_idx(app, path)])
 }
 
 /// a -> b -> c, c and b selected: their diff of the file is reviewed once
@@ -1944,46 +1943,73 @@ fn should_review_a_diff_of_several_commits_once_each_of_them_is_reviewed() {
     show_rows(&mut app, 0, 1);
     let file = &app.diff_files[loaded_file_idx(&app, &path)];
     assert!(
-        app.session.is_diff_reviewed(file),
+        app.is_diff_reviewed(file),
         "a diff reviewed in each of its commits shows unreviewed"
     );
     assert!(!app.is_diff_partly_reviewed(file));
 }
 
-/// A mark on several commits is a mark on each of them: unmarking c and b
-/// unmarks each, so the whole review's mark goes with them while a keeps its.
-#[test]
-fn should_mark_each_commit_of_a_diff_of_several_commits() {
+fn three_commit_app_with_two_commit_diff(hash: u64) -> (App, PathBuf) {
     let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
     app.commit_diff_cache.insert(
         (0, 1),
         vec![DiffFile {
-            content_hash: 50,
+            content_hash: hash,
             ..commit_only_file(&path, vec![one_line_hunk()])
         }],
     );
+    (app, path)
+}
+
+/// A diff of several commits can hide a change one of them made and a later
+/// one reverted, so marking it marks that diff only, not each commit's own.
+#[test]
+fn should_not_mark_each_commit_when_marking_a_diff_of_several() {
+    let (mut app, path) = three_commit_app_with_two_commit_diff(50);
     show_rows(&mut app, 0, 1);
     app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
-    mark_on_commit(&mut app, 2, &path);
+    assert!(shown_diff_reviewed(&app, &path));
+
+    for row in [0, 1] {
+        show_rows(&mut app, row, row);
+        assert!(
+            !shown_diff_reviewed(&app, &path),
+            "marking c and b marked row {row}'s own diff"
+        );
+    }
+    show_rows(&mut app, 0, 1);
     assert!(
-        app.session.is_file_reviewed(&path),
-        "marking c and b then a reviews the file in total"
+        shown_diff_reviewed(&app, &path),
+        "the mark on c and b is gone"
     );
+}
 
+/// Unmarking a diff of several commits unmarks each of them, so neither it
+/// nor the whole review reads back as reviewed while a keeps its mark.
+#[test]
+fn should_unmark_each_commit_when_unmarking_a_diff_of_several() {
+    let (mut app, path) = three_commit_app_with_two_commit_diff(50);
+    for row in [0, 1, 2] {
+        mark_on_commit(&mut app, row, &path);
+    }
+    assert!(app.session.is_file_reviewed(&path));
     show_rows(&mut app, 0, 1);
+    assert!(shown_diff_reviewed(&app, &path));
+
     app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
 
+    assert!(!shown_diff_reviewed(&app, &path));
     assert!(!app.session.is_file_reviewed(&path));
     for (row, reviewed) in [(0, false), (1, false), (2, true)] {
         show_rows(&mut app, row, row);
         assert_eq!(shown_diff_reviewed(&app, &path), reviewed, "row {row}");
     }
+    show_rows(&mut app, 0, 1);
+    assert!(!shown_diff_reviewed(&app, &path));
 }
 
-/// c edits my_file.txt, b renames old.txt to it, a edits old.txt. Marking
-/// b and a together must not register old.txt as a reviewed file of its own.
-#[test]
-fn should_not_count_a_file_by_its_old_name_when_marking_across_a_rename() {
+/// c edits my_file.txt, b renames old.txt to it, a edits old.txt.
+fn three_commit_app_with_a_rename() -> (App, PathBuf, PathBuf) {
     let (mut app, path) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
     let old = PathBuf::from("old.txt");
     for file in app.commit_diff_cache.get_mut(&(1, 1)).unwrap() {
@@ -2004,6 +2030,14 @@ fn should_not_count_a_file_by_its_old_name_when_marking_across_a_rename() {
             ..commit_only_file(&path, vec![one_line_hunk()])
         }],
     );
+    (app, path, old)
+}
+
+/// Marking b and a together must not register old.txt as a reviewed file
+/// of its own.
+#[test]
+fn should_not_count_a_file_by_its_old_name_when_marking_across_a_rename() {
+    let (mut app, path, old) = three_commit_app_with_a_rename();
 
     show_rows(&mut app, 1, 2);
     app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
@@ -2018,7 +2052,99 @@ fn should_not_count_a_file_by_its_old_name_when_marking_across_a_rename() {
         shown_diff_reviewed(&app, &path),
         "the mark on b and a did not read back"
     );
+}
+
+/// a's own diff is marked, shown and toggled under old.txt only: marking b
+/// and a together, then marking and unmarking a alone, leaves a unreviewed,
+/// so the whole review stays unreviewed once c and b are marked.
+#[test]
+fn should_keep_a_commits_mark_under_the_name_it_shows() {
+    let (mut app, path, old) = three_commit_app_with_a_rename();
+    show_rows(&mut app, 1, 2);
+    app.toggle_reviewed_for_file_idx(loaded_file_idx(&app, &path), true);
+
+    show_rows(&mut app, 2, 2);
+    assert!(!shown_diff_reviewed(&app, &old));
+    mark_on_commit(&mut app, 2, &old);
+    mark_on_commit(&mut app, 2, &old);
+    mark_on_commit(&mut app, 1, &path);
     mark_on_commit(&mut app, 0, &path);
-    assert!(app.session.is_file_reviewed(&path));
-    assert_eq!(app.session.reviewed_count(), 1);
+
+    assert!(
+        app.session
+            .files
+            .values()
+            .all(|review| !review.is_diff_reviewed(10)),
+        "a's diff is still marked somewhere"
+    );
+    assert!(
+        !app.session.is_file_reviewed(&path),
+        "the whole review is reviewed while a is not"
+    );
+}
+
+/// A diff of several commits shown reviewed from its commits' own marks
+/// follows those marks however they change: `:clear` here.
+#[test]
+fn should_unreview_a_diff_of_several_commits_when_clear_drops_their_marks() {
+    let (mut app, path) = three_commit_app_with_two_commit_diff(50);
+    for row in [0, 1] {
+        mark_on_commit(&mut app, row, &path);
+    }
+    show_rows(&mut app, 0, 1);
+    assert!(shown_diff_reviewed(&app, &path));
+
+    app.clear_comments(ClearScope::CommentsAndReviewed);
+
+    assert!(
+        !shown_diff_reviewed(&app, &path),
+        "the diff still shows reviewed with no mark left"
+    );
+}
+
+/// The same when another process unmarks a commit: the session poll merges
+/// the change, then rebuilds the view.
+#[test]
+fn should_unreview_a_diff_of_several_commits_when_a_merged_change_unmarks_one() {
+    let (mut app, path) = three_commit_app_with_two_commit_diff(50);
+    for row in [0, 1] {
+        mark_on_commit(&mut app, row, &path);
+    }
+    show_rows(&mut app, 0, 1);
+    assert!(shown_diff_reviewed(&app, &path));
+
+    app.session
+        .get_file_mut(&path)
+        .unwrap()
+        .set_diff_reviewed(30, false);
+    app.rebuild_annotations();
+
+    assert!(
+        !shown_diff_reviewed(&app, &path),
+        "the diff still shows reviewed with c unmarked"
+    );
+}
+
+/// A merged session bringing a file this one never registered, with only a
+/// mark on it, counts as a change, which is what makes the session poll
+/// rebuild the view.
+#[test]
+fn should_count_a_merged_file_holding_only_marks_as_a_change() {
+    let (app, _) = three_commit_app_with_file_diffs([Some(30), Some(20), Some(10)]);
+    let mut current = app.session.clone();
+    let base = app.session.clone();
+    let mut latest = app.session.clone();
+    let old = DiffFile {
+        content_hash: 10,
+        ..commit_only_file(Path::new("old.txt"), vec![one_line_hunk()])
+    };
+    latest.add_diff_file(&old);
+    latest
+        .get_file_mut(&PathBuf::from("old.txt"))
+        .unwrap()
+        .set_diff_reviewed(10, true);
+
+    let changed = App::merge_external_session_changes(&mut current, &base, &latest);
+
+    assert!(changed > 0, "the merged mark does not count as a change");
 }

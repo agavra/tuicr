@@ -1704,6 +1704,10 @@ pub struct App {
     pub worktree_status: Option<VcsChangeStatus>,
     /// Cached individual/subrange diffs keyed by (start_idx, end_idx) into review_commits
     pub commit_diff_cache: HashMap<(usize, usize), Vec<DiffFile>>,
+    /// Files on screen whose diff of several commits shows reviewed because
+    /// each commit's own diff is (`refresh_selection_reviewed`): display path
+    /// to the content hash it holds for.
+    pub(in crate::app) selection_reviewed: HashMap<PathBuf, u64>,
     /// Full-range (every commit) diff cache, used to restore the widened view
     pub range_diff_files: Option<Vec<DiffFile>>,
     /// Saved inline selection range when entering full commit select mode via :commits

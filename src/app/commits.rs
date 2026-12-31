@@ -1272,16 +1272,21 @@ impl App {
         }
     }
 
-    /// Partial marks need every commit's own diff. Until some commit holds a
-    /// mark of its own there is nothing to show, so skip the requests.
-    pub(in crate::app) fn load_single_commit_diffs_for_partial_marks(&mut self) {
-        let has_commit_marks = self.session.files.values().any(|review| {
+    /// Some file holds a mark that is not its whole-review one: a commit's or
+    /// a selection's.
+    pub(in crate::app) fn has_commit_marks(&self) -> bool {
+        self.session.files.values().any(|review| {
             review
                 .reviewed_diffs
                 .iter()
                 .any(|hash| Some(*hash) != review.content_hash)
-        });
-        if has_commit_marks {
+        })
+    }
+
+    /// Partial marks need every commit's own diff. Until some commit holds a
+    /// mark of its own there is nothing to show, so skip the requests.
+    pub(in crate::app) fn load_single_commit_diffs_for_partial_marks(&mut self) {
+        if self.has_commit_marks() {
             self.load_single_commit_diffs();
         }
     }
@@ -1293,17 +1298,45 @@ impl App {
     /// for the rows after it. `None` for a row whose diff is unloaded.
     pub(in crate::app) fn row_diffs_of<'a>(
         &'a self,
-        mut path: &'a Path,
+        path: &'a Path,
         start: usize,
         end: usize,
     ) -> Vec<Option<&'a DiffFile>> {
+        Self::row_diffs_in(&self.row_indexes(start, end), path)
+    }
+
+    /// Rows `start..=end`'s own diffs keyed by display path, so many files
+    /// can walk them (`row_diffs_in`) without a scan per file. `None` for a
+    /// row whose diff is unloaded.
+    pub(in crate::app) fn row_indexes(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> Vec<Option<HashMap<&Path, &DiffFile>>> {
+        (start..=end)
+            .map(|row| {
+                self.commit_diff_cache.get(&(row, row)).map(|files| {
+                    files
+                        .iter()
+                        .map(|file| (file.display_path().as_path(), file))
+                        .collect()
+                })
+            })
+            .collect()
+    }
+
+    /// `row_diffs_of` over rows already indexed by `row_indexes`.
+    pub(in crate::app) fn row_diffs_in<'a>(
+        rows: &[Option<HashMap<&'a Path, &'a DiffFile>>],
+        mut path: &'a Path,
+    ) -> Vec<Option<&'a DiffFile>> {
         let mut diffs = Vec::new();
-        for row in start..=end {
-            let Some(files) = self.commit_diff_cache.get(&(row, row)) else {
+        for row in rows {
+            let Some(files) = row else {
                 diffs.push(None);
                 continue;
             };
-            let Some(file) = files.iter().find(|file| file.display_path() == path) else {
+            let Some(file) = files.get(path).copied() else {
                 continue;
             };
             if file.status == FileStatus::Renamed
@@ -1317,36 +1350,20 @@ impl App {
     }
 
     /// Every one of rows `start..=end` that changes `path` has its own diff of
-    /// it marked, and one at least does (`is_row_diff_reviewed`). False while
-    /// a row's diff is unloaded.
+    /// it marked, and one at least does. Each mark is looked up under the
+    /// file's name in its row, where that row's own view shows and toggles
+    /// it. False while a row's diff is unloaded.
     pub(in crate::app) fn is_reviewed_in_each_row(
         &self,
         path: &Path,
         start: usize,
         end: usize,
     ) -> bool {
-        let whole_path = self.newest_name_of(path, start);
         let diffs = self.row_diffs_of(path, start, end);
         !diffs.is_empty()
             && diffs
                 .into_iter()
-                .all(|file| file.is_some_and(|file| self.is_row_diff_reviewed(file, &whole_path)))
-    }
-
-    /// A row's own diff is marked under the file's name in that row, or, when
-    /// no view registered that name, under the whole review's file
-    /// (`whole_path`), so an old name never counts as a file of its own.
-    pub(in crate::app) fn is_row_diff_reviewed(
-        &self,
-        row_diff: &DiffFile,
-        whole_path: &Path,
-    ) -> bool {
-        self.session.is_diff_reviewed(row_diff)
-            || self
-                .session
-                .files
-                .get(whole_path)
-                .is_some_and(|review| review.is_diff_reviewed(row_diff.content_hash))
+                .all(|file| file.is_some_and(|file| self.session.is_diff_reviewed(file)))
     }
 
     /// The name `path`, as row `row` has it, takes in the newest row, after
@@ -1445,7 +1462,6 @@ impl App {
         self.file_list_state = FileListState::default();
         self.clear_expanded_gaps();
         self.load_single_commit_diffs_for_partial_marks();
-        self.derive_selection_marks();
         self.insert_commit_message_if_single();
         self.sort_files_by_directory(true);
         self.expand_all_dirs();

@@ -223,6 +223,9 @@ impl App {
         // missed call site would desynchronize the annotations from the
         // render. Repeat calls over an unchanged file set do no work.
         self.detect_generated_files();
+        // The same goes for a diff of several commits reviewed from its
+        // commits' own marks.
+        self.refresh_selection_reviewed();
 
         self.line_annotations.clear();
         self.navigation_index.file_start_offsets.clear();
@@ -342,7 +345,7 @@ impl App {
             if self.should_collapse_file(file_idx) {
                 continue;
             }
-            if self.session.is_diff_reviewed(file) && self.is_single_file_view {
+            if self.is_diff_reviewed(file) && self.is_single_file_view {
                 self.line_annotations
                     .push(AnnotatedLine::ReviewedBanner { file_idx });
             }

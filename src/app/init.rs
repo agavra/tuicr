@@ -727,6 +727,7 @@ impl App {
             initial_comments_visibility: None,
             worktree_status: None,
             commit_diff_cache: HashMap::new(),
+            selection_reviewed: HashMap::new(),
             range_diff_files: None,
             saved_inline_selection: None,
             selector_opened_from_review: false,
