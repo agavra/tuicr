@@ -483,7 +483,7 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ),
         help_row(
             keys(K::Diff, &[A::AddLineComment]),
-            "Add line comment or reply on a comment",
+            "Add line comment or reply to a local comment",
         ),
         help_row(keys(K::Diff, &[A::AddFileComment]), "Add file comment"),
         help_row(keys(K::Diff, &[A::AddReviewComment]), "Add review comment"),

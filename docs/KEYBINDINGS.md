@@ -196,7 +196,7 @@ The title shows the selected comment's position and the total (`Comments · 17/3
 | `r` | Toggle file reviewed, saved at once (on the PR description: mark it reviewed and collapse it to one row) |
 | `R` | Toggle hunk reviewed, saved at once |
 | `Space` | Expand / collapse the file under the cursor, independent of reviewed/generated status (diff panel; no effect in single-file view) |
-| `c` | Add a line comment (on a file or hunk header it asks you to move to a diff line; use `C` for a file comment); on an existing comment, reply at that comment's anchor |
+| `c` | Add a line comment (on a file or hunk header tuicr asks you to move to a diff line; use `C` for a file comment); on an existing local comment, reply at that comment's anchor |
 | `C` | Add file comment |
 | `<leader>c` | Add review comment |
 | `v` / `V` | Enter visual mode for range comments |
