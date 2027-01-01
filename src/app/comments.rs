@@ -1030,6 +1030,27 @@ impl App {
         self.comment_is_review_level = true;
     }
 
+    /// Opens a reply to the comment at `location`, inheriting the parent's anchor
+    /// (line, range, file or review) and `commit_id`. The reply is a local draft
+    /// on any parent, including pushed or submitted ones.
+    pub(crate) fn enter_reply_mode(&mut self, location: &CommentLocation) {
+        let Some(parent) = self.find_comment(location) else {
+            self.set_warning("Reply target comment is no longer available");
+            return;
+        };
+        let parent_range = parent.line_range;
+        let parent_commit_id = parent.commit_id.clone();
+        match location {
+            CommentLocation::Line { line, side, .. } => match parent_range {
+                Some(range) => self.enter_range_comment_mode(range, *side),
+                None => self.enter_line_comment_mode(*line, *side),
+            },
+            CommentLocation::File { .. } => self.enter_file_comment_mode(),
+            CommentLocation::Review { .. } => self.enter_review_comment_mode(),
+        }
+        self.reply_commit_id = Some(parent_commit_id);
+    }
+
     pub fn exit_comment_mode(&mut self) {
         self.input_mode = InputMode::Normal;
         self.comment_buffer.clear();
@@ -1041,6 +1062,30 @@ impl App {
         self.comment_is_review_level = false;
         self.editing_comment_id = None;
         self.comment_line_range = None;
+        self.reply_commit_id = None;
+    }
+
+    /// Opens a line comment on `line`, or a file comment when `line` is `None`.
+    pub fn enter_comment_mode(&mut self, file_level: bool, line: Option<(u32, LineSide)>) {
+        match line {
+            Some((line, side)) => {
+                self.enter_line_comment_mode(line, side);
+                if file_level {
+                    self.set_warning(
+                        "enter_comment_mode: conflicting args file_level=true and line=Some(..)",
+                    );
+                }
+            }
+            None => {
+                // A comment without a line anchor is file-level.
+                self.enter_file_comment_mode();
+                if !file_level {
+                    self.set_warning(
+                        "enter_comment_mode: conflicting args file_level=false and line=None",
+                    );
+                }
+            }
+        }
     }
 
     /// Resets the comment box to a new empty comment. Every entry point that
@@ -1058,6 +1103,7 @@ impl App {
         self.comment_line = None;
         self.comment_line_range = None;
         self.editing_comment_id = None;
+        self.reply_commit_id = None;
     }
 
     /// A file-scoped comment box and its saved comment render in the file body,
@@ -1096,6 +1142,7 @@ impl App {
 
         let mut message = "Error: Could not save comment".to_string();
         let mut autosave_error = None;
+        let mut anchor_conflict: Option<&'static str> = None;
 
         // Check if we're editing an existing comment
         if let Some(editing_id) = self.editing_comment_id.clone() {
@@ -1154,8 +1201,24 @@ impl App {
                 Err(e) => format!("Error: Could not save comment: {e}"),
             };
         } else if let Some(path) = self.current_file_path().cloned() {
-            let commit_id = self.commit_id_for_new_comment_on(&path);
+            // A reply keeps its parent's `commit_id` so it stays visible
+            // exactly where the parent is, even after the selection widens.
+            let commit_id = match self.reply_commit_id.clone() {
+                Some(inherited) => inherited,
+                None => self.commit_id_for_new_comment_on(&path),
+            };
             let (target, success_message) = if self.comment_is_file_level {
+                anchor_conflict = if self.comment_line.is_some() {
+                    Some(
+                        "save_comment: conflicting args comment_is_file_level=true and comment_line=Some(..)",
+                    )
+                } else if self.comment_line_range.is_some() {
+                    Some(
+                        "save_comment: conflicting args comment_is_file_level=true and comment_line_range=Some(..)",
+                    )
+                } else {
+                    None
+                };
                 (
                     CommentTarget::File { path },
                     "File comment added".to_string(),
@@ -1173,6 +1236,10 @@ impl App {
                     format!("Comment added to line {line}"),
                 )
             } else {
+                // A comment without a line anchor is file-level.
+                anchor_conflict = Some(
+                    "save_comment: conflicting args comment_is_file_level=false and comment_line=None",
+                );
                 (
                     CommentTarget::File { path },
                     "File comment added".to_string(),
@@ -1200,6 +1267,8 @@ impl App {
         }
         if let Some(error) = autosave_error {
             self.set_error(error);
+        } else if let Some(warning) = anchor_conflict {
+            self.set_warning(warning);
         } else {
             self.set_message(message);
         }

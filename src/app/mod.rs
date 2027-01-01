@@ -1328,6 +1328,13 @@ pub struct App {
     pub comment_is_file_level: bool,
     pub comment_line: Option<(u32, LineSide)>,
     pub editing_comment_id: Option<String>,
+    /// `commit_id` of the comment being replied to, while a reply is being written.
+    ///
+    /// - `None` — the open comment is not a reply; its `commit_id` comes from the
+    ///   current commit selection.
+    /// - `Some(parent_commit_id)` — the open comment is a reply and is saved with
+    ///   `parent_commit_id`, which is `None` when the parent has no commit.
+    pub(crate) reply_commit_id: Option<Option<String>>,
 
     pub visual_selection: Option<VisualSelection>,
     /// True once the active mouse drag has actually moved off the press cell.

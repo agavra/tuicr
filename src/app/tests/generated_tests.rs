@@ -663,6 +663,22 @@ fn a_comment_started_on_a_collapsed_header_opens_the_file() {
 }
 
 #[test]
+fn enter_comment_mode_opens_a_collapsed_file_for_a_file_comment() {
+    let dir = repo();
+    let mut app = collapsing_app(&dir, &["api.pb.go"]);
+    app.diff_state.cursor_line = 0;
+    assert!(matches!(
+        app.line_annotations.first(),
+        Some(AnnotatedLine::FileHeader { file_idx: 0 })
+    ));
+
+    app.enter_comment_mode(true, None);
+
+    assert!(app.comment_is_file_level);
+    assert!(!collapsed(&app, "api.pb.go"));
+}
+
+#[test]
 fn a_review_comment_keeps_a_collapsed_file_collapsed() {
     let dir = repo();
     let mut app = collapsing_app(&dir, &["api.pb.go"]);
