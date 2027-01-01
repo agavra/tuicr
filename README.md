@@ -20,6 +20,7 @@ clipboard for your agent.
 - **One continuous diff.** Every changed file scrolls past in one stream, as on a GitHub PR page.
 - **Untracked files beside code.** Include local notes or checklists in a Git revision review with `-r` and `--file`.
 - **Generated files collapse by default.** Press `Space` to expand them in the diff.
+- **Search across folds.** Opt into `foldopen = ["search"]` to find matches inside collapsed reviewed files; `/`, `n` and `N` reveal the matching file without changing its reviewed mark.
 - **PR-style comments.** Comment on a line, a range, a file or the whole review, and suggest code changes.
 - **Review tracking.** Mark files or hunks reviewed. The marks persist across sessions.
 - **git, jj and Mercurial.** Uncommitted changes, commit ranges, or a forge PR/MR.

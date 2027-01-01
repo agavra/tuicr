@@ -311,6 +311,7 @@ pub struct AppConfig {
     pub word_diff: Option<bool>,
     pub export_legend: Option<bool>,
     pub cursor_line: Option<bool>,
+    pub foldopen: Option<Vec<String>>,
     pub search_highlight: Option<bool>,
     pub mouse: Option<bool>,
     /// Lines scrolled per vertical mouse wheel tick. Defaults to
@@ -432,6 +433,7 @@ const KNOWN_KEYS: &[&str] = &[
     "export_legend",
     "cursor_line",
     "search_highlight",
+    "foldopen",
     "mouse",
     "mouse_scroll_lines",
     "comment_vim",
@@ -887,6 +889,7 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
         wrap_style: read_enum(table, "wrap_style", &["flow", "gutter"], &mut warnings),
         export_legend: read_bool(table, "export_legend", &mut warnings),
         cursor_line: read_bool(table, "cursor_line", &mut warnings),
+        foldopen: read_enum_list(table, "foldopen", &["search"], &mut warnings),
         search_highlight: read_bool(table, "search_highlight", &mut warnings),
         mouse: read_bool(table, "mouse", &mut warnings),
         mouse_scroll_lines: read_mouse_scroll_lines(table, &mut warnings),
@@ -1814,6 +1817,26 @@ mod tests {
         assert_eq!(
             outcome.config.as_ref().and_then(|cfg| cfg.show_reviewed),
             None
+        );
+        assert_eq!(outcome.warnings.len(), 1);
+    }
+
+    #[test]
+    fn should_parse_foldopen_search() {
+        let outcome = parse_config(r#"foldopen = ["search"]"#);
+        assert_eq!(
+            outcome.config.as_ref().and_then(|cfg| cfg.foldopen.clone()),
+            Some(vec!["search".to_string()])
+        );
+        assert!(outcome.warnings.is_empty());
+    }
+
+    #[test]
+    fn should_warn_and_drop_unknown_foldopen_values() {
+        let outcome = parse_config(r#"foldopen = ["search", "bogus"]"#);
+        assert_eq!(
+            outcome.config.as_ref().and_then(|cfg| cfg.foldopen.clone()),
+            Some(vec!["search".to_string()])
         );
         assert_eq!(outcome.warnings.len(), 1);
     }

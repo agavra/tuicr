@@ -102,6 +102,7 @@ impl App {
     pub fn set_show_reviewed(&mut self, show: bool) {
         self.file_filter.show_reviewed = show;
         self.apply_file_filter_change();
+        self.refresh_search_matches();
         self.report_show_reviewed();
     }
 

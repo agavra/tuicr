@@ -147,6 +147,7 @@ impl App {
     pub fn set_collapse_generated(&mut self, collapse: bool) {
         self.collapse_generated = collapse;
         self.rebuild_annotations();
+        self.refresh_search_matches();
 
         self.diff_state.cursor_line = self.diff_state.cursor_line.min(self.max_cursor_line());
         let max_scroll = self
