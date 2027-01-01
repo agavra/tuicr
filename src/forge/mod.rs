@@ -372,7 +372,7 @@ pub(crate) fn remotes(repo_root: &Path) -> Vec<(String, String)> {
     let mut all: Vec<(String, String)> = Vec::new();
     let mut push = |name: &str| {
         if let Ok(remote) = repo.find_remote(name)
-            && let Some(url) = remote.url()
+            && let Ok(url) = remote.url()
         {
             all.push((name.to_string(), url.to_string()));
         }
