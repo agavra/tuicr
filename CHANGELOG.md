@@ -2,6 +2,87 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.32.0] - 2027-01-01
+
+### Bug Fixes
+
+- **nix:** Add aws-lc to buildInputs for aws-lc-sys 0.48 (#1068)
+- **review:** Display expander button even when its adjacent hunk is collapsed (#1071)
+- **path:** Normalize dot-prefixed pathspecs (#1077)
+- **diff:** Accept blank context lines without space prefix (#1078)
+- **stdin:** Preserve no-prefix paths starting with diff prefix letters (#1079)
+- **review:** Save reviewed marks as they are made (#1081)
+- **sessions:** Drop locked comments when deleting the open review (#1085)
+- **selector:** Show checkout VCS on Local tab in PR mode (#1094)
+- **search:** Match remote comment search against forge badge (#1095)
+- **export:** Name the PR's forge in default remote-comments header (#1096)
+- **single-file:** Defer startup scroll until viewport is measured (#1087) (#1088)
+- **review:** Keep whole-review marks across narrowed reloads (#1028) (#1104)
+- **pr:** Refresh read-only state on same-head reload (#1091) (#1105)
+- **all-files:** Honor repository-root ignore rules from a subdirectory (#1106)
+- **diff:** Handle zero-count hunk sides in gap math (#1109)
+- **github:** Preserve stderr for non-permission HTTP 403 on review submit (#1119)
+- Harden persistence locks/registry, slug parsing, CLI validation, and input/update bugs (#1145)
+- **vcs,syntax,theme:** Fix jj 0.48 timestamps, git glob/textconv, hg encoding, stdin paths, cyclic grammars, and themes (#1146)
+- **app:** Fix PR editor/submit range guards, watch/gap state, mouse hscroll, subdir attributes, and picker paths (#1149)
+- **forge:** Fix GitLab diff anchoring, GitHub/Azure/Gitea pagination & parsers, Gerrit refs, and PR retarget race (#1147)
+- **ui:** Fix modal/selector/layout bugs, honest non-pending draft wording, and deduplicate help_popup (-570 lines) (#1148)
+- **ui:** Fix unified comment bg, SBS commit-message search/hscroll/selection, and comment bar layout (#1151)
+
+### Documentation
+
+- Add multi-SCM/forge core-isolation invariant (#1) to AGENTS.md (#1093)
+
+### Features
+
+- **pr:** Open the PR in the browser and bind keys to copy its URL (#1074)
+- **cli:** Export the bundled tuicr skill to a directory (#1080)
+- **forge:** Support Forgejo/Codeberg through the Gitea backend (#1083)
+- **diff:** Add viewport jump actions and bind H/L (#1082) (#1086)
+- **submit:** Allow a comment review on a merged or closed PR (#1091)
+- **input:** Fuzzy-find files in <leader>p file picker (#1089)
+- **config:** Add remote key as the default for --remote (#1113)
+- **layout:** Support file_list_position = "top" (#1125)
+- **config:** Add complete_file_on_hunks option (#1120)
+- **github:** Rebuild the PR diff when it exceeds 300 files (#636)
+
+### Performance
+
+- **diff:** Key line-count cache by rev+path, memoize failures, and fetch PR line counts off UI thread (#1130)
+- **persistence:** Index session discovery, empty-prune, and display-slug metadata in manifest (#1132)
+- **render:** Cap per-line syntax highlight, window long lines, and preallocate frame lines (#1133)
+- **theme:** Recolor ordinary diff hunks on demand (#1137)
+- **tree:** Reconcile collapsed directories on reload in a single ancestor pass (#1134)
+- **ui:** Avoid hover mouse tracking and skip redraws on MouseEventKind::Moved (#1128)
+- **word_diff:** Trim common prefix/suffix and bound token budget for large lines (#1139)
+- **syntax:** Stop container-grammar highlighting after the last hunk line (#1136)
+- **file:** Read --all-files / --file directories once in bounded parallel (#1135)
+- **ui:** Index remote PR review threads by anchor in diff renderers (#1138)
+- **clipboard:** Run interactive clipboard helpers off the UI thread (#1140)
+- **review:** Cache hunk review keys and skip key hashing when empty (#1129)
+- **nav:** Index file offsets and hunk rows for O(1)/O(log N) cursor navigation (#1131)
+- **export:** Index diff files and hunk line numbers for O(log N) code-context export (#1141)
+
+### Refactor
+
+- **forge:** Move backend factory and PR-target parsing into src/forge (#1097)
+- **vcs:** Move calculate_gap and gitattributes detection under src/vcs (#1098)
+- **vcs:** Replace VcsType branches in core with WorkingCopyModel (#1100)
+- **forge:** Add ForgeKind capabilities and runner-free canonical lookup (#1099)
+- **vcs:** Route -r --file drafts through VcsBackend (#1101)
+- **vcs:** Route --all-files through VcsBackend (#1102)
+
+### Testing
+
+- **e2e:** Remove races in PR search load-more and fake clipboard scenarios (#1142)
+- Isolate unit and integration tests from live forges and host paths (#1143)
+- **e2e:** Fix harness crash/quarantine/demo bugs, unfailable scenarios, and helper duplication (#1144)
+- **ci:** Purge redundant tests, fix E2E flakes, and parallelize CI (#1150)
+
+### Ci
+
+- **e2e:** Run full suite on Linux and a 30-scenario random sample on macOS (#1122)
+- **e2e:** Parallelize e2e/run.py across up to 4 workers with locked fixture cache (#1123)
 ## [0.31.0] - 2026-12-12
 
 ### Bug Fixes
