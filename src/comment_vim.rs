@@ -6,7 +6,7 @@
 //! char-col), both UTF-8 aware.
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use edtui::actions::{DeleteChar, Execute};
+use edtui::actions::{DeleteChar, Execute, InsertChar, LineBreak};
 use edtui::{EditorEventHandler, EditorMode, EditorState, Index2, Lines};
 
 /// Key codes edtui can convert; anything else makes it panic.
@@ -135,7 +135,24 @@ impl CommentVimEditor {
 
     /// Feed a bracketed-paste payload, returning the synced `(text, byte_cursor)`.
     pub fn feed_paste(&mut self, text: String) -> (String, usize) {
-        self.events.on_event(Event::Paste(text), &mut self.state);
+        if self.state.mode == EditorMode::Insert {
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            if !text.is_empty() {
+                // edtui's Paste action appends after the cursor (Normal-mode `p`)
+                // even in Insert mode; insert at the cursor like typed text.
+                // A zero-count DeleteChar captures one undo step and deletes nothing.
+                DeleteChar(0).execute(&mut self.state);
+                for ch in text.chars() {
+                    if ch == '\n' {
+                        LineBreak(1).execute(&mut self.state);
+                    } else {
+                        InsertChar(ch).execute(&mut self.state);
+                    }
+                }
+            }
+        } else {
+            self.events.on_event(Event::Paste(text), &mut self.state);
+        }
         self.text_and_cursor()
     }
 
@@ -257,6 +274,81 @@ mod tests {
             editor.feed_key(special(KeyCode::Esc));
             assert_eq!(editor.feed_key(key('u')).0, original);
         }
+    }
+
+    fn paste_at(text: &str, cursor: usize, pasted: &str) -> (String, usize) {
+        CommentVimEditor::from_buffer(text, cursor).feed_paste(pasted.to_string())
+    }
+
+    #[test]
+    fn insert_mode_paste_inserts_at_the_cursor() {
+        assert_eq!(paste_at("ab", 0, "XY"), ("XYab".to_string(), 2));
+        assert_eq!(paste_at("ab", 1, "XY"), ("aXYb".to_string(), 3));
+        assert_eq!(paste_at("ab", 2, "XY"), ("abXY".to_string(), 4));
+        assert_eq!(paste_at("", 0, "XY"), ("XY".to_string(), 2));
+        assert_eq!(
+            paste_at("hello world", 5, "XY"),
+            ("helloXY world".to_string(), 7)
+        );
+        assert_eq!(
+            paste_at("héllo", "hé".len(), "✓"),
+            ("hé✓llo".to_string(), "hé✓".len())
+        );
+        assert_eq!(paste_at("ab", 1, ""), ("ab".to_string(), 1));
+    }
+
+    #[test]
+    fn insert_mode_paste_after_typing_appends_at_the_cursor() {
+        let mut editor = CommentVimEditor::from_buffer("", 0);
+        for c in "typed ".chars() {
+            editor.feed_key(key(c));
+        }
+        assert_eq!(
+            editor.feed_paste("PASTED".to_string()),
+            ("typed PASTED".to_string(), 12)
+        );
+        assert_eq!(editor.feed_key(key('!')).0, "typed PASTED!");
+    }
+
+    #[test]
+    fn insert_mode_paste_normalizes_newlines() {
+        assert_eq!(paste_at("abc", 1, "X\r\nY"), ("aX\nYbc".to_string(), 4));
+        assert_eq!(paste_at("abc", 1, "X\rY"), ("aX\nYbc".to_string(), 4));
+        assert_eq!(
+            paste_at("line1\nline2", 5, "A\nB"),
+            ("line1A\nB\nline2".to_string(), 8)
+        );
+        assert_eq!(paste_at("ab", 1, "\nX"), ("a\nXb".to_string(), 3));
+        assert_eq!(paste_at("ab", 2, "X\r\nY"), ("abX\nY".to_string(), 5));
+    }
+
+    #[test]
+    fn one_undo_restores_the_pre_paste_text() {
+        for (original, cursor, pasted, after_paste) in [
+            ("abc", 1, "XY", ("aXYbc", 3)),
+            ("ab\ncd", 1, "X\r\nY", ("aX\nYb\ncd", 4)),
+        ] {
+            let mut editor = CommentVimEditor::from_buffer(original, cursor);
+            assert_eq!(
+                editor.feed_paste(pasted.to_string()),
+                (after_paste.0.to_string(), after_paste.1)
+            );
+            editor.feed_key(special(KeyCode::Esc));
+            assert_eq!(editor.feed_key(key('u')).0, original);
+        }
+    }
+
+    #[test]
+    fn normal_and_visual_mode_paste_is_unchanged() {
+        let mut editor = CommentVimEditor::from_buffer("ab", 0);
+        editor.feed_key(special(KeyCode::Esc));
+        assert_eq!(editor.feed_paste("XY".to_string()), ("aXYb".to_string(), 2));
+
+        let mut editor = CommentVimEditor::from_buffer("abc", 0);
+        editor.feed_key(special(KeyCode::Esc));
+        editor.feed_key(key('v'));
+        editor.feed_key(key('l'));
+        assert_eq!(editor.feed_paste("XY".to_string()).0, "XYc");
     }
 
     #[test]
