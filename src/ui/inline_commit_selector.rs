@@ -7,6 +7,7 @@ use ratatui::{
 
 use crate::app::{App, FocusedPanel};
 use crate::ui::commit_row::{CommitRowSpec, render_commit_row};
+use crate::ui::scroll_position::{ScrollPosition, render_border_position};
 use crate::ui::styles;
 
 pub(super) fn render_inline_commit_selector(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -73,5 +74,12 @@ pub(super) fn render_inline_commit_selector(frame: &mut Frame, app: &mut App, ar
     frame.render_widget(
         Paragraph::new(visible_items).style(styles::panel_style(theme)),
         inner,
+    );
+    render_border_position(
+        frame,
+        area,
+        ScrollPosition::new(app.commit_list_scroll_offset, height, n),
+        styles::border_style(theme, focused),
+        0,
     );
 }

@@ -46,6 +46,8 @@ Subsystem invariants, loaded on demand from `AGENTS.md`. Cross-cutting rules and
 
 ## Render, coloring, layout
 
+- `ui::scroll_position` formats the viewport ruler (`Top`/`Bot`/`All`/percentage), using scroll offset and fully visible logical rows, never the cursor or reviewed counts. Render border rulers after the renderer/list settles its offset; the sole diff's header is already drawn after its body. Diff counts exclude the final non-navigable `Spacing` row, and a partially visible wrapped line cannot count as the bottom. Tree rulers count `build_visible_items()` rows and yield to filter/prompt text on a narrow border.
+- Target-selector tab renderers return the position after settling the viewport, reusing the PR view's filtered rows and load-more flag. Disabled/loading/error panels do not return a ruler; successfully loaded empty lists return `All`.
 - `App::rebuild_annotations` records file starts, total height, and hunk headers in logical rows. Rebuild after changing which rows the diff emits. Viewport width can change the logical row count of comment boxes and PR details. Diff wrapping maps logical rows to screen rows at render time.
 **Generated files** (`src/vcs/git/attributes.rs`, re-exported as `vcs::detect_generated`; `src/app/generated.rs`): files `.gitattributes` marks `linguist-generated` or `gitlab-generated` collapse by default (`[generated] collapse`, `:set generated!`) but stay in the diff.
 - `App::should_collapse_file` is the single collapse predicate for annotations, both renderers and height math. Order: reveal (`revealed_reviewed_file`), then the `Space` override (`collapse_override`, keyed to the file's `content_hash`), then reviewed, then generated.

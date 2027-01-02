@@ -7,6 +7,20 @@ Rebind any key under `[keys]` in the same file; see [Keys](CONFIG.md#keys).
 
 ## Navigation
 
+The diff, commit history, file tree, and all three target-selector tabs show
+a viewport-position indicator at the bottom-right of their borders: `All` when
+all content is visible, `Top` at the beginning, `Bot` at the end, or a percentage
+between the ends. Labels are three columns wide, with single-digit percentages
+right-aligned (` 3%`). It tracks the view, not the cursor or reviewed marks. The tree
+counts visible rows after filtering and directory collapse; history counts the
+currently shown rows, including “show more commits”, not the entire repository.
+The Pull Requests tab counts locally filtered rows and its “load more” row;
+Sessions counts the currently listed reviews. Empty lists show `All`; disabled,
+loading, and error panels have no position indicator.
+A sole, borderless diff puts its indicator in the header instead. Minimal mode
+hides the diff indicator along with its other chrome. A tree filter or prompt
+takes priority when its border has too little room for both.
+
 | Key | Action |
 |-----|--------|
 | `j` / `↓` | Scroll down |

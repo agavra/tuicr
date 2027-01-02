@@ -6,8 +6,8 @@ use ratatui::{
 };
 
 use crate::app::{
-    AnnotatedLine, App, DiffViewMode, ExpandDirection, GAP_EXPAND_BATCH, GapId, GapStub, GapStubs,
-    VisualSelection,
+    AnnotatedLine, App, DiffViewMode, ExpandDirection, FocusedPanel, GAP_EXPAND_BATCH, GapId,
+    GapStub, GapStubs, VisualSelection,
 };
 use crate::model::{
     Comment, DiffFile, DiffHunk, DiffLine, FileStatus, LineOrigin, LineSide, StageState,
@@ -16,6 +16,7 @@ use crate::theme::Theme;
 use crate::ui::comment_panel;
 use crate::ui::diff_side_by_side::render_side_by_side_diff;
 use crate::ui::diff_unified::render_unified_diff;
+use crate::ui::scroll_position::{diff_position, render_border_position};
 use crate::ui::styles;
 use crate::ui::text_utils::{col_of_char, truncate_path_smart};
 use crate::vcs::{eof_gap_after_hunk, gap_before_hunk};
@@ -336,6 +337,15 @@ fn render_diff_view_once(frame: &mut Frame, app: &mut App, area: Rect) {
         DiffViewMode::SideBySide => render_side_by_side_diff(frame, app, area),
     }
     render_empty_review_placeholder(frame, app, area);
+    if !app.hide_diff_frame() {
+        render_border_position(
+            frame,
+            area,
+            diff_position(app),
+            styles::border_style(&app.theme, app.focused_panel == FocusedPanel::Diff),
+            0,
+        );
+    }
 }
 
 /// Draws the dimmed "No staged changes" line centred in an empty staged or
