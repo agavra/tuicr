@@ -18,11 +18,8 @@ bkt auth login https://bitbucket.org --kind cloud --web-token
 
 `--web-token` opens Atlassian's token page and then prompts for the token
 locally. Create an **API token with scopes** (not a general API token), select
-**Bitbucket** as the application, and grant at least:
-
-- `Account: Read` — required for every command
-- `Pull requests: Read` — to open and browse pull requests
-- `Pull requests: Write` — only needed to submit reviews from tuicr
+**Bitbucket** as the application, and grant the [browsing permissions](#permissions)
+below. Add write permission only for the optional features that need it.
 
 Check it worked:
 
@@ -39,6 +36,76 @@ directly:
 
 ```bash
 bkt context create work --host bitbucket.org --workspace myteam --set-active
+```
+
+## Permissions
+
+The names below are Bitbucket API-token scopes, alongside their names in the
+token settings, not tuicr configuration. Both the token's scopes and your
+account's normal permissions must allow the action on the target repository
+or PR. See Atlassian's [API token permissions](https://support.atlassian.com/bitbucket-cloud/docs/api-token-permissions/).
+
+### Resource access
+
+A user API token's repository and PR scopes apply to the repositories your
+account can access; there is no per-repository allowlist in these token
+settings. Choosing a repository or `bkt` context selects what tuicr reviews,
+not what the token can access.
+
+Bitbucket also offers separate [repository, project, and workspace access
+tokens](https://support.atlassian.com/bitbucket-cloud/docs/access-tokens/).
+These restrict access to that resource, but do not provide the account
+permission required by the user-token login documented above. They are not
+drop-in replacements for that setup.
+
+### Repository and pull request permissions
+
+Grant both of these to browse PRs:
+
+| Scope | Token setting | Used by tuicr |
+|-------|---------------|---------------|
+| `read:pullrequest:bitbucket` | Pull requests: Read | PR lists and details, commits, existing comments, and review participation. |
+| `read:repository:bitbucket` | Repositories: Read | Diffs, full commit identifiers, and file content for context expansion or opening a file. |
+
+PR read permission does not include repository read permission. Grant the
+repository scope even when you only intend to review PRs.
+
+### Account identity
+
+**`read:user:bitbucket`** (Account/User: Read) is required for the
+documented `bkt` login. tuicr also uses it to identify your account for the
+review-requested PR list and review-history matching. Repository and PR
+permissions do not replace this grant.
+
+### Optional remote writes
+
+Local comments, reviewed marks, session saves (`:w`), and clipboard exports
+(`y`) do not write to Bitbucket. The remote actions need:
+
+| Optional remote write | Required PR scope |
+|-----------------------|-------------------|
+| `:submit comment` (inline comments and review summary) | `read:pullrequest:bitbucket`, already granted above |
+| `:submit draft` (pending comments) | `read:pullrequest:bitbucket`, already granted above |
+| `:submit approve` | Add `write:pullrequest:bitbucket` |
+| `:submit request-changes` | Add `write:pullrequest:bitbucket` |
+| `:ready` / `:draft` (the PR's draft state) | Add `write:pullrequest:bitbucket` |
+
+**“Pull requests: Read” is not strictly read-only:** Bitbucket includes
+commenting in this permission. Posting pending comments is also a remote
+write, even though no extra scope is needed.
+
+Keep the read scopes when adding write: API-token write scopes do not imply
+read. PR write permission also permits creating, declining, and merging PRs,
+subject to your account's rights. None of these tuicr features needs
+repository write, issue, or administrator scopes.
+
+### Example
+
+For a user API token:
+
+```text
+Browse and comment: read:user:bitbucket,read:repository:bitbucket,read:pullrequest:bitbucket
+Approve, request changes, or change PR draft state: add write:pullrequest:bitbucket
 ```
 
 ## Open a pull request
@@ -149,8 +216,9 @@ Common errors:
 |---------|-----|
 | `Bitbucket integration requires bkt.` | Install `bkt`, then run `bkt auth login https://bitbucket.org --kind cloud --web-token`. |
 | `Bitbucket authentication failed.` | Run `bkt auth status`; re-run `bkt auth login` if the token is missing or expired. |
-| `your token lacks pull request write access` | Re-run `bkt auth login` with the `Pull requests: Write` scope. |
-| `Could not determine the authenticated Bitbucket user.` | Run `bkt auth status`. The reviewer-scoped PR list needs your account UUID. |
+| `your token lacks pull request write access` | Check the action's scope in [Permissions](#permissions) and your account's rights. Approvals, change requests, and PR draft-state changes need `write:pullrequest:bitbucket`; comments use `read:pullrequest:bitbucket`. |
+| `Could not determine the authenticated Bitbucket user.` | Run `bkt auth status` and check `read:user:bitbucket`. The reviewer-scoped PR list needs your account UUID. |
+| `403 Forbidden` when loading a diff or file | Check `read:repository:bitbucket` as well as PR read access and your account's access to the repository. |
 | Repeated macOS Keychain prompts | Run `bkt auth doctor`. After `brew upgrade`, the stored token's signing requirement no longer matches the binary; `bkt auth login` recreates it. |
 
 To verify the read path end to end against one of your own pull requests:
