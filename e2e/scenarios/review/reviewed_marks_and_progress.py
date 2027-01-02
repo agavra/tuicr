@@ -21,6 +21,10 @@ def main(s: Scenario) -> None:
     hunks = {p: len(f["reviewed_hunks"]) for p, f in files.items() if f["reviewed_hunks"]}
     assert reviewed == ["README.md"], f"reviewed files {reviewed}, want only README.md"
     assert hunks == {"src/main.rs": 1}, f"reviewed hunks {hunks}, want one in src/main.rs"
+    readme = files["README.md"]
+    assert readme.get("reviewed_diff_hunks", {}).get(str(readme["content_hash"])), (
+        "a whole-file mark must persist its constituent hunk coverage"
+    )
     # R on the folded hunk toggles it back
     tui.keys("R").wait_for(r'println!\("hello"\)').wait_gone(r"✓ @@")
     tui.wait_gone("Saved to")  # the first save's message expires, so the next one is this save's

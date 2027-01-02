@@ -35,6 +35,7 @@ pub enum KeyContext {
     Targets,
     ThemePicker,
     FilePicker,
+    ApplyReview,
 }
 
 impl KeyContext {
@@ -56,6 +57,7 @@ impl KeyContext {
         KeyContext::Targets,
         KeyContext::ThemePicker,
         KeyContext::FilePicker,
+        KeyContext::ApplyReview,
     ];
 
     /// The name used in config tables (`[keys.file-tree]`).
@@ -78,6 +80,7 @@ impl KeyContext {
             KeyContext::Targets => "targets",
             KeyContext::ThemePicker => "theme-picker",
             KeyContext::FilePicker => "file-picker",
+            KeyContext::ApplyReview => "apply-review",
         }
     }
 
@@ -368,6 +371,14 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     B::new(K::FilePicker, "<CR>", A::Select),
     B::new(K::FilePicker, "/", A::EnterSearchMode),
     B::new(K::FilePicker, "<Esc>", A::ExitMode),
+    // Saved-review mark source picker
+    B::new(K::ApplyReview, "j", A::CursorDown(1)),
+    B::new(K::ApplyReview, "<Down>", A::CursorDown(1)),
+    B::new(K::ApplyReview, "k", A::CursorUp(1)),
+    B::new(K::ApplyReview, "<Up>", A::CursorUp(1)),
+    B::new(K::ApplyReview, "<CR>", A::Select),
+    B::new(K::ApplyReview, "/", A::EnterSearchMode),
+    B::new(K::ApplyReview, "<Esc>", A::ExitMode),
 ];
 
 /// Outcome of feeding one key into [`Keymap::resolve`].

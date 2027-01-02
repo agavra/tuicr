@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::review_marks::FileCompletion;
 
 impl App {
     /// Slug for the currently active session, derived from the session's
@@ -238,6 +239,47 @@ impl App {
         self.mark_current_session_active_at(&path);
         self.rebuild_annotations();
         Ok(path)
+    }
+
+    /// Compute against the latest persisted destination under the write lock,
+    /// publishing neither the imported marks nor external changes on failure.
+    pub(in crate::app) fn persist_applied_review_marks(
+        &mut self,
+        source: &ReviewSession,
+    ) -> Result<crate::model::review_marks::AppliedReviewMarks> {
+        let completion = if self.complete_file_on_hunks {
+            FileCompletion::AllHunksReviewed
+        } else {
+            FileCompletion::ExplicitOnly
+        };
+        let (path, saved, applied) = crate::persistence::storage::save_session_by_identity(
+            &self.session,
+            self.session_path.as_deref(),
+            |persisted| {
+                let mut merged = self.session.clone();
+                if let Some(latest) = persisted.as_ref() {
+                    Self::merge_external_session_changes(
+                        &mut merged,
+                        &self.persisted_session_snapshot,
+                        latest,
+                    );
+                }
+                let applied = crate::model::review_marks::apply_review_marks(
+                    source,
+                    &mut merged,
+                    &self.diff_files,
+                    completion,
+                );
+                if applied.files + applied.hunks > 0 {
+                    merged.updated_at = Utc::now();
+                }
+                Ok((merged, applied))
+            },
+        )?;
+        self.mark_session_saved(path.clone(), saved);
+        self.mark_current_session_active_at(&path);
+        self.ephemeral_session_paths.insert(path);
+        Ok(applied)
     }
 
     pub(in crate::app) fn persist_diff_reconciliation(
@@ -519,6 +561,20 @@ impl App {
                     base_review.map(|review| &review.reviewed_diffs),
                     &latest_review.reviewed_diffs,
                 );
+                // Coverage is immutable evidence for an active diff mark.
+                // Merge additions only after marks, so an external unmark or
+                // a local unmark against stale disk also removes its evidence.
+                current_review
+                    .reviewed_diff_hunks
+                    .retain(|hash, _| current_review.reviewed_diffs.contains(hash));
+                for (hash, keys) in &latest_review.reviewed_diff_hunks {
+                    if current_review.is_diff_reviewed(*hash) {
+                        let coverage = current_review.reviewed_diff_hunks.entry(*hash).or_default();
+                        let before = coverage.len();
+                        coverage.extend(keys.iter().cloned());
+                        changed += coverage.len() - before;
+                    }
+                }
                 current_review.derive_reviewed_from_diffs();
             }
         }
@@ -1015,6 +1071,7 @@ impl App {
             FileReview {
                 reviewed: previous_review.is_diff_reviewed(file.content_hash),
                 reviewed_diffs: previous_review.reviewed_diffs.clone(),
+                reviewed_diff_hunks: previous_review.reviewed_diff_hunks.clone(),
                 reviewed_hunks,
                 file_comments,
                 line_comments,

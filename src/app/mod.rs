@@ -34,6 +34,7 @@ use crate::vcs::{
     last_new_line_before, last_old_line_before, offset_after_hunk,
 };
 use crate::word_diff::ChangedRanges;
+pub use apply_review::ApplyReviewState;
 pub(crate) use clipboard::CopyStatus;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -557,6 +558,8 @@ pub enum InputMode {
     /// the file-tree filters; `Enter` jumps to the selected one, and `/`
     /// opens a filter draft the same way the theme picker does.
     FilePicker,
+    /// Choose a saved review whose marks should apply to the current range.
+    ApplyReview,
 }
 
 /// CommandCompletionState keeps one Tab-completion run anchored to the text
@@ -1281,6 +1284,7 @@ pub struct App {
     pub theme_picker: ThemePickerState,
     /// `<leader>p` file picker state.
     pub file_picker: FilePickerState,
+    pub apply_review: ApplyReviewState,
     pub command_buffer: String,
     pub(crate) command_completion: Option<CommandCompletionState>,
     pub(crate) command_return_mode: InputMode,
@@ -2323,6 +2327,7 @@ impl AppStartupOptions<'_> {
 }
 
 mod annotations;
+mod apply_review;
 mod clipboard;
 mod coloring;
 mod comment_vim;

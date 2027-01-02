@@ -93,6 +93,8 @@ pub enum Action {
     ThemePicker,
     /// Open the file picker popup (`<leader>p`).
     FilePicker,
+    /// Apply matching marks from a saved review without copying comments.
+    ApplyReview,
     Version,
     CheckUpdate,
     /// Transitional hint for the removed `q`-quits binding: shows a message
@@ -407,6 +409,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     spec(A::WriteQuit, "write-quit", Ignore, "Save and quit, asking to copy the review if comments exist").cmd(&["x", "wq"]),
     spec(A::ExportQuit, "export-quit", Ignore, "Save, copy the review if comments exist, and quit"),
     spec(A::Reload, "reload", Ignore, "Reload the diff and comments (PR mode: refetch the PR)").cmd(&["e", "reload"]),
+    spec(A::ApplyReview, "apply-review", Ignore, "Apply reviewed marks from a saved review").cmd(&["apply-review"]),
     // Review
     spec(A::ToggleReviewed, "toggle-reviewed", Ignore, "Toggle file reviewed"),
     spec(A::ToggleHunkReviewed, "toggle-hunk-reviewed", Ignore, "Toggle hunk reviewed"),

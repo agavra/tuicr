@@ -1,4 +1,5 @@
 mod all_files_tests;
+mod apply_review_tests;
 mod change_status_tests;
 mod comment_navigation_tests;
 mod comment_readline_tests;

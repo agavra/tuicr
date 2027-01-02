@@ -582,6 +582,7 @@ impl App {
             transparent_background: false,
             theme_picker: ThemePickerState::default(),
             file_picker: FilePickerState::default(),
+            apply_review: ApplyReviewState::default(),
             command_buffer: String::new(),
             command_completion: None,
             command_return_mode: InputMode::Normal,

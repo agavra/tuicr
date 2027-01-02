@@ -1429,6 +1429,14 @@ fn should_not_promote_a_narrowed_mark_when_reloading_while_narrowed() {
         0,
         "test setup: a mark on one commit is not a whole-review mark"
     );
+    assert_eq!(
+        app.session.files[&path].reviewed_diff_hunks[&20],
+        app.diff_files[loaded_file_idx(&app, &path)]
+            .hunk_review_keys()
+            .into_iter()
+            .collect(),
+        "a narrowed file mark must capture that selection's hunk coverage"
+    );
 
     app.reload_diff_files().unwrap();
     assert_eq!(

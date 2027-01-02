@@ -375,7 +375,12 @@ impl App {
         // so a `Space` override from before must not keep it open or shut.
         self.collapse_override.remove(&path);
         if let Some(review) = self.session.get_file_mut(&path) {
-            let reviewed = review.toggle_diff_reviewed(content_hash);
+            let reviewed = if review.is_diff_reviewed(content_hash) {
+                review.toggle_diff_reviewed(content_hash)
+            } else {
+                review.mark_diff_reviewed(&self.diff_files[file_idx]);
+                true
+            };
             self.dirty = true;
 
             // Update current_file_idx before rebuilding annotations:
@@ -415,7 +420,7 @@ impl App {
     /// Land somewhere sensible after marking `file_idx` reviewed hid it: the
     /// next file still visible after it, wrapping to the first, or the overview
     /// when the queue is empty.
-    fn advance_past_hidden_file(&mut self, file_idx: usize) {
+    pub(in crate::app) fn advance_past_hidden_file(&mut self, file_idx: usize) {
         match self.next_unreviewed_file(file_idx) {
             Some(idx) => self.jump_to_file(idx),
             None => {
@@ -734,11 +739,10 @@ impl App {
             && self.all_hunks_reviewed(file_idx)
             && !self.session.is_diff_reviewed(&self.diff_files[file_idx])
         {
-            let content_hash = self.diff_files[file_idx].content_hash;
             self.revealed_reviewed_file = None;
             self.collapse_override.remove(&path);
             if let Some(review) = self.session.get_file_mut(&path) {
-                review.toggle_diff_reviewed(content_hash);
+                review.mark_diff_reviewed(&self.diff_files[file_idx]);
             }
             completed_file = true;
         }

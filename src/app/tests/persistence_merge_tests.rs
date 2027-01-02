@@ -195,6 +195,51 @@ fn should_merge_external_per_diff_marks_without_losing_local_ones() {
     assert_eq!(marks, vec![1, 2]);
 }
 
+/// Coverage follows the merged diff marks: local removals survive external
+/// saves, independent additions combine, and external removals prune coverage.
+#[test]
+fn should_merge_coverage_only_for_surviving_diff_marks() {
+    let path = PathBuf::from("src/main.rs");
+    let mut base = test_session();
+    let review = base.get_file_mut(&path).unwrap();
+    review.toggle_diff_reviewed(1);
+    review
+        .reviewed_diff_hunks
+        .insert(1, ["first".into()].into());
+    let mut current = base.clone();
+    let mut latest = base.clone();
+    let review = current.get_file_mut(&path).unwrap();
+    review.toggle_diff_reviewed(1);
+    review.toggle_diff_reviewed(2);
+    review
+        .reviewed_diff_hunks
+        .insert(2, ["local".into()].into());
+    let review = latest.get_file_mut(&path).unwrap();
+    review.toggle_diff_reviewed(3);
+    review
+        .reviewed_diff_hunks
+        .insert(3, ["external".into()].into());
+
+    App::merge_external_session_changes(&mut current, &base, &latest);
+    let review = &current.files[&path];
+    assert_eq!(review.reviewed_diffs, [2, 3].into());
+    assert_eq!(
+        review.reviewed_diff_hunks,
+        [
+            (2, ["local".into()].into()),
+            (3, ["external".into()].into())
+        ]
+        .into()
+    );
+
+    let base = current.clone();
+    let mut latest = base.clone();
+    latest.get_file_mut(&path).unwrap().toggle_diff_reviewed(2);
+    App::merge_external_session_changes(&mut current, &base, &latest);
+    assert!(!current.files[&path].reviewed_diff_hunks.contains_key(&2));
+    assert!(current.files[&path].reviewed_diff_hunks.contains_key(&3));
+}
+
 /// Another writer reloaded a newer diff (unmarked) of a file marked here:
 /// the whole-review flag must keep following this session's own diff.
 #[test]
