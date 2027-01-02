@@ -1653,7 +1653,7 @@ mod remote_comments_snapshot_tests {
         app.wrap_style = WrapStyle::Gutter;
         app.set_diff_wrap(true);
         let _ = draw_unified_diff(&mut app);
-        app.enter_comment_mode(false, Some((1, LineSide::New)));
+        app.enter_line_comment_mode(1, LineSide::New);
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         terminal
             .draw(|frame| super::render_unified_diff(frame, &mut app, Rect::new(0, 0, 100, 40)))
@@ -1952,7 +1952,7 @@ mod remote_comments_snapshot_tests {
         app.diff_state.wrap_lines = true;
         let _ = draw_unified_diff(&mut app);
         app.jump_to_bottom();
-        app.enter_comment_mode(false, Some((40, LineSide::New)));
+        app.enter_line_comment_mode(40, LineSide::New);
         let buffer = draw_unified_diff(&mut app);
         let body = body_text(&buffer);
         assert!(

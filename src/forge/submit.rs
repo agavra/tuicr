@@ -693,6 +693,7 @@ mod tests {
         });
         match line {
             Some(l) => CommentAnchor::Line { line: l, side },
+            // A comment without a line anchor is file-level.
             None => CommentAnchor::FileLevel,
         }
     }

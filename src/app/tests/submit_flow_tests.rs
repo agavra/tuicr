@@ -1830,7 +1830,7 @@ fn should_detect_locked_comment_under_cursor_for_dd_path() {
     c.lifecycle_state = CommentLifecycleState::PushedDraft;
     add_line_comment(&mut app, "src/lib.rs", 11, c);
     // No cursor positioning here — `cursor_on_locked_comment` resolves
-    // through `find_comment_at_cursor` which depends on annotations.
+    // through `find_comment_location_at_cursor` which depends on annotations.
     // The annotation indices use 0..N; with a single line comment on
     // line 11 there's exactly one LineComment annotation. We point the
     // cursor at it via diff_state.

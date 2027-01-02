@@ -121,6 +121,9 @@ pub struct FileReview {
     pub(crate) reviewed: bool,
     pub status: FileStatus,
     pub file_comments: Vec<Comment>,
+    /// Comments keyed by line number: the element at `line_no` is a vec of all
+    /// comments that target either the added line at `line_no` or the removed line
+    /// at `line_no`, in the order of creation.
     pub line_comments: HashMap<u32, Vec<Comment>>,
     #[serde(default)]
     pub reviewed_hunks: BTreeSet<String>,

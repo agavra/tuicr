@@ -560,39 +560,9 @@ impl App {
     /// edit/delete in tuicr to prevent the local state from drifting from
     /// what GitHub now stores.
     pub fn cursor_on_locked_comment(&self) -> bool {
-        let Some(location) = self.find_comment_at_cursor() else {
-            return false;
-        };
-        match location {
-            CommentLocation::Review { index } => self
-                .session
-                .review_comments
-                .get(index)
-                .is_some_and(|c| c.is_locked()),
-            CommentLocation::File { path, index } => self
-                .session
-                .files
-                .get(&path)
-                .and_then(|review| review.file_comments.get(index))
-                .is_some_and(|c| c.is_locked()),
-            CommentLocation::Line {
-                path,
-                line,
-                side,
-                index,
-            } => self
-                .session
-                .files
-                .get(&path)
-                .and_then(|review| review.line_comments.get(&line))
-                // The annotation carries an index into the line's comments,
-                // the same one every other lookup uses. Counting per side
-                // again here answers about a different comment as soon as a
-                // line holds comments on both sides.
-                .and_then(|comments| comments.get(index))
-                .filter(|c| c.side.unwrap_or(LineSide::New) == side)
-                .is_some_and(|c| c.is_locked()),
-        }
+        self.find_comment_location_at_cursor()
+            .and_then(|location| self.find_comment(&location))
+            .is_some_and(|comment| comment.is_locked())
     }
 
     /// True when the cursor is on a row that belongs to a review thread fetched
@@ -606,7 +576,8 @@ impl App {
         )
     }
 
-    fn find_comment_at_cursor(&self) -> Option<CommentLocation> {
+    /// Find the comment at the current cursor position
+    pub(crate) fn find_comment_location_at_cursor(&self) -> Option<CommentLocation> {
         let target = self.diff_state.cursor_line;
         let commit_set = self.selected_commit_set();
         match self.line_annotations.get(target) {
@@ -663,11 +634,35 @@ impl App {
         }
     }
 
+    /// Resolve `location` to the comment it points at.
+    pub(crate) fn find_comment(&self, location: &CommentLocation) -> Option<&Comment> {
+        match location {
+            CommentLocation::Review { index } => self.session.review_comments.get(*index),
+            CommentLocation::File { path, index } => self
+                .session
+                .files
+                .get(path)
+                .and_then(|review| review.file_comments.get(*index)),
+            CommentLocation::Line {
+                path,
+                line,
+                side,
+                index,
+            } => self
+                .session
+                .files
+                .get(path)
+                .and_then(|review| review.line_comments.get(line))
+                .and_then(|comments| comments.get(*index))
+                .filter(|comment| comment.side.unwrap_or(LineSide::New) == *side),
+        }
+    }
+
     /// Content of the comment at the current cursor position, if any.
     /// Resolves through the same lookup `dd` and `i` use, so `Y` yanks
     /// exactly the comment the cursor is sitting on.
     pub fn comment_content_at_cursor(&self) -> Option<String> {
-        match self.find_comment_at_cursor()? {
+        match self.find_comment_location_at_cursor()? {
             CommentLocation::Review { index } => self
                 .session
                 .review_comments
@@ -774,7 +769,7 @@ impl App {
     /// Delete the comment at the current cursor position, if any
     /// Returns true if a comment was deleted
     pub fn delete_comment_at_cursor(&mut self) -> bool {
-        let Some(location) = self.find_comment_at_cursor() else {
+        let Some(location) = self.find_comment_location_at_cursor() else {
             return false;
         };
         self.delete_comment(&location)
@@ -955,7 +950,7 @@ impl App {
         if self.cursor_on_locked_comment() {
             return false;
         }
-        let location = self.find_comment_at_cursor();
+        let location = self.find_comment_location_at_cursor();
         // First annotation row of the comment under the cursor, so we can place
         // the text cursor on the line the diff cursor is actually pointing at.
         let block_start = self.comment_block_start(self.diff_state.cursor_line);
@@ -1004,40 +999,56 @@ impl App {
         true
     }
 
-    pub fn enter_comment_mode(&mut self, file_level: bool, line: Option<(u32, LineSide)>) {
-        // The comment box and the saved comment both render in the file body,
-        // so a comment started on a collapsed file's header opens that file.
-        if let Some(file_idx) = self
-            .line_annotations
-            .get(self.diff_state.cursor_line)
-            .and_then(annotation_file_idx)
-            && self.reveal_file_if_collapsed(file_idx)
-        {
-            self.rebuild_annotations();
-        }
-        self.input_mode = InputMode::Comment;
-        if self.diff_view_mode != DiffViewMode::SideBySide {
-            self.diff_state.scroll_x = 0;
-        }
-        self.comment_buffer.clear();
-        self.comment_cursor = 0;
-        self.comment_type = self.default_comment_type();
-        self.comment_is_review_level = false;
-        self.comment_is_file_level = file_level;
-        self.comment_line = line;
+    /// Opens the comment box on one line.
+    pub(crate) fn enter_line_comment_mode(&mut self, line: u32, side: LineSide) {
+        self.reveal_collapsed_file_under_cursor();
+        self.begin_comment_mode();
+        self.comment_line = Some((line, side));
     }
 
+    /// Opens the comment box on the whole file.
+    pub(crate) fn enter_file_comment_mode(&mut self) {
+        self.reveal_collapsed_file_under_cursor();
+        self.begin_comment_mode();
+        self.comment_is_file_level = true;
+    }
+
+    /// Opens the comment box on a range. A range comment is stored under its end
+    /// line, so the anchor line and the range are set together.
+    pub(crate) fn enter_range_comment_mode(&mut self, range: LineRange, side: LineSide) {
+        self.reveal_collapsed_file_under_cursor();
+        self.begin_comment_mode();
+        self.comment_line = Some((range.end, side));
+        self.comment_line_range = Some((range, side));
+    }
+
+    /// Opens the comment box on the whole review. The comment box renders in the
+    /// `Review Comments` section above the files, so opening it never expands a
+    /// collapsed file.
     pub fn enter_review_comment_mode(&mut self) {
-        self.input_mode = InputMode::Comment;
-        self.diff_state.scroll_x = 0;
-        self.comment_buffer.clear();
-        self.comment_cursor = 0;
-        self.comment_type = self.default_comment_type();
+        self.begin_comment_mode();
         self.comment_is_review_level = true;
-        self.comment_is_file_level = false;
-        self.comment_line = None;
-        self.comment_line_range = None;
-        self.editing_comment_id = None;
+    }
+
+    /// Opens a reply to the comment at `location`, inheriting the parent's anchor
+    /// (line, range, file or review) and `commit_id`. The reply is a local draft
+    /// on any parent, including pushed or submitted ones.
+    pub(crate) fn enter_reply_mode(&mut self, location: &CommentLocation) {
+        let Some(parent) = self.find_comment(location) else {
+            self.set_warning("Reply target comment is no longer available");
+            return;
+        };
+        let parent_range = parent.line_range;
+        let parent_commit_id = parent.commit_id.clone();
+        match location {
+            CommentLocation::Line { line, side, .. } => match parent_range {
+                Some(range) => self.enter_range_comment_mode(range, *side),
+                None => self.enter_line_comment_mode(*line, *side),
+            },
+            CommentLocation::File { .. } => self.enter_file_comment_mode(),
+            CommentLocation::Review { .. } => self.enter_review_comment_mode(),
+        }
+        self.reply_commit_id = Some(parent_commit_id);
     }
 
     pub fn exit_comment_mode(&mut self) {
@@ -1051,6 +1062,61 @@ impl App {
         self.comment_is_review_level = false;
         self.editing_comment_id = None;
         self.comment_line_range = None;
+        self.reply_commit_id = None;
+    }
+
+    /// Opens a line comment on `line`, or a file comment when `line` is `None`.
+    pub fn enter_comment_mode(&mut self, file_level: bool, line: Option<(u32, LineSide)>) {
+        match line {
+            Some((line, side)) => {
+                self.enter_line_comment_mode(line, side);
+                if file_level {
+                    self.set_warning(
+                        "enter_comment_mode: conflicting args file_level=true and line=Some(..)",
+                    );
+                }
+            }
+            None => {
+                // A comment without a line anchor is file-level.
+                self.enter_file_comment_mode();
+                if !file_level {
+                    self.set_warning(
+                        "enter_comment_mode: conflicting args file_level=false and line=None",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Resets the comment box to a new empty comment. Every entry point that
+    /// opens the comment box calls this, then writes only its own anchor.
+    fn begin_comment_mode(&mut self) {
+        self.input_mode = InputMode::Comment;
+        if self.diff_view_mode != DiffViewMode::SideBySide {
+            self.diff_state.scroll_x = 0;
+        }
+        self.comment_buffer.clear();
+        self.comment_cursor = 0;
+        self.comment_type = self.default_comment_type();
+        self.comment_is_review_level = false;
+        self.comment_is_file_level = false;
+        self.comment_line = None;
+        self.comment_line_range = None;
+        self.editing_comment_id = None;
+        self.reply_commit_id = None;
+    }
+
+    /// A file-scoped comment box and its saved comment render in the file body,
+    /// so starting a comment on a collapsed file's row expands that file.
+    fn reveal_collapsed_file_under_cursor(&mut self) {
+        if let Some(file_idx) = self
+            .line_annotations
+            .get(self.diff_state.cursor_line)
+            .and_then(annotation_file_idx)
+            && self.reveal_file_if_collapsed(file_idx)
+        {
+            self.rebuild_annotations();
+        }
     }
 
     /// True when the comment with this id has already been written to the forge.
@@ -1076,6 +1142,7 @@ impl App {
 
         let mut message = "Error: Could not save comment".to_string();
         let mut autosave_error = None;
+        let mut anchor_conflict: Option<&'static str> = None;
 
         // Check if we're editing an existing comment
         if let Some(editing_id) = self.editing_comment_id.clone() {
@@ -1134,8 +1201,24 @@ impl App {
                 Err(e) => format!("Error: Could not save comment: {e}"),
             };
         } else if let Some(path) = self.current_file_path().cloned() {
-            let commit_id = self.commit_id_for_new_comment_on(&path);
+            // A reply keeps its parent's `commit_id` so it stays visible
+            // exactly where the parent is, even after the selection widens.
+            let commit_id = match self.reply_commit_id.clone() {
+                Some(inherited) => inherited,
+                None => self.commit_id_for_new_comment_on(&path),
+            };
             let (target, success_message) = if self.comment_is_file_level {
+                anchor_conflict = if self.comment_line.is_some() {
+                    Some(
+                        "save_comment: conflicting args comment_is_file_level=true and comment_line=Some(..)",
+                    )
+                } else if self.comment_line_range.is_some() {
+                    Some(
+                        "save_comment: conflicting args comment_is_file_level=true and comment_line_range=Some(..)",
+                    )
+                } else {
+                    None
+                };
                 (
                     CommentTarget::File { path },
                     "File comment added".to_string(),
@@ -1153,6 +1236,10 @@ impl App {
                     format!("Comment added to line {line}"),
                 )
             } else {
+                // A comment without a line anchor is file-level.
+                anchor_conflict = Some(
+                    "save_comment: conflicting args comment_is_file_level=false and comment_line=None",
+                );
                 (
                     CommentTarget::File { path },
                     "File comment added".to_string(),
@@ -1180,6 +1267,8 @@ impl App {
         }
         if let Some(error) = autosave_error {
             self.set_error(error);
+        } else if let Some(warning) = anchor_conflict {
+            self.set_warning(warning);
         } else {
             self.set_message(message);
         }

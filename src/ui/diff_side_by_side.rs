@@ -2354,7 +2354,7 @@ mod remote_comments_side_by_side_snapshot_tests {
     fn should_show_input_and_cursor_for_old_side_comment_on_context_row() {
         let (mut app, _path) = context_row_app();
         app.diff_state.cursor_line = 1;
-        app.enter_comment_mode(false, Some((3, LineSide::Old)));
+        app.enter_line_comment_mode(3, LineSide::Old);
         app.comment_buffer = "TYPED".to_string();
         app.comment_cursor = app.comment_buffer.len();
 
@@ -2655,7 +2655,7 @@ mod remote_comments_side_by_side_snapshot_tests {
         assert_eq!(char_at(&buf, divider, row), "│");
         assert_eq!(char_at(&buf, right_start, row), "R");
 
-        app.enter_comment_mode(false, Some((1, LineSide::New)));
+        app.enter_line_comment_mode(1, LineSide::New);
         app.comment_buffer = "COMMENT".to_string();
         app.comment_cursor = app.comment_buffer.len();
         let buf = draw_sbs(&mut app, 80, 20);
@@ -2676,7 +2676,7 @@ mod remote_comments_side_by_side_snapshot_tests {
         app.rebuild_annotations();
         let _ = draw_sbs(&mut app, 80, 20);
         app.scroll_right(30);
-        app.enter_comment_mode(false, Some((1, LineSide::New)));
+        app.enter_line_comment_mode(1, LineSide::New);
         let buf = draw_sbs(&mut app, 80, 20);
         assert_eq!(app.diff_state.scroll_x, 30);
         let body = body_text(&buf);
@@ -2993,7 +2993,7 @@ mod remote_comments_side_by_side_snapshot_tests {
         app.rebuild_annotations();
         let _ = draw_sbs(&mut app, 160, 20);
         app.jump_to_bottom();
-        app.enter_comment_mode(false, Some((40, LineSide::New)));
+        app.enter_line_comment_mode(40, LineSide::New);
         let buf = draw_sbs(&mut app, 160, 20);
         let body = body_text(&buf);
         assert!(

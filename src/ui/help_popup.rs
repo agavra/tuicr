@@ -481,7 +481,10 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
             keys(K::Diff, &[A::ToggleExpand]),
             "Expand / collapse the current file",
         ),
-        help_row(keys(K::Diff, &[A::AddLineComment]), "Add line comment"),
+        help_row(
+            keys(K::Diff, &[A::AddLineComment]),
+            "Add line comment or reply to a local comment",
+        ),
         help_row(keys(K::Diff, &[A::AddFileComment]), "Add file comment"),
         help_row(keys(K::Diff, &[A::AddReviewComment]), "Add review comment"),
         help_row(keys(K::Diff, &[A::EditComment]), "Edit comment at cursor"),

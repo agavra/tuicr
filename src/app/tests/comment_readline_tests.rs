@@ -11,7 +11,7 @@ fn comment(text: &str, cursor: usize) -> App {
     let mut app = app_with(vec![file("a.rs", 6)]);
     app.focused_panel = FocusedPanel::Diff;
     app.go_to_source_line(3, LineSide::New);
-    app.enter_comment_mode(false, Some((3, LineSide::New)));
+    app.enter_line_comment_mode(3, LineSide::New);
     app.comment_buffer = text.to_string();
     app.comment_cursor = cursor;
     app

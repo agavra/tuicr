@@ -94,7 +94,7 @@ impl Editor {
         .unwrap();
         app.show_file_list = false;
         app.go_to_source_line(1, LineSide::New);
-        app.enter_comment_mode(false, Some((1, LineSide::New)));
+        app.enter_line_comment_mode(1, LineSide::New);
         let mut editor = Self {
             app,
             terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),

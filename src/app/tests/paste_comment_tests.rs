@@ -160,7 +160,7 @@ fn should_paste_into_an_open_file_tree_prompt() {
 #[test]
 fn should_keep_pasting_into_an_open_comment() {
     let mut app = app_on_line_3();
-    app.enter_comment_mode(false, Some((3, LineSide::New)));
+    app.enter_line_comment_mode(3, LineSide::New);
     app.comment_buffer = "typed ".to_string();
     app.comment_cursor = app.comment_buffer.len();
 

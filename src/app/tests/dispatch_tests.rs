@@ -302,7 +302,7 @@ impl Drop for TestReviewsDir {
 }
 
 fn add_file_comment(app: &mut App, text: &str) {
-    app.enter_comment_mode(true, None);
+    app.enter_file_comment_mode();
     app.comment_buffer = text.to_string();
     app.save_comment();
 }
