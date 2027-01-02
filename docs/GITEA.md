@@ -152,7 +152,7 @@ fails with an error asking you to fetch them.
 
 `tea api` exits 0 for every HTTP response, including errors, so tuicr reads the
 status line rather than the exit code. If a request fails you get the status and
-The server's own message.
+the server's own message.
 
 Common errors:
 
