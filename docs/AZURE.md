@@ -18,8 +18,9 @@ tenant`. A PAT sidesteps that entirely.
 
 ## Setup
 
-Create a PAT in Azure DevOps (User settings → Personal access tokens) with **Code: Read &
-Write** scope for the organization, then set it in your environment:
+Create a PAT in Azure DevOps (User settings → Personal access tokens) with
+**Code: Read** scope for the organization. Add the [permissions](#permissions)
+for any optional writes you need, then set it in your environment:
 
 ```bash
 # bash/zsh
@@ -38,6 +39,74 @@ Alternatively, if your tenant allows AAD access, just install the
 
 With a PAT, tuicr verifies TLS against the operating system's trust store, so a server
 signed by a corporate CA installed there works without extra configuration.
+
+## Permissions
+
+Choose **Custom defined** scopes when creating the PAT, not Full access.
+The names below are Azure DevOps token settings, with their scope identifiers
+in parentheses, not tuicr configuration. Use **Show all scopes** to find
+Pull Request Threads. See Microsoft's [PAT setup](https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate)
+and [scope definitions](https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/authentication/oauth#available-scopes).
+
+### Resource access
+
+Select the organization containing the PR, or the collection on Azure DevOps
+Server. A PAT has no project or repository allowlist: its scopes apply across
+the repositories your account can access there. Choosing a PR in tuicr does
+not narrow the token's access.
+
+Both the token's scope and your account's normal permissions must allow the
+action on the target repository or PR; a PAT cannot bypass repository
+permissions or review policies.
+
+### Read-only use
+
+**Code: Read (`vso.code`)** is sufficient to browse PRs, commits, and existing
+comment threads, and to read file content when it is unavailable locally.
+The [local-clone requirement](#the-local-clone-requirement) still applies to
+diffs. You do not need Code write permission just to review locally.
+
+Local comments, reviewed marks, session saves (`:w`), and clipboard exports
+(`y`) do not write to Azure DevOps.
+
+### Optional remote writes
+
+| Optional remote write | Required permission beyond read-only use |
+|-----------------------|------------------------------------------|
+| `:submit comment` (inline comments and review summary) | Pull Request Threads: Read & write (`vso.threads_full`) |
+| `:submit draft` (posts comments immediately) | Pull Request Threads: Read & write (`vso.threads_full`) |
+| `:submit approve` | Code: Read & write (`vso.code_write`) |
+| `:submit request-changes` | Code: Read & write (`vso.code_write`) |
+| `:ready` / `:draft` (the PR's draft state) | Code: Read & write (`vso.code_write`) |
+
+For comment-only reviews, keep Code: Read and add Pull Request Threads:
+Read & write. This grants comment-thread access without granting source-code
+write access.
+
+Code: Read & write includes Code: Read and also permits posting comments, so
+it can replace the narrower combination when you need votes or PR draft-state
+changes. It is broader than review-only access: it also permits source-code
+updates and other PR changes, subject to your account's rights.
+Code: Status (`vso.code_status`) does not authorize review votes or draft-state
+changes. None of these tuicr features needs Code: Read, write & manage or
+Full access.
+
+Azure DevOps has no pending draft review: **`:submit draft` publishes your
+comments immediately** and needs the same permission as `:submit comment`.
+This is separate from changing the PR's draft state with `:draft`.
+
+### Example
+
+Select the target organization or collection and these custom scopes:
+
+```text
+Read-only: vso.code
+Comment-only reviews: vso.code vso.threads_full
+Approve, request changes, or change PR draft state: vso.code_write
+```
+
+These are PAT scopes. With the `az login` fallback, tuicr reuses the CLI's
+signed-in identity instead; changing PAT scopes does not restrict that login.
 
 ## Azure DevOps Server / TFS (self-hosted)
 
@@ -132,8 +201,11 @@ This is the first Azure DevOps slice. Not yet supported:
 
 - **"…needs either a PAT (set AZURE_DEVOPS_EXT_PAT) or the Azure CLI (`az`)."** — set a PAT
   (recommended) or install the Azure CLI and run `az login`.
-- **PAT rejected** — the token is expired or lacks **Code: Read & Write** scope for the org;
-  create a new one.
+- **PAT rejected** — check its expiry, organization or collection, the action's
+  [required scope](#permissions), and your account's access. Browsing needs
+  **Code: Read**; comment-only submission can add **Pull Request Threads:
+  Read & write**, while votes and PR draft-state changes need **Code: Read &
+  write**.
 - **`AADSTS500011: The resource principal … was not found in the tenant`** — your tenant
   hasn't provisioned the Azure DevOps AAD app, so `az rest` can't get a token. Use a PAT
   (`AZURE_DEVOPS_EXT_PAT`) instead.

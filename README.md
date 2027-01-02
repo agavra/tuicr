@@ -119,7 +119,7 @@ and Draft. Inline comments land on their lines; review-level comments become the
 | GitLab | [`glab`](https://gitlab.com/gitlab-org/cli) (`glab auth login`); [fine-grained permissions](docs/GITLAB.md#permissions) | Draft posts draft notes; Request changes needs you as an assigned reviewer | [docs/GITLAB.md](docs/GITLAB.md) |
 | Gitea / Forgejo (incl. Codeberg) | [`tea`](https://gitea.com/gitea/tea) (`tea logins add`); [token permissions](docs/GITEA.md#permissions) | Draft leaves a pending review; ranges collapse to their last line | [docs/GITEA.md](docs/GITEA.md) |
 | Bitbucket Cloud | `bkt`; [token permissions](docs/BITBUCKET.md#permissions) | Draft posts pending comments; Data Center unsupported | [docs/BITBUCKET.md](docs/BITBUCKET.md) |
-| Azure DevOps | `AZURE_DEVOPS_EXT_PAT`, or `az login` | Approve / Request changes cast a vote; no drafts, so Draft posts like Comment; needs a local clone | [docs/AZURE.md](docs/AZURE.md) |
+| Azure DevOps | `AZURE_DEVOPS_EXT_PAT`, or `az login`; [token permissions](docs/AZURE.md#permissions) | Approve / Request changes cast a vote; no drafts, so Draft posts like Comment; needs a local clone | [docs/AZURE.md](docs/AZURE.md) |
 | Gerrit | `GERRIT_USERNAME` / `GERRIT_PASSWORD` | Approve votes Code-Review +2, Request changes -1; Draft keeps Gerrit drafts; needs a local clone | [docs/GERRIT.md](docs/GERRIT.md) |
 
 ## Essential keys
