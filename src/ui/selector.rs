@@ -15,6 +15,7 @@ use crate::input::{Action, KeyContext};
 use crate::ui::commit_row::{
     CURSOR_GLYPH, CommitRowSpec, format_relative_short, render_commit_row,
 };
+use crate::ui::scroll_position::{ScrollPosition, render_border_position};
 use crate::ui::status_bar;
 use crate::ui::styles;
 use crate::ui::text_utils::truncate_or_pad;
@@ -54,10 +55,28 @@ pub(super) fn render_commit_select(frame: &mut Frame, app: &mut App) {
     let inner = body_block.inner(body_area);
     frame.render_widget(body_block, body_area);
 
-    match app.target_tab {
-        TargetTab::Local => render_local_target_tab(frame, app, inner),
+    let position = match app.target_tab {
+        TargetTab::Local => {
+            render_local_target_tab(frame, app, inner);
+            let total = app.visible_commit_count.min(app.commit_list.len())
+                + usize::from(app.can_show_more_commits());
+            Some(ScrollPosition::new(
+                app.commit_list_scroll_offset,
+                inner.height as usize,
+                total,
+            ))
+        }
         TargetTab::PullRequests => render_pull_requests_tab(frame, app, inner),
         TargetTab::Sessions => render_sessions_tab(frame, app, inner),
+    };
+    if let Some(position) = position {
+        render_border_position(
+            frame,
+            body_area,
+            position,
+            styles::border_style(&app.theme, true),
+            0,
+        );
     }
 
     render_target_selector_footer(frame, app, chunks[2]);
@@ -279,7 +298,11 @@ fn overflow_row<'a>(theme: &crate::theme::Theme, is_cursor: bool, label: &'a str
     ])
 }
 
-fn render_pull_requests_tab(frame: &mut Frame, app: &mut App, area: Rect) {
+fn render_pull_requests_tab(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+) -> Option<ScrollPosition> {
     app.commit_list_inner_area = None;
     app.pr_list_inner_area = Some(area);
     app.pr_list_viewport_height = area.height as usize;
@@ -288,11 +311,19 @@ fn render_pull_requests_tab(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let view = app.pr_tab.view();
     render_pr_list(frame, app, area, &view);
+    // Loading, disabled and error panels do not display a scrollable list.
+    matches!(view.status, PrTabStatus::Ready).then(|| {
+        ScrollPosition::new(
+            view.scroll_offset,
+            area.height as usize,
+            view.rows.len() + usize::from(view.has_load_more),
+        )
+    })
 }
 
 /// Persisted review sessions for this checkout, newest first. Rows mirror the
 /// PR tab's column layout: cursor, kind, slug, then a dim metadata tail.
-fn render_sessions_tab(frame: &mut Frame, app: &mut App, area: Rect) {
+fn render_sessions_tab(frame: &mut Frame, app: &mut App, area: Rect) -> Option<ScrollPosition> {
     app.commit_list_inner_area = None;
     app.pr_list_inner_area = None;
     app.sessions_list_viewport_height = area.height as usize;
@@ -301,7 +332,7 @@ fn render_sessions_tab(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let theme = &app.theme;
     if area.height == 0 {
-        return;
+        return None;
     }
 
     if let Some(error) = app.sessions_tab.error() {
@@ -316,7 +347,7 @@ fn render_sessions_tab(frame: &mut Frame, app: &mut App, area: Rect) {
             Paragraph::new(vec![line]).style(styles::panel_style(theme)),
             area,
         );
-        return;
+        return None;
     }
 
     if app.sessions_tab.is_empty() {
@@ -336,7 +367,7 @@ fn render_sessions_tab(frame: &mut Frame, app: &mut App, area: Rect) {
             Paragraph::new(vec![line]).style(styles::panel_style(theme)),
             area,
         );
-        return;
+        return Some(ScrollPosition::All);
     }
 
     let height = area.height as usize;
@@ -397,6 +428,11 @@ fn render_sessions_tab(frame: &mut Frame, app: &mut App, area: Rect) {
         Paragraph::new(lines).style(styles::panel_style(theme)),
         area,
     );
+    Some(ScrollPosition::new(
+        scroll,
+        height,
+        app.sessions_tab.rows().len(),
+    ))
 }
 
 /// Pointer, range-bar placeholder, `#number` and its trailing space.
@@ -892,6 +928,57 @@ mod selector_render_snapshot_tests {
             .collect()
     }
 
+    #[test]
+    fn should_show_inline_viewport_position_in_either_commit_order() {
+        use crate::app::CommitOrder;
+
+        for order in [CommitOrder::Descending, CommitOrder::Ascending] {
+            let mut app = make_app((0..9).map(commit).collect());
+            app.review_commits = app.commit_list.clone();
+            app.commit_order = order;
+            for (offset, cursor_row, expected) in [
+                (0, 0, " Top ┘"),
+                (3, 4, " 50% ┘"),
+                (3, 5, " 50% ┘"),
+                (3, 8, " Bot ┘"),
+            ] {
+                app.commit_list_scroll_offset = offset;
+                app.commit_list_cursor = app.commit_data_index(cursor_row);
+                let buffer = draw_inline_at(&mut app, 120);
+                let footer = row_text(&buffer, 4);
+                assert!(footer.ends_with(expected), "{order:?}: {footer}");
+            }
+
+            app.review_commits.truncate(2);
+            app.commit_list_cursor = 0;
+            app.commit_list_scroll_offset = 0;
+            let buffer = draw_inline_at(&mut app, 120);
+            assert!(row_text(&buffer, 4).ends_with(" All ┘"));
+        }
+    }
+
+    #[test]
+    fn should_count_the_commit_pickers_show_more_row_in_viewport_position() {
+        let mut app = make_app((0..20).map(commit).collect());
+        app.visible_commit_count = 10;
+        app.has_more_commit = true;
+        for (offset, cursor, expected) in [(0, 0, " Top ┘"), (1, 2, " 33% ┘"), (3, 10, " Bot ┘")]
+        {
+            app.commit_list_scroll_offset = offset;
+            app.commit_list_cursor = cursor;
+            let buffer = draw_at(&mut app, 120, 12);
+            assert!(row_text(&buffer, 10).ends_with(expected));
+        }
+
+        app.visible_commit_count = 20;
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" 23% ┘"));
+
+        let mut app = make_app(vec![commit(0), commit(1)]);
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" All ┘"));
+    }
+
     /// True when at least one cell in [x_start, x_end) on row `y` carries
     /// the BOLD modifier — the active-label cue in the new flat design.
     fn any_bold_in_range(buffer: &Buffer, y: u16, x_start: u16, x_end: u16) -> bool {
@@ -1134,6 +1221,80 @@ mod selector_render_snapshot_tests {
         app
     }
 
+    #[test]
+    fn should_show_pr_viewport_position_after_scrolling_loading_and_filtering() {
+        let mut app = app_with_prs(
+            (0..12)
+                .map(|i| pr(i, &format!("PR {i:02}"), "alice"))
+                .collect(),
+        );
+        let PullRequestsTab::Loaded { has_more, .. } = &mut app.pr_tab else {
+            panic!("expected loaded PRs");
+        };
+        *has_more = true;
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" Top ┘"));
+
+        for _ in 0..8 {
+            app.pr_tab.cursor_down();
+        }
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" 20% ┘"));
+        for _ in 0..4 {
+            app.pr_tab.cursor_down();
+        }
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" Bot ┘"));
+        assert!(app.pr_tab.cursor_on_load_more());
+
+        app.pr_tab.start_load_more().expect("load more request");
+        app.pr_tab.apply_load_more(Ok((
+            vec![
+                pr(12, "PR 12", "alice"),
+                pr(13, "PR 13", "alice"),
+                pr(14, "PR 14", "alice"),
+            ],
+            false,
+        )));
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" 71% ┘"));
+        assert!(!app.pr_tab.cursor_on_load_more());
+
+        app.pr_tab.set_filter("PR 11".into());
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" All ┘"));
+        app.pr_tab.set_filter("no match".into());
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" All ┘"));
+        assert!(row_containing(&buffer, "No pull requests match").contains("filter"));
+    }
+
+    #[test]
+    fn should_not_show_pr_viewport_position_when_no_list_is_displayed() {
+        let mut app = make_app(vec![commit(0)]);
+        app.target_tab = crate::app::TargetTab::PullRequests;
+        let check = |app: &mut App| {
+            let buffer = draw_at(app, 120, 12);
+            assert_eq!(row_text(&buffer, 10), format!("└{}┘", "─".repeat(118)));
+        };
+        app.pr_tab = PullRequestsTab::new(None);
+        check(&mut app);
+        app.pr_tab = PullRequestsTab::new(Some(repo()));
+        check(&mut app);
+        app.pr_tab.start_initial_load();
+        check(&mut app);
+        app.pr_tab.apply_initial_load(Err("cannot load PRs".into()));
+        check(&mut app);
+
+        app = app_with_prs(vec![pr(1, "PR 1", "alice")]);
+        let PullRequestsTab::Loaded { has_more, .. } = &mut app.pr_tab else {
+            panic!("expected loaded PRs");
+        };
+        *has_more = true;
+        app.pr_tab.start_load_more().expect("load more request");
+        check(&mut app);
+    }
+
     fn pr_dated(
         number: u64,
         author: &str,
@@ -1327,6 +1488,40 @@ mod selector_render_snapshot_tests {
             anchor: "main".to_string(),
             active,
         }
+    }
+
+    #[test]
+    fn should_show_sessions_viewport_position_after_scrolling_resizing_and_loading() {
+        let mut app = make_app(vec![]);
+        app.sessions_tab.apply_load(Ok((0..12)
+            .map(|i| session_summary(&format!("repo@review-{i}"), 1, false))
+            .collect()));
+        app.target_tab = crate::app::TargetTab::Sessions;
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" Top ┘"));
+        for _ in 0..9 {
+            app.sessions_tab.cursor_down();
+        }
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" 50% ┘"));
+        for _ in 0..2 {
+            app.sessions_tab.cursor_down();
+        }
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" Bot ┘"));
+        for _ in 0..11 {
+            app.sessions_tab.cursor_up();
+        }
+        let buffer = draw_at(&mut app, 120, 20);
+        assert!(row_text(&buffer, 18).ends_with(" All ┘"));
+
+        app.sessions_tab.apply_load(Ok(vec![]));
+        let buffer = draw_at(&mut app, 120, 12);
+        assert!(row_text(&buffer, 10).ends_with(" All ┘"));
+        app.sessions_tab
+            .apply_load(Err("cannot load sessions".into()));
+        let buffer = draw_at(&mut app, 120, 12);
+        assert_eq!(row_text(&buffer, 10), format!("└{}┘", "─".repeat(118)));
     }
 
     #[test]

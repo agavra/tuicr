@@ -12,6 +12,7 @@ pub mod inline_commit_selector;
 mod line_window;
 pub mod pr_info_panel;
 pub mod row_height;
+mod scroll_position;
 pub mod selector;
 pub mod status_bar;
 pub mod styles;

@@ -1449,6 +1449,49 @@ mod remote_comments_snapshot_tests {
             .join("\n")
     }
 
+    #[test]
+    fn viewport_position_counts_wrapping_and_ignores_the_final_separator() {
+        use crate::ui::scroll_position::{ScrollPosition, diff_position};
+
+        for mode in [DiffViewMode::Unified, DiffViewMode::SideBySide] {
+            for wrap_style in [WrapStyle::Flow, WrapStyle::Gutter] {
+                let mut file = sample_diff_file();
+                file.hunks[0].lines[1].content = "long text ".repeat(200);
+                let mut app = make_revision_app(vec![file]);
+                app.show_file_list = true;
+                app.diff_view_mode = mode;
+                app.wrap_style = wrap_style;
+                app.diff_state.wrap_lines = true;
+                app.rebuild_annotations();
+                draw_diff(&mut app);
+                assert_eq!(diff_position(&app), ScrollPosition::Top, "{mode:?}");
+
+                app.jump_to_bottom();
+                draw_diff(&mut app);
+                assert!(
+                    matches!(diff_position(&app), ScrollPosition::Percent(_)),
+                    "a partially visible final wrapped line is not Bot: {mode:?}",
+                );
+
+                app.diff_state.wrap_lines = false;
+                app.diff_state.scroll_offset = 0;
+                draw_diff(&mut app);
+                assert_eq!(diff_position(&app), ScrollPosition::All, "{mode:?}");
+
+                app.jump_to_bottom();
+                let buffer = draw_diff(&mut app);
+                assert!(
+                    matches!(
+                        diff_position(&app),
+                        ScrollPosition::All | ScrollPosition::Bottom
+                    ),
+                    "the trailing separator must not prevent Bot/All: {mode:?}",
+                );
+                assert!(body_text(&buffer).contains(" All ┘"));
+            }
+        }
+    }
+
     fn commit_message_file(message: &str) -> DiffFile {
         let lines: Vec<DiffLine> = message
             .lines()

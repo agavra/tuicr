@@ -157,7 +157,11 @@ pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     // after the source cluster) into this single header line.
     let sole = app.is_diff_sole_pane();
     let (stat_spans, stat_width): (Vec<Span>, usize) = if sole {
-        let line = crate::ui::diff_view::diff_stat_title(app);
+        let mut line = crate::ui::diff_view::diff_stat_title(app);
+        line.spans.push(Span::styled(
+            format!(" {} ", crate::ui::scroll_position::diff_position(app)),
+            Style::default().fg(theme.fg_secondary),
+        ));
         let w = line.spans.iter().map(|s| s.content.width()).sum::<usize>();
         (line.spans, w)
     } else {

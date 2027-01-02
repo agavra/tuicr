@@ -29,7 +29,9 @@ use the fork instead of its upstream parent.
 
 `tuicr` with no arguments opens the review target selector; its Pull Requests tab lists open PRs,
 and `r` cycles all open PRs, PRs requesting your review (or the `[forge] pr_search` query when set),
-and PRs requesting you by name (leaving out team requests). See [KEYBINDINGS.md](KEYBINDINGS.md#commit-selection--review-target-selector).
+and PRs requesting you by name (leaving out team requests). Its bottom-right viewport indicator
+(`Top`, `Bot`, `All`, or a percentage) counts filtered PR rows and the load-more row, not PRs
+that have not been fetched. See [KEYBINDINGS.md](KEYBINDINGS.md#commit-selection--review-target-selector).
 
 GitHub is the fallback forge: a remote whose host no other forge claims is treated as GitHub,
 which is how Enterprise hosts are picked up. `--repo-url` overrides detection

@@ -9,6 +9,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, FileTreeItem, FocusedPanel};
 use crate::ui::diff_view::scroll_spans_by_width;
+use crate::ui::scroll_position::{ScrollPosition, render_border_position};
 use crate::ui::styles;
 
 const EXPANDED_GLYPH: &str = "\u{25bc}"; // ▼
@@ -34,7 +35,9 @@ pub(super) fn render_file_list(
     // Bottom border doubles as the filter status / prompt line. Using a
     // block title instead of reserving an inner row keeps the list geometry
     // (and therefore viewport_height and every scroll calculation) untouched.
-    if let Some(bottom) = filter_footer(app) {
+    let footer = filter_footer(app);
+    let footer_width = footer.as_ref().map_or(0, Line::width);
+    if let Some(bottom) = footer {
         block = block.title_bottom(bottom);
     }
 
@@ -86,6 +89,17 @@ pub(super) fn render_file_list(
         .block(block);
 
     frame.render_stateful_widget(list, area, &mut app.file_list_state.list_state);
+    render_border_position(
+        frame,
+        area,
+        ScrollPosition::new(
+            app.file_list_state.list_state.offset(),
+            inner.height as usize,
+            visible_items.len(),
+        ),
+        styles::border_style(&app.theme, focused),
+        footer_width,
+    );
 
     // Park the terminal cursor at the end of the prompt buffer so typing has
     // a visible insertion point.
@@ -403,6 +417,28 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn viewport_position_uses_the_offset_set_by_the_list_on_this_frame() {
+        let paths: Vec<String> = (0..30).map(|i| format!("files/{i:02}.rs")).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let mut app = app_with(&paths);
+        let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        for (selection, label) in [(0, "Top"), (15, "34%"), (30, "Bot")] {
+            app.file_list_state.select(selection);
+            terminal
+                .draw(|frame| render_alone(frame, &mut app))
+                .unwrap();
+            let text = buffer_text(terminal.backend().buffer());
+            assert!(text.ends_with(&format!(" {label} ┘")), "{text}");
+        }
+        app.collapse_all_dirs();
+        terminal
+            .draw(|frame| render_alone(frame, &mut app))
+            .unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.ends_with(" All ┘"), "{text}");
     }
 
     #[test]
