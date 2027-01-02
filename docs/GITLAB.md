@@ -14,6 +14,98 @@ glab auth login
 tuicr shells out to `glab` for every GitLab operation and stores no tokens of
 its own. tuicr submits as whatever account `glab` is logged into.
 
+## Permissions
+
+For a fine-grained personal access token, grant the `granular_scopes`
+permissions below. The token must grant the permission **and** your account
+must be allowed to perform the action on the target project or MR; a token
+cannot bypass project membership or approval rules. Permission names and
+endpoint coverage depend on your GitLab version. See GitLab's
+[REST permissions](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/)
+and [GraphQL permissions](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_graphql/).
+
+### Project permissions: choose their reach
+
+All permissions in this subsection apply to project-scoped endpoints. Choose
+how narrowly or widely to grant them using `granular_scopes[].access`:
+
+- `selected_memberships`: only the projects in `project_ids` and/or groups in
+  `group_ids` (including their descendant groups and projects).
+- `all_memberships`: all groups and projects you belong to.
+- `personal_projects`: projects in your personal namespace.
+
+These choices control **where** the permissions apply, independently of
+**which** operations you grant. You can use several scope entries, for
+example read access across all memberships but write access only to selected
+projects. The access setting must include the project being reviewed.
+
+| Read permission | Used by tuicr |
+|-----------------|---------------|
+| `read_merge_request` | Listing/opening/reloading MRs, reading diffs, commits, diff versions, approvals, discussions, and your unpublished draft notes. Reading approvals does not require permission to approve. |
+| `read_repository` | Fetching file contents for unchanged context, line counts, and editor snapshots when the reviewed revision is not available locally. Optional if you do not need those remote file reads. |
+| `read_project` | `glab`'s repository/fork discovery (`GET /projects/:id`), when used. Its startup can attempt discovery even with `--repo`; this permission is not required by tuicr's explicit MR/file endpoints. |
+
+Opening, reviewing, and saving an MR in tuicr do not require write
+permissions. Local comments, reviewed marks, session saves (`:w`), and
+clipboard exports (`y`) do not create GitLab notes. Add only the permissions
+for the remote writes you intend to use:
+
+| Optional remote write | Additional project permission |
+|-----------------------|-------------------------------|
+| Publish review-level comments (the review summary) | `create_work_item` |
+| Publish inline comments/discussions | `create_merge_request` |
+| `:submit approve` | `approve_merge_request`, plus the applicable comment permissions above |
+| `:submit draft` (inline and review-level notes) | `update_merge_request` |
+| `:submit request-changes` | `update_merge_request`, plus the applicable comment permissions above |
+| `:ready` / `:draft` (the MR's draft state) | `update_merge_request` |
+
+A published review with both inline and summary comments needs **both**
+`create_merge_request` and `create_work_item`. There is no single comment-only
+permission here. These grants also allow other operations, subject to your
+account's rights: `create_work_item` includes issue creation,
+`create_merge_request` includes MR creation, and `update_merge_request`
+includes other MR updates.
+**Unpublished draft notes are remote writes too**, and require the broader
+`update_merge_request` grant rather than the published-comment permissions.
+None of these tuicr features requires merge, delete, code-push, or
+administrator permissions.
+
+### User permissions: fixed access
+
+Grant **`user=read_user`** so tuicr can identify your account for
+review-history matching and draft-note authorship; `glab` also uses it to
+resolve `--reviewer=@me` for the review-requested MR list. Some
+identity reads are best-effort, but the review-requested filter needs this
+lookup to succeed.
+
+Unlike the project permissions above, whose `access` setting is
+configurable, this permission requires **`access = "user"`**.
+
+### Example
+
+A read-only token for one project, including remote file reads and `glab`
+project discovery, can use this `granular_scopes` value:
+
+```json
+[
+  {
+    "access": "selected_memberships",
+    "project_ids": [123],
+    "permissions": ["read_merge_request", "read_repository", "read_project"]
+  },
+  {
+    "access": "user",
+    "permissions": ["read_user"]
+  }
+]
+```
+
+Replace `123` with your project ID, use `group_ids` to cover groups, or use
+`access = "all_memberships"` without IDs for wider reach. Add desired write
+permissions to the project scope, not the `user` scope. These are GitLab token
+settings, not tuicr configuration; see the
+[token API's scope fields](https://docs.gitlab.com/api/user_tokens/#create-a-personal-access-token).
+
 ## Open a merge request
 
 ```bash
@@ -59,6 +151,11 @@ Request changes requires that your account is an assigned reviewer on the merge
 request. GitLab only lets a reviewer set that state. If you are not a reviewer,
 tuicr surfaces the error GitLab returns rather than reporting success. tuicr does
 not add you as a reviewer on your behalf.
+
+Approval also depends on the project's approval policies, not just the
+`approve_merge_request` token permission. tuicr does not send an
+`approval_password`, so it cannot satisfy password re-authentication for API
+approval. See the [approval API requirements](https://docs.gitlab.com/api/merge_request_approvals/#approve-merge-request).
 
 `:submit draft` uses GitLab draft notes, the closest primitive to a GitHub pending
 review: your inline and review-level comments are stored but not published. Publish
@@ -142,6 +239,8 @@ Common errors:
 |---------|-----|
 | `GitLab integration requires glab.` | Install the GitLab CLI, then run `glab auth login`. |
 | `GitLab authentication failed.` | Run `glab auth login` for the host named in the error. |
-| `GitLab token lacks merge request write permission.` | Authenticate with an account or token that has merge request write access. |
+| `GitLab token lacks merge request write permission.` | Check the action-specific permission in [Permissions](#permissions), the projects the token can access, and the account's rights. The message does not name a single GitLab permission bit. |
+| `insufficient_granular_scope` / `403 Forbidden` | Check both the permission and its `access` setting. Account identification needs `user=read_user`; project permissions need to include the project being reviewed. |
+| `Cannot change draft state: you lack write access to this merge request.` | `:ready` / `:draft` need `update_merge_request` and permission to edit the MR, not merely permission to comment. |
 | `500 Internal Server Error` on opening a merge request, with a hint about `gitlab_diff_page_size` | The instance rejects the page size tuicr uses for the diff. Set a smaller one in config.toml, e.g. `[forge]` `gitlab_diff_page_size = 30` ([CONFIG.md](CONFIG.md#forge)). |
 | `404 Not Found` on an instance served from a subfolder | Set `glab config set subfolder <path> --host <host>`. See [Instances under a relative URL](#instances-under-a-relative-url). |
